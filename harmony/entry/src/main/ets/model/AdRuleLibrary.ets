@@ -32,14 +32,34 @@ export class AdRuleLibrary {
   private readonly texts: Map<string, string> = new Map();
   private readonly metadata: Map<string, RuleMetadata> = new Map();
   private readonly selected: Set<string> = new Set();
-
   private readonly context: common.Context;
+  private loaded: boolean = false;
 
   constructor(context: common.Context) {
     this.context = context;
     this.storage = preferences.getPreferencesSync(context, { name: 'ad_rules' });
+    for (const source of ruleSources) {
+      if (this.storage.getSync('enabled_' + source.id, source.enabled) === true) {
+        this.selected.add(source.id);
+      }
+      const version = String(this.storage.getSync('version_' + source.id, ''));
+      const updated = String(this.storage.getSync('updated_' + source.id, ''));
+      if (version || updated) {
+        this.metadata.set(source.id, { version, updated });
+      }
+    }
+  }
+
+  private ensureLoaded(): void {
+    if (this.loaded) {
+      return;
+    }
+    this.loaded = true;
     const decoder = util.TextDecoder.create('utf-8');
     for (const source of ruleSources) {
+      if (this.texts.has(source.id)) {
+        continue;
+      }
       let content = '';
       const cache = this.path(source.id);
       try {
@@ -51,16 +71,21 @@ export class AdRuleLibrary {
         content = '';
       }
       if (!content && source.id !== 'acceptable') {
-        content = decoder.decodeToString(context.resourceManager.getRawFileContentSync('ad-' + source.id + '.txt'));
+        try {
+          content = decoder.decodeToString(this.context.resourceManager.getRawFileContentSync('ad-' + source.id + '.txt'));
+        } catch {
+          content = '';
+        }
       }
       if (content) {
         this.texts.set(source.id, content);
-        this.metadata.set(source.id, readRuleMetadata(content));
-        if (this.storage.getSync('enabled_' + source.id, source.enabled) === true) {
-          this.selected.add(source.id);
-        }
+        const info = readRuleMetadata(content);
+        this.metadata.set(source.id, info);
+        this.storage.putSync('version_' + source.id, info.version);
+        this.storage.putSync('updated_' + source.id, info.updated);
       }
     }
+    this.flush();
   }
 
   private path(id: string): string {
@@ -80,12 +105,23 @@ export class AdRuleLibrary {
     if (!enabled.length) {
       return;
     }
-    const signature = 'lists-v2:' + enabled.map(source => source.id + '=' + this.metadata.get(source.id)?.version).join(',');
-    const combined = this.path('active');
-    if (this.storage.getSync('active_signature', '') === signature && fileIo.accessSync(combined)) {
+    this.ensureLoaded();
+    const activeEnabled = enabled.filter(source => this.texts.has(source.id));
+    if (!activeEnabled.length) {
       return;
     }
-    const blocking = enabled.filter(source => source.id !== 'acceptable' && source.id !== 'anti')
+    const signature = 'lists-v2:' + activeEnabled.map(source => source.id + '=' + this.metadata.get(source.id)?.version).join(',');
+    const combined = this.path('active');
+    if (this.storage.getSync('active_signature', '') === signature) {
+      try {
+        if (fileIo.accessSync(combined)) {
+          return;
+        }
+      } catch {
+        // Fall through to rebuild combined file.
+      }
+    }
+    const blocking = activeEnabled.filter(source => source.id !== 'acceptable' && source.id !== 'anti')
       .map(source => this.texts.get(source.id) ?? '');
     const rules = compileRules(blocking, this.selected.has('anti') ? this.texts.get('anti') ?? '' : '',
       this.selected.has('acceptable') ? this.texts.get('acceptable') ?? '' : '');
@@ -102,6 +138,7 @@ export class AdRuleLibrary {
     if (!source) {
       return;
     }
+    this.ensureLoaded();
     if (enabled && !this.texts.has(id)) {
       await this.download(source);
     }
@@ -118,6 +155,7 @@ export class AdRuleLibrary {
   }
 
   async update(): Promise<number> {
+    this.ensureLoaded();
     let failed = 0;
     for (const source of ruleSources) {
       if (!source.address || (source.id === 'acceptable' && !this.texts.has(source.id))) {
@@ -153,7 +191,7 @@ export class AdRuleLibrary {
       }
       const info = readRuleMetadata(response.result);
       const prior = this.metadata.get(source.id);
-      if (prior && info.version < prior.version) {
+      if (prior && info.version && prior.version && info.version < prior.version) {
         throw new Error('Subscription version regressed');
       }
       if (this.texts.get(source.id) !== response.result) {
@@ -164,6 +202,8 @@ export class AdRuleLibrary {
       }
       this.texts.set(source.id, response.result);
       this.metadata.set(source.id, info);
+      this.storage.putSync('version_' + source.id, info.version);
+      this.storage.putSync('updated_' + source.id, info.updated);
       this.storage.putSync('checked_' + source.id, Date.now());
       this.flush();
     } finally {

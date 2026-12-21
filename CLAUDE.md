@@ -2,7 +2,7 @@
 
 请遵循根目录 [AGENTS.md](./AGENTS.md) 中的全部项目规则，尤其是 **版本号与自动提交规范**：
 
-- **`versionCode` 计算规则（累加制，严禁降级）**：`新 versionCode = 当前 versionCode + (提交后 git rev-list --count HEAD)`。提交前设为 `当前 versionCode + 当前 commit 数 + 1`（例如 `1000110 + 6 = 1000116`，下次 `+ 7 = 1000123`）。
+- **`versionCode` 计算规则（按新增 commit 数累加，严禁降级）**：每新增 1 次 commit，`versionCode` 加 `1`（累加的是本轮新增 commit 数 `K`，不是历史总 commit 数）。单次提交即 `当前 versionCode + 1`（例如 `1000123 + 1 = 1000124`）；多任务各自 commit 则累计加 `K`。
 - **`versionName` 递增规则**：
   - **仅修复 Bug（N 个）**：`PATCH = PATCH + N`。
   - **仅新增需求**：`MINOR = MINOR + 1`，`PATCH = 1`。

@@ -144,6 +144,7 @@ export struct Browser {
   private normalIconGeneration: number = 0;
   private privateIconGeneration: number = 0;
   private previewTimer: number = -1;
+  private deferredRuleTimer: number = -1;
   @State private bookmarks: PageRecord[] = [];
   @State private bookmarkFolder: string = '';
   @State private creatingBookmarkFolder: boolean = false;
@@ -270,9 +271,7 @@ export struct Browser {
       try {
         this.adRuleLibrary = new AdRuleLibrary(context);
         this.adRules = this.adRuleLibrary.rows();
-        if (this.adBlocking) {
-          this.adRuleLibrary.apply();
-        }
+        // Applied asynchronously right after first frame to avoid blocking cold launch.
       } catch {
         this.adRulesStatus = '本地规则暂时无法加载';
       }
@@ -298,6 +297,28 @@ export struct Browser {
       this.applyTheme(this.theme);
       this.openPendingBrowserLink();
       this.refreshDefaultBrowser();
+      this.deferredRuleTimer = setTimeout(() => {
+        this.deferredRuleTimer = -1;
+        if (this.adBlocking && this.adRuleLibrary) {
+          try {
+            this.adRuleLibrary.apply();
+            this.adRules = this.adRuleLibrary.rows();
+          } catch {
+            this.adRulesStatus = '本地规则暂时无法加载';
+          }
+        }
+        if (this.threatLibrary) {
+          const tab = this.selected();
+          const priorityUrl = tab && tab.address ? tab.address : '';
+          void this.threatLibrary.loadCachedAsync(priorityUrl).then(match => {
+            this.threatRules = this.threatLibrary?.rows() ?? [];
+            if (match && this.threatProtection && tab && tab.address === priorityUrl && !tab.blockedThreatUrl) {
+              this.applyThreatBlock(tab, priorityUrl, match);
+              this.changed();
+            }
+          }).catch(() => {});
+        }
+      }, 80);
     } catch {
       this.toast('无法读取本地浏览数据');
     }
@@ -308,6 +329,7 @@ export struct Browser {
     this.registerBack();
     clearInterval(this.expiryTimer);
     clearTimeout(this.previewTimer);
+    clearTimeout(this.deferredRuleTimer);
     this.previewRequests.clear();
   }
 
@@ -2910,7 +2932,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.2',
+              detail: '1.4.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3161,7 +3183,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.2',
+              detail: '1.4.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4074,7 +4096,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.4.2')
+            Text('版本 1.4.3')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4988,7 +5010,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.4.2',
+          detail: '1.4.3',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
