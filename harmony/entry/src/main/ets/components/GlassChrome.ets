@@ -6,16 +6,34 @@ const material = new GlassMaterial();
 export struct GlassSurface {
   @Prop dark: boolean = false;
   @Prop radius: number = 29;
+  @BuilderParam content: () => void = this.emptyContent;
+  @State private active: boolean = false;
+
+  @Builder
+  emptyContent() {}
 
   build() {
-    Toggle({ type: ToggleType.Button, isOn: false })
+    Toggle({ type: ToggleType.Button, isOn: this.active }) {
+      this.content();
+    }
       .width('100%').height('100%').padding(0).borderRadius(this.radius)
       .selectedColor(Color.Transparent)
-      .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#73121614' : '#B8FFFFFF')
-      .backdropBlur(navigationGlass ? 0 : 26)
-      .border({ width: navigationGlass ? 0 : 1, color: this.dark ? '#2EFFFFFF' : '#14000000' })
-      .attributeModifier(material).focusable(false)
-      .hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants');
+      .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#99182238' : '#CCF5F7FF')
+      .backdropBlur(navigationGlass ? 0 : 32)
+      .border(navigationGlass ? { width: 0, color: Color.Transparent } : {
+        width: 0.75,
+        color: this.dark ? '#38FFFFFF' : '#80FFFFFF'
+      })
+      .shadow(navigationGlass ? { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 } : {
+        radius: this.dark ? 28 : 22,
+        color: this.dark ? '#66050A18' : '#24172A5E',
+        offsetX: 0,
+        offsetY: 8
+      })
+      .attributeModifier(new GlassMaterial(this.dark))
+      .focusable(false)
+      .accessibilityLevel('no')
+      .onChange(() => { this.active = false; });
   }
 }
 
@@ -35,8 +53,19 @@ export struct GlassToolbar {
       .selectedColor(Color.Transparent)
       .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#BF12161A' : '#C2FFFFFF')
       .backdropBlur(navigationGlass ? 0 : 26)
-      .border({ width: navigationGlass ? 0 : 1, color: this.dark ? '#2EFFFFFF' : '#14000000' })
-      .attributeModifier(material).focusable(false).accessibilityLevel('no')
+      .border(navigationGlass ? { width: 0, color: Color.Transparent } : {
+        width: 1,
+        color: this.dark ? '#2EFFFFFF' : '#66FFFFFF'
+      })
+      .shadow(navigationGlass ? { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 } : {
+        radius: this.dark ? 24 : 18,
+        color: this.dark ? '#55050A18' : '#1E172A5E',
+        offsetX: 0,
+        offsetY: 6
+      })
+      .attributeModifier(material)
+      .focusable(false)
+      .accessibilityLevel('no')
       .onChange(() => { this.active = false; });
   }
 }

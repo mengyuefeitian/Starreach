@@ -124,10 +124,15 @@ test('settings persist fixed or floating web navigation, with sliding hide in fl
   assert.match(browser, /'页面导航菜单'/)
 })
 
-test('ArkWeb adopts the browser palette and lets websites provide their own dark colors', () => {
-  assert.match(source('components/Browser.ets'), /pageDark: this\.palette\(\) === dark/)
+test('ArkWeb adopts the browser palette and supports optional adaptive dark mode', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /pageDark: this\.palette\(\) === dark, forceDark: this\.forceDarkWeb && this\.palette\(\) === dark/)
+  assert.match(browser, /@State private forceDarkWeb: boolean = false;/)
+  assert.match(browser, /read\('force_dark_web', 'false'\)/)
+  assert.match(browser, /save\('force_dark_web', value\.toString\(\)\)/)
+  assert.match(browser, /'自适应网页深色'/)
   assert.match(source('components/WebPane.ets'), /\.darkMode\(this\.pageDark \? WebDarkMode\.On : WebDarkMode\.Off\)/)
-  assert.match(source('components/WebPane.ets'), /\.forceDarkAccess\(false\)/)
+  assert.match(source('components/WebPane.ets'), /\.forceDarkAccess\(this\.pageDark && this\.forceDark\)/)
 })
 
 test('ordinary frame commits enable browser history before page end', () => {

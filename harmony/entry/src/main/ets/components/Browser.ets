@@ -26,6 +26,7 @@ import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
 import { WebPane } from './WebPane';
+import { IncognitoHome } from './IncognitoHome';
 
 let webEngineReady: boolean = false;
 let nativeUserAgent: string = '';
@@ -115,6 +116,7 @@ export struct Browser {
   private viewportX: number = 0;
   private viewportY: number = 0;
   @State private recommendations: boolean = true;
+  @State private forceDarkWeb: boolean = false;
   @State private wide: boolean = false;
   @State private screen: string = 'home';
   @State private panel: string = '';
@@ -257,6 +259,7 @@ export struct Browser {
       this.theme = this.data.read('theme', 'light');
       this.engine = this.data.read('engine', 'baidu');
       this.recommendations = this.data.read('recommendations', 'true') === 'true';
+      this.forceDarkWeb = this.data.read('force_dark_web', 'false') === 'true';
       this.history = JSON.parse(this.data.read('history', '[]')) as PageRecord[];
       this.privateHistory = JSON.parse(this.data.read('private_history', '[]')) as PageRecord[];
       this.bookmarks = JSON.parse(this.data.read('bookmarks', '[]')) as PageRecord[];
@@ -301,12 +304,19 @@ export struct Browser {
 
   private launchSystemSettings(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
-    if (context) {
+    if (!context) {
+      return;
+    }
+    void context.startAbility({
+      bundleName: 'com.huawei.hmos.settings',
+      abilityName: 'com.huawei.hmos.settings.MainAbility',
+      uri: 'application_and_service_settings'
+    }).catch(() => {
       void context.startAbility({
         bundleName: 'com.huawei.hmos.settings',
         abilityName: 'com.huawei.hmos.settings.MainAbility'
-      }).catch(() => this.toast('请在系统设置中搜索默认应用'));
-    }
+      }).catch(() => this.toast('请在设置 > 应用和元服务 > 浏览器 > 默认浏览器中设置'));
+    });
   }
 
   private applyTheme(value: string): void {
@@ -1257,11 +1267,15 @@ export struct Browser {
     this.faviconRevision++;
   }
 
-  private historyIcon(address: string, revision: number): string {
-    if (revision < 0 || !this.images) {
+  private cachedFavicon(address: string, privateMode: boolean, revision: number): string {
+    if (revision < 0 || !this.images || !isWebAddress(address)) {
       return '';
     }
-    return this.images.uri(this.images.faviconName(address, this.selected().privateMode));
+    return this.images.uri(this.images.faviconName(address, privateMode));
+  }
+
+  private historyIcon(address: string, revision: number): string {
+    return this.cachedFavicon(address, this.selected().privateMode, revision);
   }
 
   private navigate(command: string): boolean {
@@ -1810,10 +1824,14 @@ export struct Browser {
     }
   }
 
+  private incognitoHomeActive(): boolean {
+    return this.screen === 'home' && this.selected().privateMode;
+  }
+
   @Builder
-  icon(name: string, size: number = 21) {
+  icon(name: string, size: number = 21, forceLight: boolean = false) {
     Image(icons.get(name) ?? $r('app.media.ic_globe')).width(size).height(size)
-      .colorFilter(this.palette() === dark ? lightIconFilter : undefined).accessibilityLevel('no');
+      .colorFilter(forceLight || this.palette() === dark ? lightIconFilter : undefined).accessibilityLevel('no');
   }
 
   @Builder
@@ -1830,23 +1848,71 @@ export struct Browser {
   }
 
   @Builder
-  navItem(item: Destination, vertical: boolean, onGlass: boolean = false) {
-    Button({ type: ButtonType.Normal }) {
+  floatingNavGlyph(item: Destination, active: boolean, tint: ResourceColor) {
+    if (item.view === 'tabs') {
+      Stack() {
+        SymbolGlyph($r('sys.symbol.square'))
+          .fontSize(22)
+          .fontColor([tint])
+          .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+          .accessibilityLevel('no');
+        Text(this.tabCount() > 99 ? '99+' : this.tabCount().toString())
+          .fontSize(this.tabCount() > 99 ? 6 : 8)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(tint);
+      }
+    } else if (item.view === 'home') {
+      SymbolGlyph(active ? $r('sys.symbol.house_fill') : $r('sys.symbol.house'))
+        .fontSize(22)
+        .fontColor([tint])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .accessibilityLevel('no');
+    } else {
+      SymbolGlyph(active ? $r('sys.symbol.person_crop_circle_fill_1') : $r('sys.symbol.person'))
+        .fontSize(22)
+        .fontColor([tint])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+        .accessibilityLevel('no');
+    }
+  }
+
+  private floatingNavTint(active: boolean, forceDark: boolean): ResourceColor {
+    if (active) {
+      return forceDark || this.palette() === dark ? '#409CFF' : '#0A59F7';
+    }
+    return forceDark || this.palette() === dark ? '#D9FFFFFF' : '#475569';
+  }
+
+  @Builder
+  navItem(item: Destination, vertical: boolean, onGlass: boolean = false, forceDark: boolean = false) {
+    Button({ type: onGlass ? ButtonType.Capsule : ButtonType.Normal, stateEffect: true }) {
       if (vertical) {
         Row({ space: 12 }) {
-          this.navigationIcon(item, 21);
-          Text(item.title).fontSize(14).fontColor(this.palette().text);
+          this.navigationIcon(item, 21, forceDark);
+          Text(item.title).fontSize(14)
+            .fontWeight(this.screen === item.view ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(forceDark ? '#F1F5F9' : this.palette().text);
         }.width('100%').padding({ left: 12 });
+      } else if (onGlass) {
+        Column({ space: 3 }) {
+          this.floatingNavGlyph(item, this.screen === item.view, this.floatingNavTint(this.screen === item.view, forceDark));
+          Text(item.title).fontSize(10)
+            .fontWeight(this.screen === item.view ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.floatingNavTint(this.screen === item.view, forceDark));
+        }.justifyContent(FlexAlign.Center);
       } else {
-        Column({ space: 4 }) {
-          this.navigationIcon(item, 21);
-          Text(item.title).fontSize(10).fontColor(this.palette().text);
+        Column({ space: 3 }) {
+          this.navigationIcon(item, 21, forceDark);
+          Text(item.title).fontSize(10)
+            .fontWeight(this.screen === item.view ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.palette().text);
         };
       }
-    }.width(vertical ? '100%' : undefined).layoutWeight(vertical ? 0 : 1).height(vertical ? 48 : 54)
-      .borderRadius(onGlass ? 24 : 12).backgroundColor(this.screen === item.view ?
-        (onGlass ? (this.palette() === dark ? '#44B6CCFF' : '#33416CDA') : this.palette().selected) : Color.Transparent)
-      .accessibilityText(item.view === 'tabs' ? '标签页，' + this.tabCount() + ' 个' : item.title).accessibilitySelected(this.screen === item.view)
+    }.width(vertical ? '100%' : undefined).layoutWeight(vertical ? 0 : 1).height(vertical ? 48 : (onGlass ? 50 : 54))
+      .borderRadius(onGlass ? 25 : 12)
+      .backgroundColor(onGlass ? Color.Transparent : (this.screen === item.view ? this.palette().selected : Color.Transparent))
+      .accessibilityText(item.view === 'tabs' ? '标签页，' + this.tabCount() + ' 个' : item.title)
+      .accessibilitySelected(this.screen === item.view)
       .onClick(() => this.choose(item.view));
   }
 
@@ -1886,24 +1952,24 @@ export struct Browser {
   }
 
   @Builder
-  navigationIcon(item: Destination, size: number) {
+  navigationIcon(item: Destination, size: number, forceDark: boolean = false) {
     if (item.view === 'tabs') {
-      this.tabIcon(size);
+      this.tabIcon(size, false, forceDark);
     } else {
-      this.icon(item.icon, size);
+      this.icon(item.icon, size, forceDark);
     }
   }
 
   @Builder
-  tabIcon(size: number = 23, glass: boolean = false) {
+  tabIcon(size: number = 23, glass: boolean = false, forceDark: boolean = false) {
     Stack() {
       if (glass) {
         GlassSymbol({ symbol: $r('sys.symbol.square'), glyphSize: size + 1 });
       } else {
-        this.icon('tabs', size);
+        this.icon('tabs', size, forceDark);
       }
       Text(this.tabCount() > 99 ? '99+' : this.tabCount().toString()).fontSize(this.tabCount() > 99 ? 6 : 8)
-        .fontWeight(FontWeight.Bold).fontColor(glass ? $r('sys.color.font_primary') : this.palette().text).margin({ top: glass ? 0 : 5 });
+        .fontWeight(FontWeight.Bold).fontColor(glass ? $r('sys.color.font_primary') : forceDark ? '#F1F5F9' : this.palette().text).margin({ top: glass ? 0 : 5 });
     }
   }
 
@@ -2026,17 +2092,17 @@ export struct Browser {
 
   @Builder
   home() {
-    Scroll() {
-      Column({ space: 12 }) {
-        if (this.selected().privateMode) {
-          Column({ space: 12 }) {
-            this.icon('incognito', 46);
-            Text('无痕浏览').fontSize(28).fontWeight(FontWeight.Bold).fontColor(Color.White);
-            Text('网站会话隔离，历史和标签预览仍保留在本机').fontSize(14).fontColor('#CFDCF9').textAlign(TextAlign.Center);
-            Row() { this.addressBar(); }.width('100%').constraintSize({ maxWidth: 620 });
-            Button('返回普通浏览').height(48).onClick(() => this.activate(this.ordinarySelection()));
-          }.width('100%').padding({ left: 18, right: 18, top: 78, bottom: 36 }).backgroundColor('#111A32');
-        } else {
+    if (this.selected().privateMode) {
+      IncognitoHome({
+        wide: this.wide,
+        trackingProtection: this.trackingProtection,
+        onSearch: () => this.search(),
+        onExit: () => this.activate(this.ordinarySelection()),
+        onOpenPrivacy: () => this.choose('privacy')
+      });
+    } else {
+      Scroll() {
+        Column({ space: 12 }) {
           Stack() {
             Image($r('app.media.wallpaper')).width('100%').height('100%').objectFit(ImageFit.Cover)
               .accessibilityLevel('no');
@@ -2104,7 +2170,8 @@ export struct Browser {
               }.type(ButtonType.Normal).width('100%').height(this.wide ? 172 : 130).padding(0)
                 .backgroundColor(Color.Transparent).onClick(() => this.go('https://developer.huawei.com/consumer/cn/'));
               this.listAction('globe', 'ArkWeb 使用指南', 'HarmonyOS 开发者文档',
-                () => this.go('https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-incognito-mode/'));
+                () => this.go('https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-incognito-mode/'),
+                this.cachedFavicon('https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-incognito-mode/', false, this.faviconRevision));
             }.width('100%').padding(12).backgroundColor(this.palette().surface).borderRadius(18);
           }
           if (this.wide) {
@@ -2125,13 +2192,14 @@ export struct Browser {
                 Text('访问过的普通网页将显示在这里').fontSize(14).fontColor(this.palette().secondary).width('100%');
               }
               ForEach(this.history.slice(0, 5), (item: PageRecord) => {
-                this.listAction('globe', item.title, item.address, () => this.go(item.address));
-              }, (item: PageRecord) => item.id);
+                this.listAction('globe', item.title, item.address, () => this.go(item.address),
+                  this.cachedFavicon(item.address, false, this.faviconRevision));
+              }, (item: PageRecord) => item.id + ':' + this.cachedFavicon(item.address, false, this.faviconRevision));
             }.width('100%').padding(14).backgroundColor(this.palette().surface).borderRadius(18);
           }
-        }
-      }.width('100%').padding({ bottom: this.wide ? 16 : 84 });
-    }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
+        }.width('100%').padding({ bottom: this.wide ? 16 : 84 });
+      }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
+    }
   }
 
   @Builder
@@ -2309,15 +2377,88 @@ export struct Browser {
                     if (this.tabPreviewUri(tab)) {
                       Image(this.tabPreviewUri(tab)).width('100%').height('100%')
                         .objectFit(ImageFit.Cover).accessibilityLevel('no');
+                    } else if (!tab.address && tab.privateMode) {
+                      Column({ space: 8 }) {
+                        Stack() {
+                          Stack()
+                            .width(42).height(42).borderRadius(13)
+                            .backgroundColor('#1AFFFFFF')
+                            .border({ width: 0.5, color: '#33FFFFFF' })
+                            .shadow({ radius: 14, color: '#666366F1', offsetX: 0, offsetY: 4 });
+                          Image($r('app.media.ic_incognito')).width(24).height(24)
+                            .colorFilter(lightIconFilter).accessibilityLevel('no');
+                        }
+                        Text('无痕浏览').fontSize(13).fontWeight(FontWeight.Bold).fontColor('#F8FAFC');
+                        Row() {
+                          Row().width(8).height(8).borderRadius(4).backgroundColor('#4DFFFFFF');
+                          Row().width('55%').height(4).borderRadius(2).backgroundColor('#33FFFFFF').margin({ left: 6 });
+                        }
+                        .width('78%').height(20).padding({ left: 8, right: 8 }).borderRadius(10)
+                        .backgroundColor('#12FFFFFF').border({ width: 0.5, color: '#24FFFFFF' });
+                        Column({ space: 5 }) {
+                          Row({ space: 5 }) {
+                            Row().layoutWeight(1).height(20).borderRadius(6).backgroundColor('#10FFFFFF');
+                            Row().layoutWeight(1).height(20).borderRadius(6).backgroundColor('#10FFFFFF');
+                          }.width('78%');
+                          Row({ space: 5 }) {
+                            Row().layoutWeight(1).height(20).borderRadius(6).backgroundColor('#10FFFFFF');
+                            Row().layoutWeight(1).height(20).borderRadius(6).backgroundColor('#10FFFFFF');
+                          }.width('78%');
+                        }.margin({ top: 4 });
+                      }
+                      .width('100%').height('100%').justifyContent(FlexAlign.Center)
+                      .linearGradient({
+                        angle: 180,
+                        colors: [['#0C0D14', 0], ['#141524', 0.55], ['#0D0E17', 1]]
+                      });
+                    } else if (!tab.address) {
+                      Column() {
+                        Stack({ alignContent: Alignment.Center }) {
+                          Image($r('app.media.wallpaper')).width('100%').height('100%')
+                            .objectFit(ImageFit.Cover).accessibilityLevel('no');
+                          Column({ space: 5 }) {
+                            Row({ space: 6 }) {
+                              Image($r('app.media.home_brand')).width(22).height(20)
+                                .objectFit(ImageFit.Contain).accessibilityLevel('no');
+                              Text('星域').fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White);
+                            }
+                            Row({ space: 5 }) {
+                              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(9).fontColor(['#94A3B8'])
+                                .accessibilityLevel('no');
+                              Text('搜索或输入网址').fontSize(9).fontColor('#CBD5E1').maxLines(1);
+                            }
+                            .width('78%').height(20).padding({ left: 8, right: 8 }).borderRadius(10)
+                            .backgroundColor('#E6FFFFFF');
+                          }
+                          .width('100%').height('100%').justifyContent(FlexAlign.Center)
+                          .backgroundColor('#330C1224');
+                        }.width('100%').height('62%');
+                        Column({ space: 8 }) {
+                          Row({ space: 8 }) {
+                            Row().width(16).height(16).borderRadius(5).backgroundColor('#3B82F6');
+                            Row().width(16).height(16).borderRadius(5).backgroundColor('#10B981');
+                            Row().width(16).height(16).borderRadius(5).backgroundColor('#F59E0B');
+                            Row().width(16).height(16).borderRadius(5).backgroundColor('#8B5CF6');
+                          }.justifyContent(FlexAlign.Center).width('100%');
+                          Row().width('68%').height(14).borderRadius(5)
+                            .backgroundColor(this.palette() === dark ? '#24FFFFFF' : '#14172A5E');
+                        }
+                        .width('100%').height('38%').justifyContent(FlexAlign.Center)
+                        .backgroundColor(this.palette().surface);
+                      }.width('100%').height('100%');
                     } else {
                       Column({ space: 8 }) {
-                        if (tab.address) {
-                          this.icon('globe', 34);
+                        if (this.cachedFavicon(tab.address, tab.privateMode, this.faviconRevision)) {
+                          Image(this.cachedFavicon(tab.address, tab.privateMode, this.faviconRevision))
+                            .width(34).height(34).borderRadius(8).objectFit(ImageFit.Contain)
+                            .accessibilityLevel('no');
                         } else {
-                          Image($r('app.media.app_icon')).width(46).height(46).accessibilityLevel('no');
+                          this.icon('globe', 34);
                         }
-                        Text(tab.address ? tab.title : '星域').fontSize(14).fontColor(this.palette().text).maxLines(2);
-                      }.width('100%');
+                        Text(tab.title).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+                          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center)
+                          .padding({ left: 10, right: 10 });
+                      }.width('100%').height('100%').justifyContent(FlexAlign.Center);
                     }
                   }.width('100%').height(this.wide ? 180 : 196).padding(0)
                     .backgroundColor(this.palette().selected).borderRadius(12).clip(true).accessibilityText(tab.title)
@@ -2465,34 +2606,86 @@ export struct Browser {
 
   @Builder
   accountCard() {
-    Column({ space: 12 }) {
-      Row({ space: 12 }) {
+    Column({ space: 14 }) {
+      Row({ space: 14 }) {
         Stack() {
-          Image($r('app.media.ic_user')).width(25).height(25).accessibilityLevel('no');
+          Image($r('app.media.ic_user')).width(24).height(24)
+            .colorFilter(this.palette() === dark ? lightIconFilter : undefined).accessibilityLevel('no');
           if (this.accountAvatar && !this.avatarFailed) {
-            Image(this.accountAvatar).width(46).height(46).borderRadius(23).objectFit(ImageFit.Cover)
+            Image(this.accountAvatar).width(52).height(52).borderRadius(26).objectFit(ImageFit.Cover)
               .accessibilityLevel('no').onError(() => { this.avatarFailed = true; });
           }
-        }.width(46).height(46).borderRadius(23).backgroundColor('#DDE7FC');
-        Column({ space: 3 }) {
-          Text(this.accountName || '华为账号').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text)
+        }
+        .width(52).height(52).borderRadius(26)
+        .backgroundColor(this.palette() === dark ? '#26376BF0' : '#DDE7FC')
+        .border({ width: 1.5, color: this.palette() === dark ? '#408AAFFF' : '#33376BF0' });
+        Column({ space: 4 }) {
+          Text(this.accountName || '华为账号').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
-          Text(this.accountName ? '华为账号 · 已登录' : '已登录星域').fontSize(13).fontColor(this.palette().secondary);
+          Row({ space: 6 }) {
+            Circle().width(6).height(6).fill('#10B981').accessibilityLevel('no');
+            Text(this.accountName ? '华为账号 · 已登录' : '已登录星域')
+              .fontSize(12).fontColor(this.palette().secondary);
+          };
         }.layoutWeight(1).alignItems(HorizontalAlign.Start);
       }.width('100%');
       if (!this.accountName || !this.accountAvatar || this.avatarFailed) {
         Button(this.profilePending ? '正在获取资料…' : '获取头像和昵称', { type: ButtonType.Normal })
-          .height(42).width('100%').borderRadius(12).backgroundColor(this.palette().selected)
-          .fontColor(this.palette().text).enabled(!this.profilePending)
+          .height(40).width('100%').borderRadius(12)
+          .backgroundColor(this.palette() === dark ? '#283B66' : '#E6EEFF')
+          .fontSize(13).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette() === dark ? '#CFE0FF' : '#2E5AD1')
+          .enabled(!this.profilePending)
           .onClick(() => { this.avatarFailed = false; this.onRequestProfile(); });
       }
-    }.width('100%').padding(16).borderRadius(20).backgroundColor(this.palette().surface);
+    }
+    .width('100%')
+    .padding(16)
+    .borderRadius(20)
+    .linearGradient({
+      angle: 145,
+      colors: this.palette() === dark
+        ? [['#202F52', 0], ['#19243F', 1]]
+        : [['#FFFFFF', 0], ['#EEF3FF', 1]]
+    })
+    .border({ width: 0.5, color: this.palette() === dark ? '#24FFFFFF' : '#14172A5E' });
   }
 
   @Builder
   settingsHeading(label: string) {
-    Text(label).width('100%').fontSize(13).fontWeight(FontWeight.Medium)
-      .fontColor(this.palette().secondary).padding({ left: 5, top: 8 });
+    Text(label).width('100%').fontSize(12).fontWeight(FontWeight.Medium)
+      .fontColor(this.palette().secondary).padding({ left: 12, top: 14, bottom: 6 });
+  }
+
+  @Builder
+  quickTile(iconName: string, label: string, bg: ResourceColor, iconTint: ResourceColor, action: () => void) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Column({ space: 7 }) {
+        Stack() {
+          Image(icons.get(iconName) ?? $r('app.media.ic_globe'))
+            .width(20)
+            .height(20)
+            .colorFilter(this.palette() === dark ? lightIconFilter : undefined)
+            .accessibilityLevel('no');
+        }
+        .width(42)
+        .height(42)
+        .borderRadius(14)
+        .backgroundColor(bg)
+        .border({ width: 0.5, color: iconTint });
+        Text(label)
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().text)
+          .maxLines(1);
+      }.width('100%').padding({ top: 10, bottom: 10 });
+    }
+    .layoutWeight(1)
+    .padding(0)
+    .borderRadius(14)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(label)
+    .onClick(action);
   }
 
   @Builder
@@ -2500,18 +2693,143 @@ export struct Browser {
     Column() {
       this.titleBar('我的', 'more', '更多功能', () => this.choose('menu'));
       Scroll() {
-        Column({ space: 10 }) {
+        Column({ space: 14 }) {
           this.accountCard();
-          this.listAction('settings', '浏览器设置', '主题、搜索引擎与页面导航', () => this.choose('settings'));
-          this.listAction('shield', '隐私与安全', '网站权限与浏览历史', () => this.choose('privacy'));
-          this.listAction('download', '下载管理', '', () => this.choose('downloads'));
-          this.listAction('sync', '多设备同步', '尚未接入同步服务', () => this.choose('sync'));
-          this.listAction('info', '关于星域', 'Starreach 1.0.22', () => this.choose('about'));
+
+          // 快捷入口卡片
+          Row({ space: 4 }) {
+            this.quickTile('star', '书签',
+              this.palette() === dark ? '#29F59E0B' : '#18F59E0B',
+              this.palette() === dark ? '#40FCD34D' : '#33D97706',
+              () => this.choose('bookmarks'));
+            this.quickTile('history', '历史',
+              this.palette() === dark ? '#296366F1' : '#186366F1',
+              this.palette() === dark ? '#40A5B4FC' : '#334F46E5',
+              () => this.choose('history'));
+            this.quickTile('download', '下载',
+              this.palette() === dark ? '#2906B6D4' : '#1806B6D4',
+              this.palette() === dark ? '#4067E8F9' : '#330891B2',
+              () => this.choose('downloads'));
+            this.quickTile('incognito', '无痕',
+              this.palette() === dark ? '#298B5CF6' : '#188B5CF6',
+              this.palette() === dark ? '#40C4B5FD' : '#337C3AED',
+              () => this.createTab(true));
+          }
+          .width('100%')
+          .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+          .borderRadius(20)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          // 核心设置组
+          Column() {
+            PreferenceChoice({
+              label: '浏览器设置',
+              subtitle: '主题、搜索引擎与页面导航',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.gearshape'),
+              iconBg: this.palette() === dark ? '#293B82F6' : '#18376BF0',
+              iconColor: this.palette() === dark ? '#93C5FD' : '#2563EB',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('settings')
+            });
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 60, right: 14 });
+            PreferenceChoice({
+              label: '隐私与安全',
+              subtitle: '网站权限与浏览历史',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.shield_checkered'),
+              iconBg: this.palette() === dark ? '#296366F1' : '#186366F1',
+              iconColor: this.palette() === dark ? '#A5B4FC' : '#4F46E5',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('privacy')
+            });
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 60, right: 14 });
+            PreferenceChoice({
+              label: '下载管理',
+              subtitle: '查看已下载与导出文件',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.folder'),
+              iconBg: this.palette() === dark ? '#2906B6D4' : '#1806B6D4',
+              iconColor: this.palette() === dark ? '#67E8F9' : '#0891B2',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('downloads')
+            });
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          // 服务与关于组
+          Column() {
+            PreferenceChoice({
+              label: '多设备同步',
+              detail: '尚未接入',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.arrow_clockwise'),
+              iconBg: this.palette() === dark ? '#2910B981' : '#1810B981',
+              iconColor: this.palette() === dark ? '#6EE7B7' : '#059669',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('sync')
+            });
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 60, right: 14 });
+            PreferenceChoice({
+              label: '关于星域',
+              detail: '1.1.10',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.info_circle'),
+              iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
+              iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('about')
+            });
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          // 独立退出登录组
           Stack() {
-            this.listAction('user', '退出登录', '结束当前浏览会话', () => { this.panel = 'signOut'; });
-          }.width('100%').bindPopup(this.settingsPopupVisible('signOut'), this.settingsPopupOptions('signOut'));
-        }.width('100%').padding(14).constraintSize({ maxWidth: 720 });
-      }.width('100%').layoutWeight(1).align(Alignment.Top);
+            PreferenceChoice({
+              label: '退出登录',
+              subtitle: '结束当前浏览会话',
+              grouped: true,
+              danger: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.person'),
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'signOut'; }
+            });
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+          .bindPopup(this.settingsPopupVisible('signOut'), this.settingsPopupOptions('signOut'));
+        }
+        .width('100%')
+        .padding({ left: 16, right: 16, top: 6, bottom: this.wide ? 24 : 96 })
+        .constraintSize({ maxWidth: 680 });
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -2530,84 +2848,220 @@ export struct Browser {
   settings() {
     Column() {
       this.titleBar('设置');
-      List({ space: 8 }) {
-        ListItem() { this.accountCard(); }
-        ListItem() { this.settingsHeading('外观与导航'); }
-        ListItemGroup() {
+      List({ space: 6 }) {
+        ListItem() {
+          this.accountCard();
+        }.padding({ top: 4, bottom: 6 });
+        ListItemGroup({ header: this.settingsHeading('外观与导航') }) {
           ListItem() {
-            PreferenceChoice({ label: '外观主题',
-              detail: this.theme === 'auto' ? '跟随系统' : this.theme === 'dark' ? '深色' : '浅色',
-              grouped: true, icon: $r('sys.symbol.gearshape'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => { this.panel = 'theme'; } });
+            PreferenceChoice({ label: '外观主题', detail: this.theme === 'auto' ? '跟随系统' : this.theme === 'dark' ? '深色' : '浅色',
+              subtitle: '浅色、深色或跟随系统',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.gearshape'),
+              iconBg: this.palette() === dark ? '#296366F1' : '#186366F1',
+              iconColor: this.palette() === dark ? '#A5B4FC' : '#4F46E5',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'theme'; }
+            });
           }.bindPopup(this.settingsPopupVisible('theme'), this.settingsPopupOptions('theme'))
           ListItem() {
+            Row({ space: 12 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.shield_checkered'))
+                  .fontSize(18)
+                  .fontColor([this.palette() === dark ? '#C4B5FD' : '#6D28D9'])
+                  .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                  .accessibilityLevel('no');
+              }
+              .width(34).height(34).borderRadius(10)
+              .backgroundColor(this.palette() === dark ? '#298B5CF6' : '#188B5CF6');
+              Column({ space: 2 }) {
+                Text('自适应网页深色').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
+                Text('深色主题下自动适配浅色网站').fontSize(12).fontColor(this.palette().secondary);
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+              Toggle({ type: ToggleType.Switch, isOn: this.forceDarkWeb }).accessibilityText('自适应网页深色')
+                .selectedColor('#376BF0')
+                .onChange(value => {
+                  this.forceDarkWeb = value;
+                  this.save('force_dark_web', value.toString());
+                });
+            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 14, right: 14, top: 8, bottom: 8 });
+          }
+          ListItem() {
             PreferenceChoice({ label: '页面导航菜单', detail: this.floatingToolbar ? '悬浮' : '固定',
-              grouped: true, icon: $r('sys.symbol.square'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => { this.panel = 'toolbar'; } });
+              subtitle: this.floatingToolbar ? '滚动网页时自动收起' : '始终固定在顶部与底部',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.square'),
+              iconBg: this.palette() === dark ? '#293B82F6' : '#18376BF0',
+              iconColor: this.palette() === dark ? '#93C5FD' : '#2563EB',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'toolbar'; }
+            });
           }.bindPopup(this.settingsPopupVisible('toolbar'), this.settingsPopupOptions('toolbar'))
           ListItem() {
-            PreferenceChoice({ label: '自动关闭标签页', detail: this.expiryDays + ' 天',
-              grouped: true, icon: $r('sys.symbol.clock'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => {
+            PreferenceChoice({
+              label: '自动关闭标签页',
+              detail: this.expiryDays + ' 天',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.clock'),
+              iconBg: this.palette() === dark ? '#298B5CF6' : '#188B5CF6',
+              iconColor: this.palette() === dark ? '#C4B5FD' : '#7C3AED',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => {
                 this.editingExpiry = false;
                 this.panel = 'tabExpiry';
-              } });
+              }
+            });
           }.bindPopup(this.settingsPopupVisible('tabExpiry'), this.settingsPopupOptions('tabExpiry'))
           ListItem() {
-            Row({ space: 9 }) {
+            Row({ space: 12 }) {
               Stack() {
-                SymbolGlyph($r('sys.symbol.house')).fontSize(19).fontColor(['#254370']).accessibilityLevel('no');
-              }.width(32).height(32).borderRadius(10).backgroundColor('#DDE7FC');
-              Text('首页推荐').fontSize(15).fontColor(this.palette().text).layoutWeight(1);
+                SymbolGlyph($r('sys.symbol.house'))
+                  .fontSize(18)
+                  .fontColor([this.palette() === dark ? '#FCD34D' : '#D97706'])
+                  .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                  .accessibilityLevel('no');
+              }
+              .width(34).height(34).borderRadius(10)
+              .backgroundColor(this.palette() === dark ? '#29F59E0B' : '#18F59E0B');
+              Column({ space: 2 }) {
+                Text('首页推荐').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
+                Text('在首页显示推荐网站卡片').fontSize(12).fontColor(this.palette().secondary);
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
               Toggle({ type: ToggleType.Switch, isOn: this.recommendations }).accessibilityText('首页推荐')
+                .selectedColor('#376BF0')
                 .onChange(value => {
                   this.recommendations = value;
                   this.save('recommendations', value.toString());
                 });
-            }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 12, right: 12 });
+            }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 14, right: 14, top: 8, bottom: 8 });
           }
-        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
-          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
-        ListItem() { this.settingsHeading('网页与搜索'); }
-        ListItemGroup() {
+        }
+        .backgroundColor(this.palette().surface)
+        .borderRadius(20)
+        .clip(true)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+        .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 60, endMargin: 14 });
+
+        ListItemGroup({ header: this.settingsHeading('网页与搜索') }) {
           ListItem() {
-            PreferenceChoice({ label: '默认浏览器', detail: this.defaultBrowserStatus, grouped: true,
-              icon: $r('sys.symbol.globe_and_keyboard'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => this.openDefaultBrowserSettings() });
+            PreferenceChoice({
+              label: '默认浏览器',
+              detail: this.defaultBrowserStatus,
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.globe_and_keyboard'),
+              iconBg: this.palette() === dark ? '#2906B6D4' : '#1806B6D4',
+              iconColor: this.palette() === dark ? '#67E8F9' : '#0891B2',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.openDefaultBrowserSettings()
+            });
           }
           ListItem() {
-            PreferenceChoice({ label: '默认搜索引擎', detail: this.engine === 'baidu' ? '百度' : 'Bing',
-              grouped: true, icon: $r('sys.symbol.magnifyingglass'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => { this.panel = 'engine'; } });
+            PreferenceChoice({
+              label: '默认搜索引擎',
+              detail: this.engine === 'baidu' ? '百度' : 'Bing',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.magnifyingglass'),
+              iconBg: this.palette() === dark ? '#2914B8A6' : '#1814B8A6',
+              iconColor: this.palette() === dark ? '#5EEAD4' : '#0D9488',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'engine'; }
+            });
           }.bindPopup(this.settingsPopupVisible('engine'), this.settingsPopupOptions('engine'))
           ListItem() {
-            PreferenceChoice({ label: '浏览器 UA',
+            PreferenceChoice({
+              label: '浏览器 UA',
               detail: this.uaProfile === 'chrome' ? 'Chrome 手机版' : this.uaProfile === 'edge' ? 'Edge 手机版' :
                 this.uaProfile === 'custom' ? '自定义 UA' : 'ArkWeb 默认',
-              grouped: true, icon: $r('sys.symbol.globe_and_keyboard'), foreground: this.palette().text,
-              secondary: this.palette().secondary, onTap: () => this.showUserAgent() });
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.globe_and_keyboard'),
+              iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
+              iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.showUserAgent()
+            });
           }.bindPopup(this.settingsPopupVisible('userAgent'), this.settingsPopupOptions('userAgent'))
-        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
-          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
-        ListItem() { this.settingsHeading('账号与应用'); }
+        }
+        .backgroundColor(this.palette().surface)
+        .borderRadius(20)
+        .clip(true)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+        .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 60, endMargin: 14 });
+
+        ListItemGroup({ header: this.settingsHeading('账号与应用') }) {
+          ListItem() {
+            PreferenceChoice({
+              label: '多设备同步',
+              detail: '尚未接入',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.arrow_clockwise'),
+              iconBg: this.palette() === dark ? '#2910B981' : '#1810B981',
+              iconColor: this.palette() === dark ? '#6EE7B7' : '#059669',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('sync')
+            });
+          }
+          ListItem() {
+            PreferenceChoice({
+              label: '关于星域',
+              detail: '1.1.10',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.info_circle'),
+              iconBg: this.palette() === dark ? '#293B82F6' : '#18376BF0',
+              iconColor: this.palette() === dark ? '#93C5FD' : '#2563EB',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => this.choose('about')
+            });
+          }
+        }
+        .backgroundColor(this.palette().surface)
+        .borderRadius(20)
+        .clip(true)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+        .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 60, endMargin: 14 });
+
         ListItemGroup() {
           ListItem() {
-            PreferenceChoice({ label: '多设备同步', detail: '尚未接入', grouped: true, icon: $r('sys.symbol.arrow_clockwise'),
-              foreground: this.palette().text, secondary: this.palette().secondary, onTap: () => this.choose('sync') });
-          }
-          ListItem() {
-            PreferenceChoice({ label: '关于星域', detail: '1.0.22', grouped: true, icon: $r('sys.symbol.info_circle'),
-              foreground: this.palette().text, secondary: this.palette().secondary, onTap: () => this.choose('about') });
-          }
-          ListItem() {
-            PreferenceChoice({ label: '退出登录', grouped: true, icon: $r('sys.symbol.person'),
-              foreground: this.palette().text, onTap: () => { this.panel = 'signOut'; } });
+            PreferenceChoice({
+              label: '退出登录',
+              subtitle: '结束当前浏览会话',
+              grouped: true,
+              danger: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.person'),
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'signOut'; }
+            });
           }.bindPopup(this.settingsPopupVisible('signOut'), this.settingsPopupOptions('signOut'))
-        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
-          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
-      }.width('100%').constraintSize({ maxWidth: 680 }).layoutWeight(1)
-        .padding({ left: 16, right: 16, bottom: 12 }).scrollBar(BarState.Auto);
-
+        }
+        .margin({ top: 14 })
+        .backgroundColor(this.palette().surface)
+        .borderRadius(20)
+        .clip(true)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+      }
+      .width('100%')
+      .constraintSize({ maxWidth: 680 })
+      .layoutWeight(1)
+      .padding({ left: 16, right: 16, bottom: 24 })
+      .scrollBar(BarState.Off);
     }.width('100%').height('100%');
   }
 
@@ -2824,6 +3278,82 @@ export struct Browser {
   }
 
   @Builder
+  aboutInfoRow(label: string, value: string) {
+    Row() {
+      Text(label).fontSize(15).fontColor(this.palette().text).layoutWeight(1);
+      Text(value).fontSize(14).fontColor(this.palette().secondary).maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis });
+    }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 16, right: 16 });
+  }
+
+  @Builder
+  aboutPage() {
+    Column() {
+      this.titleBar('关于星域');
+      Scroll() {
+        Column({ space: 18 }) {
+          Column({ space: 12 }) {
+            Stack() {
+              Image($r('app.media.app_icon'))
+                .width(84)
+                .height(84)
+                .borderRadius(22)
+                .objectFit(ImageFit.Cover)
+                .accessibilityLevel('no');
+            }
+            .borderRadius(22)
+            .shadow({ radius: 22, color: this.palette() === dark ? '#55376BF0' : '#28376BF0', offsetX: 0, offsetY: 8 })
+            .border({ width: 0.5, color: this.palette() === dark ? '#2EFFFFFF' : '#14172A5E' })
+            .margin({ top: 18 });
+
+            Text('星域 Starreach')
+              .fontSize(24)
+              .fontWeight(FontWeight.Bold)
+              .fontColor(this.palette().text);
+
+            Text('版本 1.1.10')
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette().accent)
+              .padding({ left: 12, right: 12, top: 4, bottom: 4 })
+              .borderRadius(99)
+              .backgroundColor(this.palette() === dark ? '#24376BF0' : '#14376BF0');
+
+            Text('面向 HarmonyOS 手机与平板的原生浏览器')
+              .fontSize(13)
+              .fontColor(this.palette().secondary)
+              .textAlign(TextAlign.Center);
+          }.width('100%').alignItems(HorizontalAlign.Center).padding({ bottom: 6 });
+
+          Column() {
+            this.aboutInfoRow('浏览器内核', 'ArkWeb');
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 16, right: 16 });
+            this.aboutInfoRow('应用包名', 'com.starreach.app');
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 16, right: 16 });
+            this.aboutInfoRow('适配形态', '手机 / 平板（840vp 断点）');
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          Text('基于 ArkUI 与 ArkWeb 构建 · 浏览数据默认保存在本机')
+            .fontSize(12)
+            .fontColor(this.palette().secondary)
+            .textAlign(TextAlign.Center)
+            .padding({ top: 6 });
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 620 })
+        .padding({ left: 16, right: 16, bottom: 32 });
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+    }.width('100%').height('100%');
+  }
+
+  @Builder
   secondaryPage() {
     Column() {
       if (this.screen === 'downloads') {
@@ -2856,8 +3386,7 @@ export struct Browser {
         this.titleBar('扩展中心');
         this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
       } else {
-        this.titleBar('关于星域');
-        this.empty('globe', '星域 Starreach', 'HarmonyOS 原生浏览器 · 1.0.22');
+        this.aboutPage();
       }
     }.width('100%').height('100%');
   }
@@ -3035,14 +3564,7 @@ export struct Browser {
     } else if (this.screen === 'sitePermissionDetail') {
       this.sitePermissionDetail();
     } else if (this.screen === 'defaultBrowser') {
-      Column({ space: 16 }) {
-        this.titleBar('默认浏览器');
-        Text(this.defaultBrowserStatus).width('100%').fontSize(18).fontWeight(FontWeight.Medium)
-          .fontColor(this.palette().text).padding({ left: 16, right: 16 });
-        Text('在系统设置中搜索「默认应用」，打开「浏览器」并选择星域。返回后会自动更新状态。')
-          .width('100%').fontSize(15).lineHeight(22).fontColor(this.palette().secondary).padding({ left: 16, right: 16 });
-        Button('打开系统设置').onClick(() => this.launchSystemSettings());
-      }.width('100%').height('100%');
+      this.defaultBrowserPage();
     } else {
       this.secondaryPage();
     }
@@ -3088,29 +3610,107 @@ export struct Browser {
 
   @Builder
   searchOverlay() {
-    Column({ space: 10 }) {
-      Row({ space: 6 }) {
-        this.iconButton('back', '取消搜索', () => { this.panel = ''; });
-        TextInput({ placeholder: '搜索或输入网址', text: this.query }).layoutWeight(1).height(48)
-          .fontColor(this.palette().text).backgroundColor(this.palette().surface).defaultFocus(true)
-          .enterKeyType(EnterKeyType.Go).onChange(value => { this.query = value; this.problem = ''; })
-          .onSubmit(() => this.go(this.query));
-        Button('前往').height(48).backgroundColor('#376BF0').fontColor(Color.White).onClick(() => this.go(this.query));
+    Column({ space: 12 }) {
+      Row({ space: 8 }) {
+        Row({ space: 8 }) {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontSize(18)
+            .fontColor([this.palette().secondary])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+            .accessibilityLevel('no');
+          TextInput({ placeholder: '搜索或输入网址', text: this.query })
+            .layoutWeight(1)
+            .height(44)
+            .padding({ left: 0, right: 0 })
+            .fontSize(15)
+            .fontColor(this.palette().text)
+            .placeholderColor(this.palette().secondary)
+            .backgroundColor(Color.Transparent)
+            .defaultFocus(true)
+            .enterKeyType(EnterKeyType.Go)
+            .onChange(value => { this.query = value; this.problem = ''; })
+            .onSubmit(() => this.go(this.query));
+          if (this.query.length > 0) {
+            Button({ type: ButtonType.Circle }) {
+              SymbolGlyph($r('sys.symbol.xmark'))
+                .fontSize(13)
+                .fontColor([this.palette().secondary])
+                .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                .accessibilityLevel('no');
+            }
+            .width(28)
+            .height(28)
+            .padding(0)
+            .backgroundColor(this.palette().selected)
+            .accessibilityText('清空输入')
+            .onClick(() => { this.query = ''; this.problem = ''; });
+          }
+        }
+        .layoutWeight(1)
+        .height(48)
+        .padding({ left: 14, right: this.query.length > 0 ? 10 : 14 })
+        .borderRadius(24)
+        .backgroundColor(this.palette().surface)
+        .border({
+          width: 1,
+          color: this.query.trim()
+            ? (this.palette() === dark ? '#558AAFFF' : '#40376BF0')
+            : (this.palette() === dark ? '#20FFFFFF' : '#12172A5E')
+        });
+
+        Button('取消', { type: ButtonType.Normal })
+          .height(48)
+          .padding({ left: 8, right: 4 })
+          .fontSize(15)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().accent)
+          .backgroundColor(Color.Transparent)
+          .accessibilityText('取消搜索')
+          .onClick(() => { this.panel = ''; });
       }.width('100%');
+
       if (this.problem) {
-        Text(this.problem).fontSize(14).fontColor(this.palette().text).width('100%');
+        Text(this.problem)
+          .fontSize(13)
+          .fontColor(this.palette() === dark ? '#FF9DB2' : '#A32845')
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .borderRadius(12)
+          .backgroundColor(this.palette() === dark ? '#26F43F5E' : '#14E11D48');
       }
+
       if (this.query.trim()) {
-        this.listAction('search', '访问或搜索', this.query, () => this.go(this.query));
+        Column() {
+          this.listAction('search', '访问或搜索', this.query, () => this.go(this.query));
+        }
+        .width('100%')
+        .borderRadius(18)
+        .clip(true)
+        .backgroundColor(this.palette().surface)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
       }
+
       if (!this.selected().privateMode) {
-        ForEach(this.history.filter(item => (item.address + item.title).toLowerCase()
-          .includes(this.query.trim().toLowerCase())).slice(0, 5), (item: PageRecord) => {
-          this.listAction('history', item.title, item.address, () => this.go(item.address));
-        }, (item: PageRecord) => item.id);
+        List() {
+          ListItemGroup() {
+            ForEach(this.history.filter(item => (item.address + item.title).toLowerCase()
+              .includes(this.query.trim().toLowerCase())).slice(0, 5), (item: PageRecord) => {
+              ListItem() {
+                this.listAction('history', item.title, item.address, () => this.go(item.address));
+              }
+            }, (item: PageRecord) => item.id);
+          }
+          .backgroundColor(this.palette().surface)
+          .borderRadius(18)
+          .clip(true)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+          .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 54, endMargin: 12 });
+        }
+        .width('100%')
+        .scrollBar(BarState.Off);
       }
       Blank();
-    }.width('100%').height('100%').constraintSize({ maxWidth: 850 }).padding(12)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 850 }).padding({ left: 14, right: 14, top: 10, bottom: 12 })
       .backgroundColor(this.palette().background);
   }
 
@@ -3385,25 +3985,127 @@ export struct Browser {
   @Builder
   sheetContents() {
     if (this.panel === 'menu') {
-      Row() {
-        this.navItem(new Destination('bookmarks', 'star', '书签'), false);
-        this.navItem(new Destination('history', 'history', '历史'), false);
-        this.navItem(new Destination('downloads', 'download', '下载'), false);
-        this.iconButton('incognito', '新建无痕标签', () => this.createTab(true));
-      }.width('100%');
-      if (this.screen === 'web') {
-        if (this.floatingToolbar && !this.selected().error) {
-          this.listAction('chevron', '隐藏网页工具栏', '反向滑动或按返回键可恢复', () => this.hideChrome());
-        }
-        this.listAction('plus', '主页', '', () => this.createTab(this.selected().privateMode));
-        this.listAction('info', '网站信息', this.selected().address, () => { this.panel = 'site'; });
-        this.listAction('share', '复制网页链接', '', () => { this.panel = ''; this.copyCurrentAddress(); });
+      // 顶部 4 格快捷入口
+      Row({ space: 4 }) {
+        this.quickTile('star', '书签',
+          this.palette() === dark ? '#29F59E0B' : '#18F59E0B',
+          this.palette() === dark ? '#40FCD34D' : '#33D97706',
+          () => this.choose('bookmarks'));
+        this.quickTile('history', '历史',
+          this.palette() === dark ? '#296366F1' : '#186366F1',
+          this.palette() === dark ? '#40A5B4FC' : '#334F46E5',
+          () => this.choose('history'));
+        this.quickTile('download', '下载',
+          this.palette() === dark ? '#2906B6D4' : '#1806B6D4',
+          this.palette() === dark ? '#4067E8F9' : '#330891B2',
+          () => this.choose('downloads'));
+        this.quickTile('incognito', '无痕',
+          this.palette() === dark ? '#298B5CF6' : '#188B5CF6',
+          this.palette() === dark ? '#40C4B5FD' : '#337C3AED',
+          () => this.createTab(true));
       }
-      this.listAction('shield', '隐私与安全', '', () => this.choose('privacy'));
-      this.listAction('extension', '扩展中心', '', () => this.choose('extensions'));
-      this.listAction('sync', '多设备同步', '', () => this.choose('sync'));
-      this.listAction('settings', '设置', '', () => this.choose('settings'));
-      this.listAction('info', '关于星域', '', () => this.choose('about'));
+      .width('100%')
+      .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+      .borderRadius(18)
+      .backgroundColor(this.palette() === dark ? '#1EFFFFFF' : '#0B172A5E')
+      .border({ width: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#10172A5E' });
+
+      if (this.screen === 'web') {
+        Column() {
+          if (this.floatingToolbar && !this.selected().error) {
+            this.listAction('chevron', '隐藏网页工具栏', '反向滑动或按返回键可恢复', () => this.hideChrome());
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 54, right: 12 });
+          }
+          this.listAction('plus', '主页', '', () => this.createTab(this.selected().privateMode));
+          Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+            .margin({ left: 54, right: 12 });
+          this.listAction('info', '网站信息', this.selected().address, () => { this.panel = 'site'; });
+          Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+            .margin({ left: 54, right: 12 });
+          this.listAction('share', '复制网页链接', '', () => { this.panel = ''; this.copyCurrentAddress(); });
+        }
+        .width('100%')
+        .borderRadius(18)
+        .clip(true)
+        .backgroundColor(this.palette() === dark ? '#18FFFFFF' : '#FFFFFFFF')
+        .border({ width: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#10172A5E' });
+      }
+
+      // 分组菜单项
+      Column() {
+        PreferenceChoice({
+          label: '隐私与安全',
+          grouped: true,
+          dark: this.palette() === dark,
+          icon: $r('sys.symbol.shield_checkered'),
+          iconBg: this.palette() === dark ? '#296366F1' : '#186366F1',
+          iconColor: this.palette() === dark ? '#A5B4FC' : '#4F46E5',
+          foreground: this.palette().text,
+          secondary: this.palette().secondary,
+          onTap: () => this.choose('privacy')
+        });
+        Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+          .margin({ left: 60, right: 14 });
+        PreferenceChoice({
+          label: '扩展中心',
+          detail: '暂不可用',
+          grouped: true,
+          dark: this.palette() === dark,
+          icon: $r('sys.symbol.puzzle'),
+          iconBg: this.palette() === dark ? '#298B5CF6' : '#188B5CF6',
+          iconColor: this.palette() === dark ? '#C4B5FD' : '#7C3AED',
+          foreground: this.palette().text,
+          secondary: this.palette().secondary,
+          onTap: () => this.choose('extensions')
+        });
+        Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+          .margin({ left: 60, right: 14 });
+        PreferenceChoice({
+          label: '多设备同步',
+          detail: '尚未接入',
+          grouped: true,
+          dark: this.palette() === dark,
+          icon: $r('sys.symbol.arrow_clockwise'),
+          iconBg: this.palette() === dark ? '#2910B981' : '#1810B981',
+          iconColor: this.palette() === dark ? '#6EE7B7' : '#059669',
+          foreground: this.palette().text,
+          secondary: this.palette().secondary,
+          onTap: () => this.choose('sync')
+        });
+        Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+          .margin({ left: 60, right: 14 });
+        PreferenceChoice({
+          label: '设置',
+          grouped: true,
+          dark: this.palette() === dark,
+          icon: $r('sys.symbol.gearshape'),
+          iconBg: this.palette() === dark ? '#293B82F6' : '#18376BF0',
+          iconColor: this.palette() === dark ? '#93C5FD' : '#2563EB',
+          foreground: this.palette().text,
+          secondary: this.palette().secondary,
+          onTap: () => this.choose('settings')
+        });
+        Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+          .margin({ left: 60, right: 14 });
+        PreferenceChoice({
+          label: '关于星域',
+          detail: '1.1.10',
+          grouped: true,
+          dark: this.palette() === dark,
+          icon: $r('sys.symbol.info_circle'),
+          iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
+          iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
+          foreground: this.palette().text,
+          secondary: this.palette().secondary,
+          onTap: () => this.choose('about')
+        });
+      }
+      .width('100%')
+      .borderRadius(18)
+      .clip(true)
+      .backgroundColor(this.palette() === dark ? '#14FFFFFF' : '#FFFFFFFF')
+      .border({ width: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#10172A5E' });
     } else if (this.panel === 'shortcut') {
       TextInput({ placeholder: '名称', text: this.name }).height(48).maxLength(40).fontColor(this.palette().text)
         .backgroundColor(this.palette().toolbar).onChange(value => { this.name = value; });
@@ -3515,15 +4217,129 @@ export struct Browser {
   }
 
   @Builder
+  defaultBrowserStepRow(step: string, title: string, detail: string) {
+    Row({ space: 12 }) {
+      Stack() {
+        Text(step).fontSize(13).fontWeight(FontWeight.Bold)
+          .fontColor(this.palette() === dark ? '#A5B4FC' : '#376BF0');
+      }
+      .width(26).height(26).borderRadius(13)
+      .backgroundColor(this.palette() === dark ? '#26376BF0' : '#16376BF0');
+      Column({ space: 2 }) {
+        Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+          .width('100%');
+        Text(detail).fontSize(12).fontColor(this.palette().secondary)
+          .width('100%');
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+    }.width('100%').constraintSize({ minHeight: 54 }).padding({ left: 16, right: 16, top: 8, bottom: 8 });
+  }
+
+  @Builder
+  defaultBrowserPage() {
+    Column() {
+      this.titleBar('默认浏览器');
+      Scroll() {
+        Column({ space: 16 }) {
+          Column({ space: 12 }) {
+            Stack() {
+              Image($r('app.media.app_icon'))
+                .width(72).height(72).borderRadius(20).objectFit(ImageFit.Cover)
+                .accessibilityLevel('no');
+            }
+            .borderRadius(20)
+            .shadow({
+              radius: 20,
+              color: this.defaultBrowserStatus === '已设为默认' ? '#4010B981' : '#33376BF0',
+              offsetX: 0,
+              offsetY: 8
+            })
+            .border({ width: 0.5, color: this.palette() === dark ? '#2EFFFFFF' : '#14172A5E' })
+            .margin({ top: 10 });
+
+            Row({ space: 6 }) {
+              Circle().width(7).height(7)
+                .fill(this.defaultBrowserStatus === '已设为默认' ? '#10B981' :
+                  this.defaultBrowserStatus === '未设为默认' ? '#F59E0B' : this.palette().secondary)
+                .accessibilityLevel('no');
+              Text(this.defaultBrowserStatus === '已设为默认' ? '已设为默认浏览器' : this.defaultBrowserStatus)
+                .fontSize(13).fontWeight(FontWeight.Medium)
+                .fontColor(this.defaultBrowserStatus === '已设为默认' ?
+                  (this.palette() === dark ? '#6EE7B7' : '#059669') :
+                  this.defaultBrowserStatus === '未设为默认' ?
+                  (this.palette() === dark ? '#FCD34D' : '#D97706') : this.palette().secondary);
+            }
+            .padding({ left: 12, right: 12, top: 5, bottom: 5 })
+            .borderRadius(99)
+            .backgroundColor(this.defaultBrowserStatus === '已设为默认' ?
+              (this.palette() === dark ? '#2410B981' : '#1410B981') :
+              this.defaultBrowserStatus === '未设为默认' ?
+              (this.palette() === dark ? '#24F59E0B' : '#14F59E0B') : this.palette().selected);
+
+            Text(this.defaultBrowserStatus === '已设为默认' ?
+              '外部网页链接将优先使用星域打开' : '将星域设为默认浏览器，点击链接可直接打开')
+              .fontSize(13).fontColor(this.palette().secondary).textAlign(TextAlign.Center)
+              .lineHeight(20).padding({ left: 8, right: 8 });
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 14, bottom: 20 })
+          .borderRadius(22)
+          .linearGradient({
+            angle: 160,
+            colors: this.palette() === dark
+              ? [['#1D2948', 0], ['#151F37', 1]]
+              : [['#FFFFFF', 0], ['#EEF3FF', 1]]
+          })
+          .border({ width: 0.5, color: this.palette() === dark ? '#24FFFFFF' : '#12172A5E' })
+          .alignItems(HorizontalAlign.Center);
+
+          Column() {
+            Text('如何修改默认浏览器')
+              .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette().secondary)
+              .width('100%').padding({ left: 16, right: 16, top: 14, bottom: 6 });
+            this.defaultBrowserStepRow('1', '进入「应用和元服务」', '点击下方按钮直达系统设置二级页');
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 54, right: 16 });
+            this.defaultBrowserStepRow('2', '找到并打开「浏览器」', '在应用和元服务列表中点开「浏览器」');
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 54, right: 16 });
+            this.defaultBrowserStepRow('3', '进入「默认浏览器」并选择星域', '切回本应用后将自动刷新状态');
+          }
+          .width('100%')
+          .padding({ bottom: 8 })
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          Button(this.defaultBrowserStatus === '已设为默认' ? '前往应用和元服务' : '前往应用和元服务设置',
+            { type: ButtonType.Normal, stateEffect: true })
+            .width('100%').height(48).borderRadius(24)
+            .backgroundColor('#376BF0').fontColor(Color.White)
+            .fontSize(15).fontWeight(FontWeight.Medium)
+            .shadow({ radius: 14, color: '#33376BF0', offsetX: 0, offsetY: 6 })
+            .onClick(() => this.launchSystemSettings());
+
+          Text('完整路径：设置 > 应用和元服务 > 浏览器 > 默认浏览器。')
+            .fontSize(12).lineHeight(18).fontColor(this.palette().secondary)
+            .textAlign(TextAlign.Center).padding({ left: 8, right: 8 });
+        }
+        .width('100%').constraintSize({ maxWidth: 620 })
+        .padding({ left: 16, right: 16, top: 8, bottom: 32 });
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+    }.width('100%').height('100%');
+  }
+
+  @Builder
   floatingNavigation() {
     Stack() {
-      GlassSurface({ dark: this.palette() === dark });
-      Row() {
-        ForEach(destinations, (item: Destination) => {
-          this.navItem(item, false, true);
-        }, (item: Destination) => item.view);
-      }.width('100%').padding({ left: 4, right: 4 });
-    }.width(248).height(WEB_TOOLBAR_HEIGHT).margin({ bottom: WEB_TOOLBAR_MARGIN });
+      GlassSurface({ dark: this.incognitoHomeActive() || this.palette() === dark }) {
+        Row({ space: 2 }) {
+          ForEach(destinations, (item: Destination) => {
+            this.navItem(item, false, true, this.incognitoHomeActive());
+          }, (item: Destination) => item.view);
+        }.width('100%').height('100%').padding({ left: 10, right: 10 }).alignItems(VerticalAlign.Center);
+      };
+    }.width(248).height(58).margin({ bottom: WEB_TOOLBAR_MARGIN + 10 });
   }
 
   build() {
@@ -3544,7 +4360,7 @@ export struct Browser {
           }
           Stack({ alignContent: Alignment.Top }) {
             ForEach(this.tabs.filter(tab => tab.source), (tab: BrowserTab) => {
-              WebPane({ tab: tab, fullscreen: this.fullscreenTab === tab.id, pageDark: this.palette() === dark,
+              WebPane({ tab: tab, fullscreen: this.fullscreenTab === tab.id, pageDark: this.palette() === dark, forceDark: this.forceDarkWeb && this.palette() === dark,
                 trackingProtection: this.trackingProtection,
                 javaScriptEnabled: this.allowSiteContent(tab.address, 'javascript'),
                 adRulesEnabled: this.adBlocking && this.adRules.some(rule => rule.enabled),
@@ -3636,33 +4452,50 @@ export struct Browser {
       } else if (this.panel === 'link') {
         this.linkContextMenu();
       } else if (this.panel && this.panel !== 'webMenu' && this.panel !== 'site') {
-        Stack().width('100%').height('100%').backgroundColor('#660D1733').onClick(() => {
-          if (this.inBookmarkEditor()) {
-            this.dismissBookmarkEditor();
-          } else {
-            this.panel = '';
-          }
-        });
+        Stack().width('100%').height('100%').backdropBlur(this.panel === 'menu' ? 16 : 0)
+          .backgroundColor(this.panel === 'menu' ? '#70070B18' : '#660D1733').onClick(() => {
+            if (this.inBookmarkEditor()) {
+              this.dismissBookmarkEditor();
+            } else {
+              this.panel = '';
+            }
+          });
         if (this.panel === 'search') {
           this.searchOverlay();
         } else if (this.inBookmarkEditor()) {
           this.bookmarkEditor();
         } else {
-          Column({ space: 8 }) {
+          Column({ space: 10 }) {
+            if (this.panel === 'menu') {
+              Row() {
+                Blank();
+                Row().width(36).height(4).borderRadius(2)
+                  .backgroundColor(this.palette() === dark ? '#40FFFFFF' : '#260F172A');
+                Blank();
+              }.width('100%').padding({ top: 2, bottom: 2 }).accessibilityLevel('no');
+            }
             Row() {
-              Text(this.sheetTitle()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().text).layoutWeight(1);
+              Text(this.sheetTitle()).fontSize(this.panel === 'menu' ? 18 : 20).fontWeight(FontWeight.Bold)
+                .fontColor(this.palette().text).layoutWeight(1).padding({ left: this.panel === 'menu' ? 4 : 0 });
               this.iconButton('close', '关闭', () => { this.panel = ''; });
             }.width('100%');
             Scroll() {
-              Column({ space: 8 }) {
+              Column({ space: 10 }) {
                 this.sheetContents();
               }.width('100%');
-            }.width('100%').constraintSize({ maxHeight: this.panel === 'menu' ? 440 : 290 });
-          }.width('100%').constraintSize({ maxWidth: 580 }).padding(14).borderRadius({ topLeft: 26, topRight: 26 })
-            .backgroundColor(this.palette().surface);
+            }.width('100%').scrollBar(BarState.Off)
+              .constraintSize({ maxHeight: this.panel === 'menu' ? 480 : 290 });
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 580 })
+          .padding({ left: 16, right: 16, top: this.panel === 'menu' ? 10 : 14, bottom: 20 })
+          .borderRadius({ topLeft: 28, topRight: 28 })
+          .backgroundColor(this.palette() === dark ? '#161F38' : '#F6F8FF')
+          .border({ width: { top: 0.5 }, color: this.palette() === dark ? '#26FFFFFF' : '#140F172A' });
         }
       }
-    }.width('100%').height('100%').backgroundColor(this.fullscreenTab !== 0 ? Color.Black : (this.screen === 'web' ?
+    }.width('100%').height('100%').backgroundColor(this.fullscreenTab !== 0 ? Color.Black : (this.incognitoHomeActive() ?
+      '#0C0D14' : this.screen === 'web' ?
       (this.palette() === dark ? '#13151A' : Color.White) : this.screen === 'clearData' ? (this.palette() === dark ? '#101827' : '#F5F7FB') : this.palette().background))
       .onAreaChange((oldArea, newArea) => {
         this.viewportWidth = Number(newArea.width);

@@ -55,6 +55,7 @@ export struct WebPane {
 
   @Prop fullscreen: boolean = false;
   @Prop pageDark: boolean = false;
+  @Prop forceDark: boolean = false;
   @Prop @Watch('applyContentProtection') trackingProtection: boolean = true;
   @Prop @Watch('updateAdSlotScan') activePage: boolean = false;
   @Prop @Watch('adBlockingChanged') adBlocking: boolean = false;
@@ -268,7 +269,7 @@ export struct WebPane {
       .expandSafeArea([SafeAreaType.SYSTEM], this.fullscreen ?
         [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END] : [SafeAreaEdge.BOTTOM])
       .darkMode(this.pageDark ? WebDarkMode.On : WebDarkMode.Off)
-      .forceDarkAccess(false)
+      .forceDarkAccess(this.pageDark && this.forceDark)
       .zoomAccess(true)
       .forceEnableZoom(true)
       .enableAutoFill(!this.tab.privateMode)
