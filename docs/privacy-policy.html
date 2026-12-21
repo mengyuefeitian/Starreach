@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>隐私政策 — 星域 Starreach</title>
+  <meta name="description" content="星域 Starreach（com.starreach.app）隐私政策说明。" />
+  <link rel="icon" href="assets/home_brand.png" type="image/png" />
+  <style>
+    :root {
+      --bg: #E6EAFA;
+      --bg-soft: #EEF1FC;
+      --surface: rgba(244, 246, 255, 0.82);
+      --text: #171D33;
+      --muted: #4E5876;
+      --accent: #376BF0;
+      --border: rgba(23, 29, 51, 0.10);
+      --glass-bg: rgba(255, 255, 255, 0.62);
+      --glass-border: rgba(255, 255, 255, 0.78);
+      --shadow: 0 18px 50px rgba(23, 29, 51, 0.10);
+      --orb-1: rgba(55, 107, 240, 0.20);
+      --orb-2: rgba(138, 175, 255, 0.24);
+      --code-bg: rgba(23, 29, 51, 0.06);
+      --table-head: rgba(55, 107, 240, 0.08);
+    }
+
+    html[data-theme="dark"] {
+      --bg: #0C0D14;
+      --bg-soft: #111A32;
+      --surface: rgba(25, 36, 63, 0.68);
+      --text: #EDF2FF;
+      --muted: #A9B7D9;
+      --accent: #8AAFFF;
+      --border: rgba(237, 242, 255, 0.12);
+      --glass-bg: rgba(25, 36, 63, 0.56);
+      --glass-border: rgba(237, 242, 255, 0.22);
+      --shadow: 0 22px 60px rgba(0, 0, 0, 0.42);
+      --orb-1: rgba(64, 156, 255, 0.18);
+      --orb-2: rgba(98, 72, 255, 0.16);
+      --code-bg: rgba(237, 242, 255, 0.08);
+      --table-head: rgba(138, 175, 255, 0.12);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html {
+      scroll-behavior: smooth;
+      font-family: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    body {
+      min-height: 100vh;
+      color: var(--text);
+      background: radial-gradient(circle at 18% 10%, var(--orb-1), transparent 40%),
+                  radial-gradient(circle at 84% 16%, var(--orb-2), transparent 36%),
+                  linear-gradient(180deg, var(--bg) 0%, var(--bg-soft) 100%);
+      line-height: 1.78;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .nav-wrap {
+      position: sticky;
+      top: 14px;
+      z-index: 50;
+      display: flex;
+      justify-content: center;
+      padding: 0 14px;
+    }
+    .nav {
+      width: min(860px, 100%);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      border-radius: 999px;
+      background: var(--glass-bg);
+      border: 1px solid var(--glass-border);
+      backdrop-filter: blur(22px) saturate(165%);
+      -webkit-backdrop-filter: blur(22px) saturate(165%);
+      box-shadow: var(--shadow);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 14.5px;
+      text-decoration: none;
+    }
+    .brand:hover { text-decoration: none; }
+    .brand img { width: 26px; height: 26px; object-fit: contain; }
+    .nav-actions { display: flex; align-items: center; gap: 10px; }
+    .pill-link, .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 13px;
+      cursor: pointer;
+      white-space: nowrap;
+      text-decoration: none;
+    }
+    .pill-link:hover, .theme-btn:hover { border-color: var(--accent); text-decoration: none; }
+
+    main {
+      width: min(820px, 94vw);
+      margin: 34px auto 64px;
+    }
+    .doc-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 26px;
+      padding: 36px 34px;
+      backdrop-filter: blur(18px);
+      box-shadow: var(--shadow);
+    }
+    .doc-header {
+      padding-bottom: 22px;
+      margin-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+    }
+    .doc-kicker {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--code-bg);
+      padding: 4px 11px;
+      border-radius: 999px;
+      margin-bottom: 12px;
+    }
+    h1 {
+      font-size: clamp(26px, 4vw, 34px);
+      line-height: 1.25;
+      letter-spacing: -0.015em;
+    }
+    .effective-date {
+      color: var(--muted);
+      font-size: 13.5px;
+      margin-bottom: 14px;
+    }
+    h2 {
+      font-size: 20px;
+      line-height: 1.38;
+      margin: 28px 0 12px;
+      padding-top: 6px;
+    }
+    h3 {
+      font-size: 16.5px;
+      color: var(--accent);
+      margin: 20px 0 8px;
+    }
+    p {
+      font-size: 15px;
+      margin: 10px 0;
+      color: var(--text);
+    }
+    ul {
+      margin: 10px 0 14px 20px;
+    }
+    li {
+      font-size: 15px;
+      margin: 7px 0;
+      color: var(--text);
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em;
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 6px;
+      word-break: break-word;
+    }
+    .table-wrap {
+      margin: 16px 0 20px;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    th, td {
+      padding: 13px 16px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--border);
+      font-size: 14px;
+      line-height: 1.65;
+    }
+    th {
+      background: var(--table-head);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    footer {
+      width: min(820px, 94vw);
+      margin: 0 auto 48px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+    .footer-links { display: flex; flex-wrap: wrap; gap: 16px; }
+    .footer-links a { color: var(--muted); }
+    .footer-links a:hover { color: var(--text); }
+
+    @media (max-width: 640px) {
+      .doc-card {
+        padding: 24px 18px;
+        border-radius: 20px;
+      }
+      p, li { font-size: 14.5px; line-height: 1.72; }
+      h2 { font-size: 18px; margin-top: 24px; }
+      .table-wrap { border: none; border-radius: 0; overflow: visible; }
+      table, thead, tbody, tr, td { display: block; width: 100%; }
+      thead { display: none; }
+      tr {
+        margin-bottom: 12px;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 12px 14px;
+        background: var(--code-bg);
+      }
+      td {
+        padding: 4px 0;
+        border: none;
+        font-size: 13.5px;
+      }
+      td:first-child {
+        font-weight: 700;
+        color: var(--text);
+        font-size: 14px;
+        margin-bottom: 4px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="nav-wrap">
+    <nav class="nav" aria-label="文档导航">
+      <a class="brand" href="index.html">
+        <img src="assets/home_brand.png" alt="星域 Starreach" />
+        <span>星域 Starreach</span>
+      </a>
+      <div class="nav-actions">
+        <a class="pill-link" href="user-agreement.html">许可协议</a>
+        <button class="theme-btn" id="themeToggle" type="button">切换浅色</button>
+      </div>
+    </nav>
+  </div>
+
+  <main>
+    <article class="doc-card">
+      <header class="doc-header">
+        <span class="doc-kicker">星域 Starreach · 法律与协议</span>
+        <h1>隐私政策</h1>
+      </header>
+<p class="effective-date">生效日期：待发布时填写</p>
+<p>星域 Starreach（以下简称“本应用”，应用包名 <code>com.starreach.app</code>）是由安卫宁（以下简称“我们”）提供的鸿蒙浏览器。本政策说明本应用如何处理个人信息，以及你如何管理这些信息。联系方式见第 8 节。</p>
+<h2>摘要</h2>
+<ul>
+<li><strong>使用浏览功能前需要通过华为账号授权登录。</strong> 本应用在设备上保存登录记录。你可以选择是否授权昵称和头像。</li>
+<li><strong>浏览历史、书签、标签和网页预览主要保存在本机。</strong> 无痕标签使用独立的网站会话，但本应用仍会在本机保留无痕浏览历史、标签及其预览。你可以通过标签管理和清除浏览数据分别处理这些记录。</li>
+<li><strong>访问网页和搜索会向相应网站发送请求。</strong> 你直接提交给网站的信息，以及网站自身的 Cookie 和其他数据处理，适用相应服务提供方的规则。</li>
+<li><strong>网站请求摄像头、麦克风或定位时</strong>，本应用根据你设置的权限规则处理，并在允许访问前取得相应授权。网页密码的保存和填充由鸿蒙系统密码保险箱处理。</li>
+</ul>
+<h2>1. 我们如何处理个人信息</h2>
+<h3>1.1 华为账号登录和个人资料</h3>
+<p>本应用通过华为账号服务（Account Kit）完成登录。授权过程中，本应用处理华为账号服务返回的授权结果、授权码、用于校验请求与返回结果的状态值，以及在返回时取得的应用专属账号标识（OpenID）。本应用在设备上保存登录记录，以便下次启动时恢复登录，也会保存你确认同意的协议版本，以便判断是否需要再次提示。华为账号密码由华为的登录界面处理，本应用不会读取该密码。拒绝华为账号登录授权时，无法使用需要登录的浏览功能。</p>
+<p>经你授权，本应用处理并在本机缓存昵称、头像地址及其对应的账号标识，用于在账号页面展示头像和昵称。显示头像时，客户端可能向头像地址所在服务发送图片请求。拒绝个人资料授权后，你仍可在已登录的情况下使用浏览功能。华为账号服务自身的信息处理以授权页面展示的说明为准。 <a href="https://developer.huawei.com/consumer/cn/doc/HarmonyOS-guides/account-introduction/" target="_blank" rel="noopener noreferrer">华为 Account Kit</a></p>
+<h3>1.2 浏览、搜索和下载</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>功能</th><th>处理的信息和用途</th></tr></thead>
+<tbody>
+<tr><td data-label="功能">浏览网页</td><td data-label="处理的信息和用途">ArkWeb 根据网页地址加载内容及相关资源。网站和资源提供方可能收到访问地址、IP 地址、浏览器 UA、来源信息、Cookie，以及你主动提交给它们的信息。</td></tr>
+<tr><td data-label="功能">地址栏搜索</td><td data-label="处理的信息和用途">你提交的搜索词发送到你选择的搜索引擎，目前可选择百度或 Bing。直接访问地址和发起搜索的结果均由相关服务提供方处理。</td></tr>
+<tr><td data-label="功能">历史、书签、快捷入口和标签恢复</td><td data-label="处理的信息和用途">本应用在本机保存网页地址、标题、访问时间、网站图标、书签、快捷入口、标签状态及网页预览。预览是缩略截图，可能包含当时显示在网页上的个人信息。</td></tr>
+<tr><td data-label="功能">网页会话</td><td data-label="处理的信息和用途">ArkWeb 在设备上处理网页缓存、Cookie 和网站本地存储，用于页面加载、网站登录和保存网站偏好。你可在“隐私与安全 → Cookie 安全”控制 Cookie 的发送和接收。默认允许第一方 Cookie、阻止第三方 Cookie，也可以阻止所有 Cookie 或不拦截 Cookie。</td></tr>
+<tr><td data-label="功能">下载</td><td data-label="处理的信息和用途">本应用处理文件名、下载状态和本机保存路径。文件先存入应用目录。你选择“保存到文件”并在系统文件选择器中确认后，本应用将文件复制到你选定的位置。</td></tr>
+<tr><td data-label="功能">应用偏好</td><td data-label="处理的信息和用途">本应用在本机记录主题、浏览器 UA、搜索引擎、工具栏、标签保留规则及网站权限开关等设置。你主动执行复制网址时，所选网址会写入系统剪贴板。</td></tr>
+</tbody></table></div>
+<h3>1.3 无痕浏览和网站密码</h3>
+<p>无痕标签使用与普通标签分开的 ArkWeb 网站会话。<strong>星域自身仍会在本机保存无痕浏览历史、已打开的无痕标签和页面预览。</strong> 网站仍可收到你访问该网站时的网络请求。</p>
+<p>当前版本在普通标签中使用系统密码保险箱支持的网站密码保存与填充。系统按网页及设备条件提示你确认保存或进行身份验证。本应用没有单独的网站密码库，无痕标签关闭本应用启用的自动填充。管理系统保险箱内的密码请使用鸿蒙系统提供的入口。 <a href="https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/arkweb-access-password-safe/" target="_blank" rel="noopener noreferrer">ArkWeb 接入密码保险箱</a> 此外，本应用申请 Web 本地通信权限（<code>ohos.permission.WEB_NATIVE_MESSAGING</code>），用于与「星枢令」应用进行本地通信，以支持自动填充密码和将密码保存至星枢令。</p>
+<h2>2. 设备权限和文件授权</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>权限或授权</th><th>用途与控制方式</th></tr></thead>
+<tbody>
+<tr><td data-label="权限或授权">网络访问（<code>ohos.permission.INTERNET</code>）</td><td data-label="用途与控制方式">完成华为账号登录、加载头像、访问网页、提交搜索及下载文件。</td></tr>
+<tr><td data-label="权限或授权">网络状态（<code>ohos.permission.GET_NETWORK_INFO</code>）</td><td data-label="用途与控制方式">读取系统网络可用状态，让浏览器和网页正确识别连接状态。</td></tr>
+<tr><td data-label="权限或授权">摄像头（<code>ohos.permission.CAMERA</code>）</td><td data-label="用途与控制方式">支持网站发起的摄像头请求。只有符合应用权限策略并经你确认及系统授权后，才会交由请求网站使用。</td></tr>
+<tr><td data-label="权限或授权">麦克风（<code>ohos.permission.MICROPHONE</code>）</td><td data-label="用途与控制方式">支持网站发起的麦克风请求。授权条件与摄像头相同。</td></tr>
+<tr><td data-label="权限或授权">位置（<code>ohos.permission.LOCATION</code>、<code>ohos.permission.APPROXIMATELY_LOCATION</code>）</td><td data-label="用途与控制方式">支持网站请求你的位置。根据系统授权，可能涉及精确位置或大致位置。位置仅用于符合你已授权规则的网站请求，拒绝后网站的位置相关功能可能无法使用。</td></tr>
+<tr><td data-label="权限或授权">Web 本地通信（<code>ohos.permission.WEB_NATIVE_MESSAGING</code>）</td><td data-label="用途与控制方式">允许应用使用 Web 本地通信能力，用于与「星枢令」应用互相通信，实现自动填充密码和保存密码到星枢令。</td></tr>
+<tr><td data-label="权限或授权">文件选择器</td><td data-label="用途与控制方式">你使用“保存到文件”时，由系统授予所选位置的文件访问权限，用于写入该下载文件。</td></tr>
+</tbody></table></div>
+<p>“设置 → 网站权限”会在本机记录普通标签中请求摄像头、麦克风或定位的 HTTPS 站点、权限类型和授权状态。你可以添加、删除或调整站点的允许和阻止规则。无痕标签中的新请求不写入这份记录。你也可以在鸿蒙系统设置中撤回设备权限。已开始的音视频访问需关闭或刷新相关网页。如果你同意网站取得相关权限，网站可能处理由此获得的音视频或位置数据，请先查看该网站的隐私说明。</p>
+<h2>3. 第三方服务、共享及跨境访问</h2>
+<ul>
+<li><strong>华为 Account Kit</strong>用于账号认证及经授权获取昵称、头像。<strong>ArkWeb 和鸿蒙系统密码保险箱</strong>分别用于网页运行和系统密码管理。这些系统服务的处理以对应的华为服务说明为准。</li>
+<li><strong>网站、搜索引擎和资源提供方</strong>直接处理浏览器向其发出的请求。网页可能载入图片、脚本、嵌入内容或调用其他站点服务。开启智能防跟踪或广告过滤可以减少部分请求，实际范围取决于系统能力和规则。</li>
+<li>当前星域工程未接入开发者自有的浏览数据同步后台、广告投放或行为统计 SDK。我们不会将你的本机浏览历史、标签预览或密码保险箱记录作为应用数据上传给开发者。你访问由境外提供方运营的网站或服务时，相关访问请求及你主动提交的信息可能由该服务在境外处理。</li>
+<li>我们不会出售个人信息。法律法规要求我们提供信息时，会依法在必要范围内处理。</li>
+</ul>
+<h2>4. 存储地点、期限和安全</h2>
+<p>本应用的登录记录、浏览数据、偏好和应用目录中的下载文件保存在你的设备上。普通和无痕浏览历史各最多保留 300 条，普通和无痕标签各最多保留 50 个。本应用会按你设置的天数自动关闭符合条件的标签。书签、下载和偏好会在你保留应用数据期间继续保存，直至你删除相关内容或清除应用数据。Cookie、网站存储和缓存的期限还受网站及系统机制影响。账号资料缓存保存至退出登录时清除，或在清除应用数据时删除。</p>
+<p>本应用利用系统提供的应用数据隔离及权限机制保护本机数据。如果发生可能影响你个人信息权益的安全事件，我们将依法采取补救措施，并按规定履行通知和报告义务。</p>
+<h2>5. 如何管理你的信息</h2>
+<ul>
+<li><strong>登录和资料</strong>：可在星域设置中退出登录，移除本机登录记录及账号资料缓存。退出星域不会注销你的华为账号，也不会清空本机浏览数据。你可以通过华为账号提供的授权管理方式撤回相关授权。</li>
+<li><strong>本机浏览数据</strong>：可在书签、历史及标签管理中查看或移除相应记录。可在“隐私与安全 → 清除浏览数据”分别选择浏览历史、缓存、Cookie 或网站本地存储。关闭标签或清除浏览记录各有其作用，清除历史不会自动关闭标签。</li>
+<li><strong>网站权限和系统密码</strong>：可按第 2 节调整设备权限，通过鸿蒙系统密码保险箱管理已保存的密码。</li>
+<li><strong>清除应用数据</strong>：可通过系统清除应用数据或卸载应用移除应用沙箱内的数据。已保存到你选定位置的文件、系统保险箱记录及网站侧保存的信息需要在对应位置另行管理。</li>
+<li><strong>其他权利</strong>：可以通过第 8 节联系方式提出查阅、复制、更正、删除或撤回同意等请求。为保护你的信息，我们可能先核实身份，并在法定期限内处理。网站自身保留的信息，请向相应网站提出请求。</li>
+</ul>
+<h2>6. 未成年人保护</h2>
+<p>未成年人应在监护人指导下阅读本政策并使用本应用。未满十四周岁的儿童应在父母或其他监护人事先同意和指导下使用。有儿童个人信息处理方面的问题，监护人可通过第 8 节联系方式与我们联系。</p>
+<h2>7. 本政策的更新</h2>
+<p>我们会在功能或处理规则发生变化时更新本政策并标明生效日期。涉及处理目的、方式或信息种类等重要变化时，我们会通过适当方式提示，并在法律要求时另行征得你的同意。</p>
+<h2>8. 如何联系我们</h2>
+<ul>
+<li>个人信息处理者：安卫宁</li>
+<li>联系邮箱：mengyuefeitian@live.cn</li>
+<li>客服微信：xiaoanhome925</li>
+</ul>
+<p>如对我们的处理有疑问，可通过上述方式反馈，也可以依法向有关主管部门投诉或通过司法途径维护权益。 <a href="https://www.cac.gov.cn/2021-08/20/c_1631050028355286.htm" target="_blank" rel="noopener noreferrer">《中华人民共和国个人信息保护法》</a></p>
+    </article>
+  </main>
+
+  <footer>
+    <span>© 2026 星域 Starreach · www.xiaoanhome.xyz</span>
+    <div class="footer-links">
+      <a href="index.html">返回首页</a>
+      <a href="privacy-policy.html">隐私政策</a>
+      <a href="user-agreement.html">许可协议</a>
+    </div>
+  </footer>
+
+  <script>
+    const root = document.documentElement;
+    const toggleBtn = document.getElementById('themeToggle');
+    const savedTheme = localStorage.getItem('starreach-theme');
+    if (savedTheme === 'light' || savedTheme === 'dark') {
+      root.setAttribute('data-theme', savedTheme);
+      toggleBtn.textContent = savedTheme === 'dark' ? '切换浅色' : '切换深色';
+    }
+    toggleBtn.addEventListener('click', () => {
+      const next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem('starreach-theme', next);
+      toggleBtn.textContent = next === 'dark' ? '切换浅色' : '切换深色';
+    });
+  </script>
+</body>
+</html>

@@ -27,6 +27,8 @@ import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChr
 import { icons } from '../model/Icons';
 import { WebPane } from './WebPane';
 import { IncognitoHome } from './IncognitoHome';
+import { LegalBlock } from '../model/LegalDocument';
+import { LegalDocumentView, loadLegalBlocks } from './LegalDocumentView';
 
 let webEngineReady: boolean = false;
 let nativeUserAgent: string = '';
@@ -96,6 +98,8 @@ export struct Browser {
   @StorageLink('pendingBrowserLink') @Watch('openPendingBrowserLink') private pendingBrowserLink: string = '';
   @StorageLink('browserForegroundTick') @Watch('refreshDefaultBrowser') private browserForegroundTick: number = 0;
   @State private defaultBrowserStatus: string = '在系统设置中选择';
+  @State private legalTitle: string = '';
+  @State private legalBlocks: LegalBlock[] = [];
   @StorageLink('browserPreviewTick') @Watch('saveActivePreview') private browserPreviewTick: number = 0;
   @StorageLink('keyboardVisible') private keyboardVisible: boolean = false;
   @StorageLink('systemDark') private systemDark: boolean = false;
@@ -3286,6 +3290,46 @@ export struct Browser {
     }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 16, right: 16 });
   }
 
+  private copyContactText(label: string, value: string): void {
+    pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, value))
+      .then(() => this.toast('已复制' + label))
+      .catch(() => this.toast('无法复制' + label));
+  }
+
+  private openLegalDoc(privacy: boolean): void {
+    try {
+      const blocks = loadLegalBlocks(this.getUIContext().getHostContext(), privacy);
+      if (!blocks.length) {
+        throw new Error('Empty legal document');
+      }
+      this.legalBlocks = blocks;
+      this.legalTitle = privacy ? '隐私政策' : '许可协议';
+      this.choose('legal');
+    } catch {
+      this.toast('暂时无法读取协议，请重试');
+    }
+  }
+
+  @Builder
+  aboutActionRow(label: string, value: string, action: () => void) {
+    Button({ type: ButtonType.Normal, stateEffect: true }) {
+      Row({ space: 8 }) {
+        Text(label).fontSize(15).fontColor(this.palette().text).layoutWeight(1);
+        if (value) {
+          Text(value).fontSize(14).fontColor(this.palette().secondary).maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis });
+        }
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.palette().secondary])
+          .accessibilityLevel('no');
+      }.width('100%').constraintSize({ minHeight: 50 }).padding({ left: 16, right: 16 });
+    }
+    .width('100%')
+    .padding(0)
+    .backgroundColor(Color.Transparent)
+    .accessibilityText(value ? label + ' ' + value : label)
+    .onClick(action);
+  }
+
   @Builder
   aboutPage() {
     Column() {
@@ -3340,6 +3384,33 @@ export struct Browser {
           .backgroundColor(this.palette().surface)
           .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
 
+          Column() {
+            this.aboutActionRow('官网', 'www.xiaoanhome.xyz', () => this.go('https://www.xiaoanhome.xyz'));
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 16, right: 16 });
+            this.aboutActionRow('联系邮箱', 'mengyuefeitian@live.cn', () => this.copyContactText('联系邮箱', 'mengyuefeitian@live.cn'));
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 16, right: 16 });
+            this.aboutActionRow('客服微信', 'xiaoanhome925', () => this.copyContactText('客服微信', 'xiaoanhome925'));
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          Column() {
+            this.aboutActionRow('隐私政策', '', () => this.openLegalDoc(true));
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 16, right: 16 });
+            this.aboutActionRow('许可协议', '', () => this.openLegalDoc(false));
+          }
+          .width('100%')
+          .borderRadius(20)
+          .clip(true)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
           Text('基于 ArkUI 与 ArkWeb 构建 · 浏览数据默认保存在本机')
             .fontSize(12)
             .fontColor(this.palette().secondary)
@@ -3385,6 +3456,13 @@ export struct Browser {
       } else if (this.screen === 'extensions') {
         this.titleBar('扩展中心');
         this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
+      } else if (this.screen === 'legal') {
+        LegalDocumentView({
+          title: this.legalTitle,
+          blocks: this.legalBlocks,
+          palette: this.palette(),
+          onBack: () => this.back()
+        });
       } else {
         this.aboutPage();
       }

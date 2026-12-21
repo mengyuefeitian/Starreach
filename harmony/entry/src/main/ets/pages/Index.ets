@@ -6,6 +6,8 @@ import { dark, light, Palette } from '../model/Theme';
 import { BrowserData } from '../model/BrowserData';
 import { CompactCheckRow } from '../components/CompactCheckRow';
 import { Browser } from '../components/Browser';
+import { LegalBlock } from '../model/LegalDocument';
+import { LegalDocumentView, loadLegalBlocks } from '../components/LegalDocumentView';
 
 const CONSENT_KEY = 'legal_agreement_revision';
 const CONSENT_REVISION = '1';
@@ -25,7 +27,7 @@ struct Index {
   @State private privacyOpened: boolean = false;
   @State private agreementOpened: boolean = false;
   @State private legalTitle: string = '';
-  @State private legalParagraphs: string[] = [];
+  @State private legalBlocks: LegalBlock[] = [];
   @State private consentBusy: boolean = false;
   @State private message: string = '';
   @State private accountName: string = '';
@@ -90,19 +92,12 @@ struct Index {
 
   private openLegal(privacy: boolean): void {
     try {
-      const resources = this.getUIContext().getHostContext()?.resourceManager;
-      if (!resources) {
-        return;
-      }
-      const bytes = resources.getRawFileContentSync(privacy ? 'privacy-policy.md' : 'user-agreement.md');
-      const content = util.TextDecoder.create('utf-8').decodeToString(bytes).trim();
-      if (!content) {
+      const blocks = loadLegalBlocks(this.getUIContext().getHostContext(), privacy);
+      if (!blocks.length) {
         throw new Error('Empty legal document');
       }
-      this.legalParagraphs = content.split(/\r?\n/).slice(1).filter(line => line.trim().length > 0 && !/^\|\s*-/.test(line))
-        .map(line => line.replace(/\*\*/g, '').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/\x60/g, '')
-          .replace(/^\|\s*|\s*\|$/g, '').replace(/\s*\|\s*/g, ' · '));
-      this.legalTitle = privacy ? '隐私政策' : '用户协议';
+      this.legalBlocks = blocks;
+      this.legalTitle = privacy ? '隐私政策' : '许可协议';
       if (privacy) {
         this.privacyOpened = true;
       } else {
@@ -263,22 +258,12 @@ struct Index {
 
   build() {
     if (this.legalTitle) {
-      Column() {
-        Row({ space: 12 }) {
-          Button('返回').height(44).backgroundColor(Color.Transparent).fontColor(this.loginPalette().accent)
-            .onClick(() => { this.legalTitle = ''; });
-          Text(this.legalTitle).fontSize(24).fontWeight(FontWeight.Bold).fontColor(this.loginPalette().text);
-        }.width('100%').constraintSize({ maxWidth: 800 }).padding({ top: 12, left: 16, right: 16 });
-        Scroll() {
-          Column({ space: 11 }) {
-            ForEach(this.legalParagraphs, (line: string) => {
-              Text(line.replace(/^#+ /, '')).width('100%').fontSize(line.startsWith('#') ? 19 : 15)
-                .fontWeight(line.startsWith('#') ? FontWeight.Bold : FontWeight.Normal)
-                .lineHeight(line.startsWith('#') ? 29 : 24).fontColor(this.loginPalette().text);
-            });
-          }.width('100%').padding({ left: 22, right: 22, top: 10, bottom: 26 });
-        }.width('100%').constraintSize({ maxWidth: 800 }).layoutWeight(1).align(Alignment.Top);
-      }.width('100%').height('100%').backgroundColor(this.loginPalette().background);
+      LegalDocumentView({
+        title: this.legalTitle,
+        blocks: this.legalBlocks,
+        palette: this.loginPalette(),
+        onBack: () => { this.legalTitle = ''; }
+      });
     } else if (this.signedIn && this.consentStored) {
       Browser({ accountName: this.accountName, accountAvatar: this.accountAvatar, profilePending: this.profilePending,
         onRequestProfile: () => { void this.requestProfile(true); }, registerBack: handler => { this.browserBack = handler; }, onSignOut: () => { void this.signOut(); } });
@@ -303,10 +288,10 @@ struct Index {
             Row({ space: 10 }) {
               Button('隐私政策').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
                 .onClick(() => this.openLegal(true));
-              Button('用户协议').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
+              Button('许可协议').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
                 .onClick(() => this.openLegal(false));
             }.width('100%');
-            CompactCheckRow({ label: '我已阅读并同意隐私政策和用户协议',
+            CompactCheckRow({ label: '我已阅读并同意隐私政策和许可协议',
               detail: '打开两份协议后，可手动勾选同意。',
               checked: this.agreed, disabled: this.pending || this.consentBusy || !this.privacyOpened || !this.agreementOpened,
               foreground: this.loginPalette().text,

@@ -31,7 +31,8 @@
       { "name": "ohos.permission.CAMERA", "reason": "$string:website_permission_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
       { "name": "ohos.permission.MICROPHONE", "reason": "$string:website_permission_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
       { "name": "ohos.permission.LOCATION", "reason": "$string:website_permission_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
-      { "name": "ohos.permission.APPROXIMATELY_LOCATION", "reason": "$string:website_permission_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } }
+      { "name": "ohos.permission.APPROXIMATELY_LOCATION", "reason": "$string:website_permission_reason", "usedScene": { "abilities": ["EntryAbility"], "when": "inuse" } },
+      { "name": "ohos.permission.WEB_NATIVE_MESSAGING" }
     ]
   }
 }
