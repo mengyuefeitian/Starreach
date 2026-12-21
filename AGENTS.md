@@ -4,9 +4,13 @@
 
 项目采用三段式语义版本号 `MAJOR.MINOR.PATCH`，并同步维护 HarmonyOS `versionCode`：
 
-- **`versionCode` 计算规则**：在历史基线 `1000110`（第 3 次提交）之上按 Git **commit 提交次数**递增，**严禁降级**：
-  - 公式：`versionCode = 1000107 + (提交后 git rev-list --count HEAD)`
-  - 执行提交前，将 `versionCode` 更新为 `1000107 + 当前 commit 数 + 1`（且必须严格大于当前已有 `versionCode`）。
+- **`versionCode` 计算规则（累加制，严禁降级）**：
+  - 公式：`新 versionCode = 当前 versionCode + (提交后的 git rev-list --count HEAD)`
+  - 执行提交前，读取当前 `app.json5` 中的 `versionCode` 和 `git rev-list --count HEAD`，设为 `当前 versionCode + 当前 commit 数 + 1`。
+  - 累加示例（从 `1000110` 起步）：
+    - 提交后共 6 次：`1000110 + 6 = 1000116`
+    - 提交后共 7 次：`1000116 + 7 = 1000123`
+    - 提交后共 9 次：`1000123 + 9 = 1000132`
 - **`versionName` 递增规则**：每次完成代码改动后，按当前对话的实际改动类型自动递增：
   1. **仅修复 Bug**：第三位 `PATCH` 按当前对话修复的 Bug 数量 `N` 递增，即 `PATCH = PATCH + N`（第一、二位不变）。
   2. **仅新增需求**：每增加一项需求，第二位 `MINOR` 加 `1`，并将第三位 `PATCH` 重置为 `1`。
