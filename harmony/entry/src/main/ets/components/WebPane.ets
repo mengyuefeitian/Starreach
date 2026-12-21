@@ -1,6 +1,6 @@
 import { blockSiteNavigation } from '../model/SitePermissions';
 import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
-import { shouldDisplayHttpError } from '../model/BrowserCompatibility';
+import { shouldDisplayHttpError, transientErrorDelayMs } from '../model/BrowserCompatibility';
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
@@ -19,6 +19,8 @@ export struct WebPane {
   strictHttp: (address: string) => boolean = () => false;
   checkThreat: (address: string) => ThreatMatch | undefined = () => undefined;
   onThreatBlocked: (tab: BrowserTab, address: string, match: ThreatMatch) => void = () => {};
+  checkUserBlock: (address: string) => string = () => '';
+  onUserBlocked: (tab: BrowserTab, address: string, domain: string) => void = () => {};
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
@@ -35,6 +37,11 @@ export struct WebPane {
     const threat = this.checkThreat(destination);
     if (threat) {
       this.onThreatBlocked(this.tab, destination, threat);
+      return true;
+    }
+    const userBlockedDomain = this.checkUserBlock(destination);
+    if (userBlockedDomain) {
+      this.onUserBlocked(this.tab, destination, userBlockedDomain);
       return true;
     }
     if (/^http:\/\//i.test(destination) && (this.strictHttp(source) || this.strictHttp(destination))) {
@@ -70,6 +77,36 @@ export struct WebPane {
   @Prop @Watch('resetAdSlotScan') genericAdSlots: boolean = false;
   @Prop @Watch('resetAdSlotScan') supplementalAdSlots: boolean = false;
   private adScanTimer: number = -1;
+  private pendingErrorTimer: number = -1;
+
+  private clearPendingError(): void {
+    if (this.pendingErrorTimer !== -1) {
+      clearTimeout(this.pendingErrorTimer);
+      this.pendingErrorTimer = -1;
+    }
+  }
+
+  private schedulePageError(message: string, networkCode: number, rejected: boolean, delayMs: number): void {
+    this.clearPendingError();
+    const version = this.tab.navigationVersion;
+    const address = this.tab.address;
+    const apply = (): void => {
+      this.pendingErrorTimer = -1;
+      if (this.tab.navigationVersion !== version || this.tab.address !== address || this.tab.error) {
+        return;
+      }
+      this.tab.networkError = networkCode;
+      this.tab.connectionSignal = rejected ? ConnectionSignal.Rejected : ConnectionSignal.Unconfirmed;
+      this.tab.error = message;
+      this.tab.progress = 100;
+      this.onChanged();
+    };
+    if (delayMs > 0) {
+      this.pendingErrorTimer = setTimeout(apply, delayMs);
+    } else {
+      apply();
+    }
+  }
 
   private adBlockingChanged(): void {
     this.applyContentProtection();
@@ -103,6 +140,7 @@ export struct WebPane {
 
   aboutToDisappear(): void {
     this.stopAdSlotScan();
+    this.clearPendingError();
   }
 
   private countAdSlots(): void {
@@ -318,6 +356,7 @@ export struct WebPane {
       .onFullScreenEnter(event => this.onFullscreenEnter(this.tab, event.handler))
       .onFullScreenExit(() => this.onFullscreenExit(this.tab))
       .onPageBegin((event: OnPageBeginEvent): void => {
+        this.clearPendingError();
         this.tab.navigationVersion++;
         this.tab.adsBlocked = 0;
         this.tab.adsHidden = 0;
@@ -343,6 +382,7 @@ export struct WebPane {
       .onRefreshAccessedHistory(() => this.updateNavigation())
       .onLoadFinished((event: OnLoadFinishedEvent): void => {
         if (this.isCurrentPage(event.url)) {
+          this.clearPendingError();
           this.tab.progress = 100;
           this.onChanged();
         }
@@ -351,6 +391,7 @@ export struct WebPane {
         if (this.tab.error) {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
+          this.clearPendingError();
           this.tab.progress = 100;
           this.tab.address = event.url;
           try {
@@ -369,6 +410,7 @@ export struct WebPane {
       .onNavigationEntryCommitted((event: LoadCommittedDetails): void => {
         if (event.isMainFrame) {
           this.updateNavigation();
+          this.clearPendingError();
           this.committedAddress = event.url;
         }
         if (event.isMainFrame && event.isSameDocument && !this.tab.error && this.isCurrentPage(event.url)) {
@@ -390,23 +432,20 @@ export struct WebPane {
         this.onChanged();
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
-        if (event.request.isMainFrame() && !this.tab.error) {
+        if (event.request.isMainFrame() && !this.tab.error &&
+          shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
           const code = event.error.getErrorCode();
-          this.tab.networkError = code;
           const rejected = certificateRejected(code);
-          this.tab.connectionSignal = rejected ? ConnectionSignal.Rejected : ConnectionSignal.Unconfirmed;
-          this.tab.error = rejected ? '连接不安全' : code === -105 ? '找不到网站' : code === -101 ? '连接被重置' :
+          const message = rejected ? '连接不安全' : code === -105 ? '找不到网站' : code === -101 ? '连接被重置' :
             (code === -7 || code === -118) ? '连接超时' : code === -106 ? '网络未连接' : '无法打开网页';
-          this.tab.progress = 100;
-          this.onChanged();
+          this.schedulePageError(message, code, rejected, transientErrorDelayMs(false, code));
         }
       })
       .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
-        if (event.request.isMainFrame() &&
+        if (event.request.isMainFrame() && !this.tab.error &&
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
-          this.tab.error = '网站返回错误 ' + event.response.getResponseCode();
-          this.tab.progress = 100;
-          this.onChanged();
+          const status = event.response.getResponseCode();
+          this.schedulePageError('网站返回错误 ' + status, 0, false, transientErrorDelayMs(true, status));
         }
       })
       .onSslErrorEvent((event: SslErrorEvent): void => {
@@ -420,6 +459,7 @@ export struct WebPane {
       })
       .onRenderExited(() => {
         this.stopAdSlotScan();
+        this.clearPendingError();
         this.tab.navigationVersion++;
         this.tab.adFilterActive = false;
         this.tab.adsBlocked = 0;

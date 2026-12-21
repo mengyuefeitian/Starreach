@@ -32,6 +32,7 @@ import { LegalDocumentView, loadLegalBlocks } from './LegalDocumentView';
 import { ThreatLibrary, ThreatRuleRow } from '../model/ThreatLibrary';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { ThreatWarningPage } from './ThreatWarningPage';
+import { UserBlockRule, UserBlocklistStore, normalizeBlockDomain } from '../model/UserBlocklist';
 
 let webEngineReady: boolean = false;
 let nativeUserAgent: string = '';
@@ -198,6 +199,9 @@ export struct Browser {
   @State private threatRulesBusy: boolean = false;
   @State private threatRulesStatus: string = '';
   private threatLibrary?: ThreatLibrary;
+  @State private userBlockRules: UserBlockRule[] = [];
+  @State private newUserBlockDomain: string = '';
+  private userBlocklistStore?: UserBlocklistStore;
   private readonly popupBurstTimestamps: Map<string, number[]> = new Map();
   @State private adSiteCounts: AdSiteCount[] = [];
   @State private floatingToolbar: boolean = true;
@@ -255,6 +259,12 @@ export struct Browser {
         this.threatRules = this.threatLibrary.rows();
       } catch {
         this.threatRulesStatus = '本地安全规则暂时无法加载';
+      }
+      try {
+        this.userBlocklistStore = new UserBlocklistStore(context);
+        this.userBlockRules = this.userBlocklistStore.rules();
+      } catch {
+        this.userBlockRules = [];
       }
       this.adBlocking = this.data.read('ad_blocking', 'true') === 'true';
       try {
@@ -480,16 +490,17 @@ export struct Browser {
     const now = Date.now();
     const sourceKey = this.contentOrigin(committed) || committed || ('tab:' + source.id);
     const allowPopups = this.allowSiteContent(committed, 'popup');
+    const userBlocked = isWebAddress(target) && !!this.userBlocklistStore?.matchedDomain(target);
     const threatBlocked = isWebAddress(target) && this.threatProtection && !!this.threatLibrary?.match(target);
     const crossSite = isCrossSitePopup(committed, target);
     const recentCount = crossSite ? this.recentCrossSitePopups(sourceKey, now) : 0;
-    if (blockSitePopup(committed, target, event.isUserTrigger, allowPopups,
+    if (userBlocked || blockSitePopup(committed, target, event.isUserTrigger, allowPopups,
       this.adBlocking && !this.allowSiteContent(committed, 'ads'), threatBlocked, recentCount)) {
       if (crossSite) {
         this.recordCrossSitePopup(sourceKey, now);
       }
       event.handler.setWebController(null);
-      this.toast(threatBlocked ? '已拦截恶意弹窗' : '已拦截弹出广告窗口');
+      this.toast(userBlocked ? '已拦截自定义屏蔽域名' : threatBlocked ? '已拦截恶意弹窗' : '已拦截弹出广告窗口');
       return;
     }
     if (crossSite && !allowPopups) {
@@ -1221,6 +1232,11 @@ export struct Browser {
       [tab.address, address].some(value =>
         findSiteDecision(this.sitePermissions, this.contentOrigin(value), 'insecure') === 'block')) {
       this.toast('已按站点设置阻止 HTTP 导航');
+      return;
+    }
+    const userBlockedDomain = this.userBlocklistStore?.matchedDomain(address) ?? '';
+    if (userBlockedDomain) {
+      this.toast('已拦截自定义屏蔽域名：' + userBlockedDomain);
       return;
     }
     const threat = this.threatProtection ? this.threatLibrary?.match(address) : undefined;
@@ -2894,7 +2910,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.3.1',
+              detail: '1.4.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3145,7 +3161,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.3.1',
+              detail: '1.4.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3306,6 +3322,166 @@ export struct Browser {
     }
     this.threatLibrary.toggle(id, enabled);
     this.threatRules = this.threatLibrary.rows();
+  }
+
+  private currentSiteHost(): string {
+    return normalizeBlockDomain(this.selected().address);
+  }
+
+  private isCurrentSiteUserBlocked(): boolean {
+    const address = this.selected().address;
+    return !!address && !!this.userBlocklistStore?.isBlocked(address);
+  }
+
+  private toggleCurrentSiteUserBlock(enabled: boolean): void {
+    const tab = this.selected();
+    const host = normalizeBlockDomain(tab.address);
+    if (!host || !this.userBlocklistStore) {
+      return;
+    }
+    if (enabled) {
+      this.userBlocklistStore.add(host);
+      this.userBlockRules = this.userBlocklistStore.rules();
+      this.panel = '';
+      try {
+        if (tab.attached) {
+          tab.controller.stop();
+        }
+      } catch {
+        // Ignore stop errors if the tab is tearing down.
+      }
+      if (tab.pendingWindow) {
+        this.closeTab(tab);
+        this.toast('已加入拦截列表并关闭弹窗：' + host);
+      } else {
+        tab.loadStopped = true;
+        tab.progress = 100;
+        this.changed();
+        this.toast('已加入拦截列表：' + host);
+      }
+    } else {
+      const matched = this.userBlocklistStore.matchedDomain(tab.address) || host;
+      this.userBlocklistStore.remove(matched);
+      this.userBlockRules = this.userBlocklistStore.rules();
+      this.toast('已移出拦截列表：' + matched);
+    }
+  }
+
+  private addUserBlockRule(): void {
+    if (!this.userBlocklistStore) {
+      return;
+    }
+    const added = this.userBlocklistStore.add(this.newUserBlockDomain);
+    if (!added) {
+      this.toast('请输入有效的域名或网址');
+      return;
+    }
+    this.userBlockRules = this.userBlocklistStore.rules();
+    this.newUserBlockDomain = '';
+    this.toast('已添加拦截域名：' + added.domain);
+  }
+
+  private toggleUserBlockRule(domain: string, enabled: boolean): void {
+    if (!this.userBlocklistStore) {
+      return;
+    }
+    this.userBlocklistStore.toggle(domain, enabled);
+    this.userBlockRules = this.userBlocklistStore.rules();
+  }
+
+  private removeUserBlockRule(domain: string): void {
+    if (!this.userBlocklistStore) {
+      return;
+    }
+    this.userBlocklistStore.remove(domain);
+    this.userBlockRules = this.userBlocklistStore.rules();
+  }
+
+  @Builder
+  userBlocklistPage() {
+    Column({ space: 10 }) {
+      this.titleBar('自定义拦截列表');
+      Scroll() {
+        Column({ space: 14 }) {
+          Column({ space: 10 }) {
+            Row({ space: 10 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.shield_checkered'))
+                  .fontSize(22)
+                  .fontColor([this.palette() === dark ? '#FDA4AF' : '#E11D48'])
+                  .renderingStrategy(SymbolRenderingStrategy.SINGLE)
+                  .accessibilityLevel('no');
+              }
+              .width(42)
+              .height(42)
+              .borderRadius(13)
+              .backgroundColor(this.palette() === dark ? '#2AF43F5E' : '#16E11D48');
+              Column({ space: 2 }) {
+                Text((this.userBlocklistStore?.count() ?? 0) + ' 个已启用域名')
+                  .fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text);
+                Text('独立本地 JSON 存储，不随云端规则更新被覆盖')
+                  .fontSize(12).fontColor(this.palette().secondary);
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+            }.width('100%');
+            Row({ space: 8 }) {
+              TextInput({ placeholder: '粘贴广告网址或域名，如 ads.example', text: this.newUserBlockDomain })
+                .layoutWeight(1).height(42).borderRadius(12)
+                .fontColor(this.palette().text).placeholderColor(this.palette().secondary)
+                .backgroundColor(this.palette().background)
+                .enterKeyType(EnterKeyType.Done)
+                .onChange(value => { this.newUserBlockDomain = value; })
+                .onSubmit(() => this.addUserBlockRule());
+              Button('添加', { type: ButtonType.Normal, stateEffect: true })
+                .height(42).padding({ left: 16, right: 16 }).borderRadius(12)
+                .backgroundColor('#376BF0').fontColor(Color.White)
+                .fontSize(14).fontWeight(FontWeight.Medium)
+                .onClick(() => this.addUserBlockRule());
+            }.width('100%');
+          }
+          .width('100%')
+          .padding(16)
+          .borderRadius(20)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          if (!this.userBlockRules.length) {
+            this.empty('shield', '暂无自定义拦截域名', '在网页地址栏左侧弹窗点击「加入广告拦截列表」，或在此粘贴域名');
+          } else {
+            Column() {
+              ForEach(this.userBlockRules, (rule: UserBlockRule, index: number) => {
+                Column() {
+                  if (index > 0) {
+                    Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+                      .margin({ left: 16, right: 16 });
+                  }
+                  Row({ space: 10 }) {
+                    Column({ space: 2 }) {
+                      Text(rule.domain).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                      Text('拦截自身及子域名 · ' + new Date(rule.createdAt).toLocaleDateString())
+                        .fontSize(11).fontColor(this.palette().secondary);
+                    }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                    Toggle({ type: ToggleType.Switch, isOn: rule.enabled })
+                      .selectedColor('#376BF0')
+                      .accessibilityText(rule.domain)
+                      .onChange(value => this.toggleUserBlockRule(rule.domain, value));
+                    this.iconButton('close', '删除 ' + rule.domain, () => this.removeUserBlockRule(rule.domain));
+                  }.width('100%').padding({ left: 16, right: 6, top: 10, bottom: 10 });
+                }
+              }, (rule: UserBlockRule) => rule.domain + ':' + rule.enabled + ':' + rule.createdAt);
+            }
+            .width('100%')
+            .backgroundColor(this.palette().surface)
+            .borderRadius(20)
+            .clip(true)
+            .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+          }
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 680 })
+        .padding({ left: 16, right: 16, top: 6, bottom: 28 });
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+    }.width('100%').height('100%');
   }
 
   private async updateThreatRules(): Promise<void> {
@@ -3702,6 +3878,21 @@ export struct Browser {
       ListItemGroup({ header: this.settingsHeading('规则与统计') }) {
         ListItem() {
           PreferenceChoice({
+            label: '自定义拦截列表',
+            subtitle: '本地独立 JSON · 支持从地址栏一键加入',
+            detail: (this.userBlocklistStore?.count() ?? 0) > 0 ? (this.userBlocklistStore?.count() ?? 0) + ' 个' : '',
+            grouped: true,
+            dark: this.palette() === dark,
+            icon: $r('sys.symbol.shield_checkered'),
+            iconBg: this.palette() === dark ? '#2AF43F5E' : '#16E11D48',
+            iconColor: this.palette() === dark ? '#FDA4AF' : '#E11D48',
+            foreground: this.palette().text,
+            secondary: this.palette().secondary,
+            onTap: () => this.choose('userBlocklist')
+          });
+        }
+        ListItem() {
+          PreferenceChoice({
             label: '恶意网站规则',
             subtitle: '本地缓存与手动更新',
             detail: (this.threatLibrary?.totalDomains() ?? 0) + ' 条',
@@ -3883,7 +4074,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.3.1')
+            Text('版本 1.4.2')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -3972,6 +4163,8 @@ export struct Browser {
         }
       } else if (this.screen === 'clearData') {
         this.clearDataPage();
+      } else if (this.screen === 'userBlocklist') {
+        this.userBlocklistPage();
       } else if (this.screen === 'threatRules') {
         this.threatRuleSettings();
       } else if (this.screen === 'adRules') {
@@ -4530,6 +4723,26 @@ export struct Browser {
         '拦截 ' + this.selected().adsBlocked + ' 条资源' : '请求拦截不可用') +
         ' · 隐藏 ' + this.selected().adsHidden + ' 个广告位' : '广告拦截已关闭')
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%');
+      if (this.currentSiteHost()) {
+        Divider().opacity(0.25);
+        Row({ space: 8 }) {
+          Column({ space: 2 }) {
+            Text('加入广告拦截列表').fontSize(14).fontWeight(FontWeight.Medium)
+              .fontColor($r('sys.color.font_primary'));
+            Text(this.currentSiteHost() + (this.selected().pendingWindow ? ' · 开启后自动关闭弹窗' : ''))
+              .fontSize(12).fontColor($r('sys.color.font_secondary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+          Toggle({ type: ToggleType.Switch, isOn: this.isCurrentSiteUserBlocked() })
+            .selectedColor('#E11D48')
+            .accessibilityText('加入广告拦截列表')
+            .onChange(value => {
+              if (value !== this.isCurrentSiteUserBlocked()) {
+                this.toggleCurrentSiteUserBlock(value);
+              }
+            });
+        }.width('100%').padding({ top: 2 });
+      }
     }.width('100%').padding({ left: 15, right: 12, top: 8, bottom: 15 });
   }
 
@@ -4775,7 +4988,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.3.1',
+          detail: '1.4.2',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5057,6 +5270,13 @@ export struct Browser {
                 onThreatBlocked: (item, address, match) => {
                   this.applyThreatBlock(item, address, match);
                   this.changed();
+                },
+                checkUserBlock: address => this.userBlocklistStore?.matchedDomain(address) ?? '',
+                onUserBlocked: (item, _address, domain) => {
+                  this.toast('已拦截自定义屏蔽域名：' + domain);
+                  if (item.pendingWindow) {
+                    this.closeTab(item);
+                  }
                 },
                 onNewWindow: (item, event, committed) => this.openSiteWindow(item, event, committed),
                 onWindowExit: item => this.closeTab(item),

@@ -38,3 +38,13 @@ export function shouldDisplayHttpError(mainFrame: boolean, requestUrl: string, p
     return (name === 'sec-purpose' || name === 'purpose') && /\b(?:prefetch|prerender)\b/i.test(header.headerValue);
   });
 }
+
+export function transientErrorDelayMs(isHttpError: boolean, code: number): number {
+  if (isHttpError && code === 503) {
+    return 450;
+  }
+  if (!isHttpError && (code === -102 || code === -101 || code === -7)) {
+    return 250;
+  }
+  return 0;
+}
