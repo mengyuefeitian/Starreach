@@ -45,7 +45,7 @@ export class AdRuleLibrary {
       const version = String(this.storage.getSync('version_' + source.id, ''));
       const updated = String(this.storage.getSync('updated_' + source.id, ''));
       if (version || updated) {
-        this.metadata.set(source.id, { version, updated });
+        this.metadata.set(source.id, new RuleMetadata(version, updated));
       }
     }
   }
