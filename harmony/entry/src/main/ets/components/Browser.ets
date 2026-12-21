@@ -1,0 +1,3675 @@
+import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
+import { PermissionFilterChip } from './PermissionFilterChip';
+import { AdRuleLibrary, AdRuleRow } from '../model/AdRuleLibrary';
+import { SitePermission, filterSitePermissions, findSiteDecision, siteContentAllowed, upsertSitePermission } from '../model/SitePermissions';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { abilityAccessCtrl, common, defaultAppManager, Permissions } from '@kit.AbilityKit';
+import { BrowserImages } from '../model/BrowserImages';
+import { LoadAction, LoadIndicator } from './LoadIndicator';
+import { CompactCheckRow } from './CompactCheckRow';
+import { PreferenceChoice } from './PreferenceChoice';
+import { cleanUserAgent, userAgentFor } from '../model/BrowserCompatibility';
+import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
+import { SiteBadge, connectionStyle } from './SiteBadge';
+import { webview } from '@kit.ArkWeb';
+import { window } from '@kit.ArkUI';
+import { image } from '@kit.ImageKit';
+import { ConfigurationConstant } from '@kit.AbilityKit';
+import { pasteboard } from '@kit.BasicServicesKit';
+import { url, util } from '@kit.ArkTS';
+import { BrowserData, BrowserTab, PageRecord, Shortcut, shortcuts } from '../model/BrowserData';
+import { isWebAddress, resolveAddress } from '../model/BrowserPolicy';
+import { Palette, dark, light, lightIconFilter } from '../model/Theme';
+import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
+import { expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
+import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
+import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
+import { icons } from '../model/Icons';
+import { WebPane } from './WebPane';
+
+let webEngineReady: boolean = false;
+let nativeUserAgent: string = '';
+
+class Destination {
+  view: string;
+  icon: string;
+  title: string;
+  constructor(view: string, icon: string, title: string) {
+    this.view = view;
+    this.icon = icon;
+    this.title = title;
+  }
+}
+const WEB_TOOLBAR_HEIGHT = 58;
+const WEB_TOOLBAR_MARGIN = 4;
+const WEB_CHROME_ANIMATION_MS = 250;
+
+const destinations: Destination[] = [
+  new Destination('home', 'home', '首页'), new Destination('tabs', 'tabs', '标签页'),
+  new Destination('profile', 'user', '我的')
+];
+
+const sitePermissionKinds: string[] = ['location', 'camera', 'microphone', 'sensor', 'upload'];
+const siteContentKinds: string[] = ['javascript', 'popup', 'ads', 'insecure'];
+const sitePermissionFilters: string[] = ['all', 'allow', 'block', 'ask'];
+
+class AdSiteCount {
+  host: string;
+  requests: number;
+  slots: number;
+
+  constructor(host: string, requests: number, slots: number) {
+    this.host = host;
+    this.requests = requests;
+    this.slots = slots;
+  }
+}
+
+class BrowserDownload {
+  id: string;
+  name: string;
+  path: string;
+  status: string = 'active';
+  percent: number = 0;
+  constructor(id: string, name: string, path: string) {
+    this.id = id;
+    this.name = name;
+    this.path = path;
+  }
+}
+
+@Component
+export struct Browser {
+  registerBack: (handler?: () => boolean) => void = () => {};
+  onSignOut: () => void = () => {};
+  onRequestProfile: () => void = () => {};
+  @Prop accountName: string = '';
+  @Prop @Watch('accountAvatarChanged') accountAvatar: string = '';
+  @Prop profilePending: boolean = false;
+  @State private avatarFailed: boolean = false;
+  @State private clearHistory: boolean = false;
+  @State private clearCache: boolean = false;
+  @State private clearCookies: boolean = false;
+  @State private clearSiteStorage: boolean = false;
+  @State private clearingData: boolean = false;
+  @StorageLink('pendingBrowserLink') @Watch('openPendingBrowserLink') private pendingBrowserLink: string = '';
+  @StorageLink('browserForegroundTick') @Watch('refreshDefaultBrowser') private browserForegroundTick: number = 0;
+  @State private defaultBrowserStatus: string = '在系统设置中选择';
+  @StorageLink('browserPreviewTick') @Watch('saveActivePreview') private browserPreviewTick: number = 0;
+  @StorageLink('keyboardVisible') private keyboardVisible: boolean = false;
+  @StorageLink('systemDark') private systemDark: boolean = false;
+  @State private theme: string = 'light';
+  @State private engine: string = 'baidu';
+  @State private uaProfile: string = 'system';
+  @State private customUa: string = '';
+  @State private uaDraft: string = '';
+  private uaDialogId: number = -1;
+  private openingUaDialog: boolean = false;
+  @State private linkAddress: string = '';
+  @State private linkMenuX: number = 12;
+  @State private linkMenuY: number = 12;
+  @State private linkMenuWidth: number = 320;
+  @State private linkSelection: boolean = false;
+  private viewportWidth: number = 0;
+  private viewportHeight: number = 0;
+  private viewportX: number = 0;
+  private viewportY: number = 0;
+  @State private recommendations: boolean = true;
+  @State private wide: boolean = false;
+  @State private screen: string = 'home';
+  @State private panel: string = '';
+  @State private tabs: BrowserTab[] = [new BrowserTab(1, false)];
+  @State private active: number = 1;
+  @State private privateList: boolean = false;
+  @State private query: string = '';
+  @State private tabSearchVisible: boolean = false;
+  @State private filter: string = '';
+  @State private name: string = '';
+  @State private address: string = '';
+  @State private folder: string = '';
+  @State private history: PageRecord[] = [];
+  @State private privateHistory: PageRecord[] = [];
+  @State private faviconRevision: number = 0;
+  private images?: BrowserImages;
+  private normalIconGeneration: number = 0;
+  private privateIconGeneration: number = 0;
+  private previewTimer: number = -1;
+  @State private bookmarks: PageRecord[] = [];
+  @State private bookmarkFolder: string = '';
+  @State private creatingBookmarkFolder: boolean = false;
+  @State private folderName: string = '';
+  @State private deleteFolderContents: boolean = false;
+  private editingFolderId: string = '';
+  @State private folderParent: string = '';
+  @State private bookmarkPickerTarget: string = '';
+  @State private bookmarkPickerQuery: string = '';
+  private editingBookmarkId: string = '';
+  private lastBookmarkFolder: string = '';
+  @State private sites: Shortcut[] = shortcuts.slice();
+  @State private problem: string = '';
+  @State private ascending: boolean = false;
+  @State private chromeHidden: boolean = false;
+  @State private webCanGoBack: boolean = false;
+  @State private webCanGoForward: boolean = false;
+  @State private fullscreenTab: number = 0;
+  private fullscreenHandler?: FullScreenExitHandler;
+  private fullscreenWindowQueue: Promise<void> = Promise.resolve();
+  private previousOrientation?: window.Orientation;
+  private previousFullScreenLayout: boolean = false;
+  private readonly previewRequests: Map<number, number> = new Map();
+  private previewSequence: number = 0;
+  @State private downloads: BrowserDownload[] = [];
+  private savingDownload: boolean = false;
+  @State private expiryDays: number = 7;
+  @State private expiryDraft: string = '';
+  @State private editingExpiry: boolean = false;
+  private expiryTimer: number = -1;
+  @State private askCamera: boolean = true;
+  @State private askMicrophone: boolean = true;
+  @State private askLocation: boolean = true;
+  @State private askSensors: boolean = true;
+  @State private allowUploads: boolean = true;
+  private sitePermissionPending: boolean = false;
+  @State private sitePermissions: SitePermission[] = [];
+  @State private visiblePermissionRules: SitePermission[] = [];
+  @State private permissionKind: string = 'camera';
+  @State private permissionFilter: string = 'all';
+  @State private newPermissionSite: string = '';
+  @State private addingPermissionSite: boolean = false;
+  @State private cookiePolicy: string = 'thirdParty';
+  @State private trackingProtection: boolean = true;
+  @State private adBlocking: boolean = true;
+  @State private adRules: AdRuleRow[] = [];
+  @State private adRulesBusy: boolean = false;
+  @State private adRulesStatus: string = '';
+  @State private adRuleControlRevision: number = 0;
+  private adRuleLibrary?: AdRuleLibrary;
+  @State private adSiteCounts: AdSiteCount[] = [];
+  @State private floatingToolbar: boolean = true;
+  private readonly toolbarScroll: ToolbarScroll = new ToolbarScroll(10);
+  private ignoreChromeScrollUntil: number = 0;
+  private readonly returnViews: string[] = [];
+  private nextId: number = 2;
+  private lastOrdinaryTab: number = 1;
+  private lastSession: string = '';
+  private data?: BrowserData;
+
+  aboutToAppear(): void {
+    this.registerBack(() => {
+      if (!this.panel && this.screen === 'home') {
+        return false;
+      }
+      this.back();
+      return true;
+    });
+    const context = this.getUIContext().getHostContext();
+    if (!context) {
+      return;
+    }
+    try {
+      this.data = new BrowserData(context);
+      try { this.images = new BrowserImages(context.filesDir); } catch { /* Browsing can run without thumbnails. */ }
+      this.restoreUserAgent();
+      if (!this.applyUserAgent(this.uaProfile, this.customUa) && this.uaProfile !== 'system') {
+        this.toast('已保存的 UA 暂时无法应用');
+      }
+      try {
+        const saved = JSON.parse(this.data.read('downloads', '[]')) as BrowserDownload[];
+        this.downloads = saved.filter(item => item.status === 'done' &&
+          item.path.startsWith(context.filesDir + '/Download/星域/') && this.downloadExists(item.path));
+      } catch {
+        this.downloads = [];
+      }
+      this.askCamera = this.data.read('site_camera_ask', 'true') === 'true';
+      this.askMicrophone = this.data.read('site_microphone_ask', 'true') === 'true';
+      this.askLocation = this.data.read('site_location_ask', 'true') === 'true';
+      this.askSensors = this.data.read('site_sensor_ask', 'true') === 'true';
+      this.allowUploads = this.data.read('site_upload_allow', 'true') === 'true';
+      try {
+        const saved = JSON.parse(this.data.read('site_permission_rules', '[]')) as SitePermission[];
+        this.sitePermissions = saved.filter(rule => rule && (siteContentKinds.includes(rule.kind) ? this.contentOrigin(rule.origin) : this.secureOrigin(rule.origin)) === rule.origin &&
+          !!rule.origin && (sitePermissionKinds.includes(rule.kind) || siteContentKinds.includes(rule.kind)) &&
+          ['ask', 'allow', 'block'].includes(rule.decision));
+      } catch {
+        this.sitePermissions = [];
+      }
+      this.trackingProtection = this.data.read('tracking_protection', 'true') === 'true';
+      this.adBlocking = this.data.read('ad_blocking', 'true') === 'true';
+      try {
+        this.adRuleLibrary = new AdRuleLibrary(context);
+        this.adRules = this.adRuleLibrary.rows();
+        if (this.adBlocking) {
+          this.adRuleLibrary.apply();
+        }
+      } catch {
+        this.adRulesStatus = '本地规则暂时无法加载';
+      }
+      this.expiryDays = tabExpiryDays(this.data.read('tab_expiry_days', '7')) ?? 7;
+      const policy = this.data.read('cookie_policy', 'thirdParty');
+      this.cookiePolicy = policy === 'all' || policy === 'none' ? policy : 'thirdParty';
+      if (!this.applyCookiePolicy(this.cookiePolicy)) {
+        this.toast('无法应用 Cookie 设置');
+      }
+      this.restoreSession();
+      this.expiryTimer = setInterval(() => this.expireTabs(this.active), 60_000);
+      this.floatingToolbar = this.data.read('toolbar_mode',
+        this.data.read('immersive', 'true') === 'false' ? 'fixed' : 'floating') !== 'fixed';
+      this.theme = this.data.read('theme', 'light');
+      this.engine = this.data.read('engine', 'baidu');
+      this.recommendations = this.data.read('recommendations', 'true') === 'true';
+      this.history = JSON.parse(this.data.read('history', '[]')) as PageRecord[];
+      this.privateHistory = JSON.parse(this.data.read('private_history', '[]')) as PageRecord[];
+      this.bookmarks = JSON.parse(this.data.read('bookmarks', '[]')) as PageRecord[];
+      this.lastBookmarkFolder = this.data.read('last_bookmark_folder', '');
+      this.sites = JSON.parse(this.data.read('sites', JSON.stringify(shortcuts))) as Shortcut[];
+      this.applyTheme(this.theme);
+      this.openPendingBrowserLink();
+      this.refreshDefaultBrowser();
+    } catch {
+      this.toast('无法读取本地浏览数据');
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.exitWebFullscreen();
+    this.registerBack();
+    clearInterval(this.expiryTimer);
+    clearTimeout(this.previewTimer);
+    this.previewRequests.clear();
+  }
+
+  private openPendingBrowserLink(): void {
+    const address = this.pendingBrowserLink;
+    if (!this.data || !isWebAddress(address)) {
+      return;
+    }
+    this.pendingBrowserLink = '';
+    this.createTab(false);
+    this.go(address);
+  }
+
+  private refreshDefaultBrowser(): void {
+    void defaultAppManager.isDefaultApplication(defaultAppManager.ApplicationType.BROWSER)
+      .then(value => { this.defaultBrowserStatus = value ? '已设为默认' : '未设为默认'; })
+      .catch(() => { this.defaultBrowserStatus = '在系统设置中选择'; });
+  }
+
+  private openDefaultBrowserSettings(): void {
+    this.choose('defaultBrowser');
+    this.refreshDefaultBrowser();
+  }
+
+  private launchSystemSettings(): void {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    if (context) {
+      void context.startAbility({
+        bundleName: 'com.huawei.hmos.settings',
+        abilityName: 'com.huawei.hmos.settings.MainAbility'
+      }).catch(() => this.toast('请在系统设置中搜索默认应用'));
+    }
+  }
+
+  private applyTheme(value: string): void {
+    this.theme = value;
+    const context = this.getUIContext().getHostContext();
+    context?.getApplicationContext().setColorMode(value === 'auto' ?
+      ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET :
+      value === 'dark' ? ConfigurationConstant.ColorMode.COLOR_MODE_DARK :
+      ConfigurationConstant.ColorMode.COLOR_MODE_LIGHT);
+  }
+
+  private palette(): Palette {
+    return this.theme === 'dark' || (this.theme === 'auto' && this.systemDark) ? dark : light;
+  }
+
+  private selected(): BrowserTab {
+    return this.tabs.find(tab => tab.id === this.active) ?? this.tabs[0];
+  }
+
+  private toast(message: string): void {
+    this.getUIContext().getPromptAction().showToast({ message });
+  }
+
+  private save(key: string, value: string): void {
+    try {
+      this.data?.write(key, value).catch(() => this.toast('无法保存本地浏览数据'));
+    } catch {
+      this.toast('无法保存本地浏览数据');
+    }
+  }
+
+  private restoreUserAgent(): void {
+    try {
+      const stored = JSON.parse(this.data?.read('user_agent', '["system",""]') ?? '["system",""]') as string[];
+      this.uaProfile = stored[0] || 'system';
+      this.customUa = cleanUserAgent(stored[1] || '');
+    } catch {
+      this.uaProfile = 'system';
+      this.customUa = '';
+    }
+  }
+
+  private applyUserAgent(profile: string, custom: string): boolean {
+    try {
+      if (!webEngineReady) {
+        webview.WebviewController.initializeWebEngine();
+        webEngineReady = true;
+      }
+      if (!nativeUserAgent) {
+        nativeUserAgent = webview.WebviewController.getDefaultUserAgent();
+      }
+      if (!nativeUserAgent) {
+        return false;
+      }
+      webview.WebviewController.setAppCustomUserAgent(userAgentFor(profile, custom, nativeUserAgent));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private selectUserAgent(profile: string): boolean {
+    const custom = profile === 'custom' ? cleanUserAgent(this.uaDraft) : this.customUa;
+    if (profile === 'custom' && !custom) {
+      this.problem = '请输入 1–512 个可打印 ASCII 字符的 UA';
+      return false;
+    }
+    if (!this.applyUserAgent(profile, custom)) {
+      this.toast('当前无法应用此 UA');
+      return false;
+    }
+    this.uaProfile = profile;
+    this.customUa = custom;
+    this.save('user_agent', JSON.stringify([profile, custom]));
+    this.panel = '';
+    this.toast('UA 已更新，已打开的网页可刷新');
+    return true;
+  }
+
+  private showUserAgent(): void {
+    this.problem = '';
+    this.panel = 'userAgent';
+  }
+
+  private showLinkMenu(tab: BrowserTab, address: string, x: number, y: number): boolean {
+    if (this.active !== tab.id || this.screen !== 'web' || this.panel) {
+      return false;
+    }
+    this.linkAddress = address;
+    this.linkSelection = false;
+    this.linkMenuWidth = Math.min(360, Math.max(0, this.viewportWidth - 24));
+    this.linkMenuX = Math.max(12, Math.min(x - this.viewportX, this.viewportWidth - this.linkMenuWidth - 12));
+    const anchor = y - this.viewportY;
+    this.linkMenuY = Math.max(12, anchor + 224 <= this.viewportHeight ? anchor :
+      Math.min(anchor - 212, this.viewportHeight - 224));
+    this.panel = 'link';
+    return true;
+  }
+
+  private openLinkInNewTab(background: boolean = false): void {
+    const address = this.linkAddress;
+    if (!isWebAddress(address)) {
+      this.panel = '';
+      return;
+    }
+    const tab = new BrowserTab(this.nextId++, this.selected().privateMode);
+    tab.address = address;
+    tab.title = address;
+    this.addTab(tab);
+    if (background && this.tabs.some(item => item.id === this.active)) {
+      this.panel = '';
+      this.persistSession();
+    } else {
+      this.activate(tab);
+    }
+  }
+
+  private openSiteWindow(source: BrowserTab, event: OnWindowNewEvent, committed: string): void {
+    const target = event.targetUrl || 'about:blank';
+    if (this.active !== source.id || this.screen !== 'web' ||
+      (!event.isUserTrigger && !this.allowSiteContent(committed, 'popup')) || (!isWebAddress(target) && !(event.isUserTrigger && target === 'about:blank'))) {
+      event.handler.setWebController(null);
+      return;
+    }
+    const tab = new BrowserTab(this.nextId++, source.privateMode);
+    tab.address = target;
+    tab.title = target;
+    tab.source = target;
+    tab.pendingWindow = true;
+    try {
+      event.handler.setWebController(tab.controller);
+    } catch {
+      event.handler.setWebController(null);
+      return;
+    }
+    this.addTab(tab);
+    this.activate(tab);
+  }
+
+  private enterWebFullscreen(tab: BrowserTab, handler: FullScreenExitHandler): void {
+    if (this.screen !== 'web' || tab.id !== this.active) {
+      handler.exitFullScreen();
+      return;
+    }
+    this.panel = '';
+    this.fullscreenHandler = handler;
+    this.fullscreenTab = tab.id;
+    this.updateFullscreenWindow();
+  }
+
+  private finishWebFullscreen(tabId: number): void {
+    if (this.fullscreenTab !== tabId) {
+      return;
+    }
+    this.fullscreenHandler = undefined;
+    this.fullscreenTab = 0;
+    this.resetChrome();
+    this.updateFullscreenWindow();
+  }
+
+  private exitWebFullscreen(): void {
+    const handler = this.fullscreenHandler;
+    if (!handler) {
+      return;
+    }
+    const tabId = this.fullscreenTab;
+    try {
+      handler.exitFullScreen();
+    } catch {
+      // ArkWeb may already have released the player.
+    } finally {
+      this.finishWebFullscreen(tabId);
+    }
+  }
+
+  private updateFullscreenWindow(): void {
+    const context = this.getUIContext().getHostContext();
+    if (!context) {
+      return;
+    }
+    this.fullscreenWindowQueue = this.fullscreenWindowQueue.then(async () => {
+      const main = await window.getLastWindow(context);
+      if (this.fullscreenTab !== 0) {
+        if (this.previousOrientation === undefined) {
+          this.previousOrientation = main.getPreferredOrientation();
+          this.previousFullScreenLayout = main.getWindowProperties().isLayoutFullScreen;
+        }
+        await main.setWindowLayoutFullScreen(true).catch(() => {});
+        await main.setWindowSystemBarEnable([]).catch(() => {});
+        await main.setPreferredOrientation(window.Orientation.AUTO_ROTATION);
+      } else {
+        const previousOrientation = this.previousOrientation;
+        if (previousOrientation === undefined) {
+          return;
+        }
+        await main.setPreferredOrientation(previousOrientation).catch(() => {});
+        await main.setWindowSystemBarEnable(['status', 'navigation']).catch(() => {});
+        await main.setWindowLayoutFullScreen(this.previousFullScreenLayout);
+        this.previousOrientation = undefined;
+      }
+    }).catch(() => {});
+  }
+
+  private webTopInset(): number {
+    if (this.fullscreenTab !== 0 || this.screen !== 'web' || !this.floatingToolbar || this.keyboardVisible || (this.chromeHidden && !this.selected().error)) {
+      return 0;
+    }
+    return this.wide ? 116 : 68;
+  }
+
+  private restoreSession(): void {
+    this.lastSession = this.data?.read('tab_session', '') ?? '';
+    const session = restoreTabs(this.lastSession, isWebAddress);
+    if (!session) {
+      return;
+    }
+    this.tabs = session.tabs.map((saved): BrowserTab => {
+      const tab = new BrowserTab(saved.id, saved.privateMode === true);
+      tab.address = saved.address;
+      tab.lastUsedAt = saved.lastUsedAt ?? Date.now();
+      tab.title = saved.title;
+      tab.preview = saved.preview ?? '';
+      tab.previewAddress = tab.address;
+      return tab;
+    });
+    this.nextId = this.tabs.reduce((next, tab) => Math.max(next, tab.id + 1), 2);
+    if (!this.tabs.some(tab => !tab.privateMode)) {
+      this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
+    }
+    this.lastOrdinaryTab = session.lastOrdinary ?? this.tabs.find(tab => !tab.privateMode)!.id;
+    this.expireTabs(session.selected, false);
+    this.images?.prunePreviews(new Set(this.tabs.map(tab => tab.preview)));
+    this.activate(this.tabs.find(tab => tab.id === session.selected) ?? this.tabs[0]);
+  }
+
+  private persistSession(): Promise<boolean> {
+    const ordinary = this.tabs.filter(tab => !tab.privateMode);
+    if (!ordinary.some(tab => tab.id === this.lastOrdinaryTab)) {
+      this.lastOrdinaryTab = ordinary[0].id;
+    }
+    const snapshot = serializeTabs(this.tabs, this.active, this.lastOrdinaryTab);
+    if (!this.data || snapshot === this.lastSession) {
+      return Promise.resolve(this.data !== undefined);
+    }
+    try {
+      this.lastSession = snapshot;
+      return this.data.write('tab_session', snapshot).then(() => true).catch(() => {
+        this.sessionWriteFailed(snapshot);
+        return false;
+      });
+    } catch {
+      this.sessionWriteFailed(snapshot);
+      return Promise.resolve(false);
+    }
+  }
+
+  private sessionWriteFailed(snapshot: string): void {
+    if (this.lastSession === snapshot) {
+      this.lastSession = '';
+    }
+    this.toast('无法保存标签页');
+  }
+
+  private saveActivePreview(): void {
+    this.captureVisibleTab();
+  }
+
+  private schedulePreview(): void {
+    clearTimeout(this.previewTimer);
+    this.previewTimer = setTimeout(() => this.captureVisibleTab(), 440);
+  }
+
+  private tabPreviewUri(tab: BrowserTab): string {
+    return tab.previewAddress === tab.address ? this.images?.uri(tab.preview) ?? '' : '';
+  }
+
+  private captureVisibleTab(): void {
+    const images = this.images;
+    if (!images || this.screen !== 'web' || this.fullscreenTab !== 0) {
+      return;
+    }
+    const tab = this.selected();
+    if (!tab.attached || tab.error || tab.progress < 100) {
+      return;
+    }
+    try {
+      const surfaceId = tab.controller.getSurfaceId();
+      if (!surfaceId) {
+        return;
+      }
+      const request = ++this.previewSequence;
+      const address = tab.address;
+      const controller = tab.controller;
+      const name = 'preview-' + tab.id + '-' + util.generateRandomUUID() + '.jpg';
+      this.previewRequests.set(tab.id, request);
+      void image.createPixelMapFromSurface(surfaceId).then(async preview => {
+        let retained = false;
+        try {
+          const size = (await preview.getImageInfo()).size;
+          const scale = Math.min(1, 840 / size.width, 1680 / size.height);
+          if (scale < 1) {
+            await preview.scale(scale, scale);
+          }
+          await images.write(name, preview, true);
+          if (this.previewRequests.get(tab.id) === request && tab.controller === controller && tab.address === address) {
+            const previous = tab.preview;
+            tab.preview = name;
+            tab.previewAddress = address;
+            this.changed();
+            retained = true;
+            if (await this.persistSession()) {
+              images.remove(previous);
+            }
+          }
+        } catch {
+          // The previously saved snapshot remains available if capture fails.
+        } finally {
+          if (!retained) {
+            images.remove(name);
+          }
+          void preview.release().catch(() => {});
+        }
+      }).catch(() => {});
+    } catch {
+      // ArkWeb may recycle the surface during navigation.
+    }
+  }
+
+  private releaseTabPreview(id: number): void {
+    this.previewRequests.delete(id);
+    this.images?.remove(this.tabs.find(tab => tab.id === id)?.preview ?? '');
+  }
+
+  private addTab(tab: BrowserTab): void {
+    this.trimTabs([...this.tabs, tab]);
+  }
+
+  private trimTabs(candidates: BrowserTab[], selected: number = 0): void {
+    const retained = retainRecentTabs(candidates, selected);
+    this.tabs.filter(item => !retained.some(kept => kept.id === item.id))
+      .forEach(item => this.releaseTabPreview(item.id));
+    this.tabs = retained;
+  }
+
+  private startDownload(tab: BrowserTab, item: webview.WebDownloadItem): void {
+    const context = this.getUIContext().getHostContext();
+    if (!context || this.active !== tab.id || this.screen !== 'web') {
+      item.cancel();
+      return;
+    }
+    const suggested = item.getSuggestedFileName().replace(/[\/\\\x00-\x1f\x7f]/g, '_').trim().slice(0, 75);
+    const name = !suggested || suggested === '.' || suggested === '..' ? '下载文件' : suggested;
+    const directory = context.filesDir + '/Download/星域/' + util.generateRandomUUID();
+    const record = new BrowserDownload(item.getGuid(), name, directory + '/' + name);
+    try {
+      fileIo.mkdirSync(directory, true);
+      this.downloads = [record, ...this.downloads];
+      item.start(record.path);
+      this.toast('已开始下载');
+    } catch {
+      record.status = 'failed';
+      this.downloads = [record, ...this.downloads.filter(download => download.id !== record.id)];
+      item.cancel();
+      this.toast('无法开始下载');
+    }
+  }
+
+  private downloadExists(path: string): boolean {
+    try {
+      return fileIo.statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  }
+
+  private updateDownload(item: webview.WebDownloadItem, status: string): void {
+    const record = this.downloads.find(download => download.id === item.getGuid());
+    if (!record || record.status !== 'active') {
+      return;
+    }
+    record.status = status === 'done' && !this.downloadExists(record.path) ? 'failed' : status;
+    record.percent = Math.max(0, Math.min(100, item.getPercentComplete()));
+    this.downloads = this.downloads.slice();
+    if (record.status === 'done') {
+      this.save('downloads', JSON.stringify(this.downloads.filter(download => download.status === 'done')));
+      this.toast('下载完成，可在下载管理中保存到文件');
+    } else if (record.status === 'failed') {
+      try { fileIo.rmdirSync(record.path.substring(0, record.path.lastIndexOf('/'))); } catch { }
+      this.toast('下载失败');
+    }
+  }
+
+  private async exportDownload(record: BrowserDownload): Promise<void> {
+    const context = this.getUIContext().getHostContext();
+    if (!context || this.savingDownload || record.status !== 'done') {
+      return;
+    }
+    this.savingDownload = true;
+    try {
+      const options = new picker.DocumentSaveOptions();
+      options.newFileNames = [record.name];
+      const uris = await new picker.DocumentViewPicker(context).save(options);
+      if (!uris.length) {
+        return;
+      }
+      const destination = await fileIo.open(uris[0], fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+      try {
+        await fileIo.copyFile(record.path, destination.fd);
+      } finally {
+        await fileIo.close(destination);
+      }
+      this.toast('已保存到文件');
+    } catch {
+      this.toast('保存失败，请重新选择文件位置');
+    } finally {
+      this.savingDownload = false;
+    }
+  }
+
+  private secureOrigin(address: string): string {
+    return isWebAddress(address) && /^https:\/\//i.test(address) ? url.URL.parseURL(address).origin : '';
+  }
+
+  private contentOrigin(address: string): string {
+    return isWebAddress(address) ? url.URL.parseURL(address).origin : '';
+  }
+
+  private allowSiteContent(address: string, kind: string): boolean {
+    return siteContentAllowed(this.sitePermissions, this.contentOrigin(address), kind);
+  }
+
+  private siteContentExceptionSummary(kind: string): string {
+    const count = this.sitePermissions.filter(rule => rule.kind === kind).length;
+    return count ? ' · ' + count + ' 个例外' : '';
+  }
+
+  private siteRuleText(kind: string, decision: string): string {
+    if (kind === 'insecure') {
+      return decision === 'block' ? '额外阻止 HTTP' : '标准防护';
+    }
+    return this.permissionStatus(decision);
+  }
+
+  private permissionLabel(kind: string): string {
+    switch (kind) {
+      case 'camera': return '摄像头';
+      case 'microphone': return '麦克风';
+      case 'location': return '位置信息';
+      case 'sensor': return '运动传感器';
+      case 'upload': return '文件上传';
+      case 'javascript': return 'JavaScript';
+      case 'popup': return '弹出窗口和异常重定向';
+      case 'ads': return '侵入性广告';
+      case 'insecure': return '不安全的内容';
+      default: return '按站点查看';
+    }
+  }
+
+  private permissionStatus(decision: string): string {
+    return decision === 'allow' ? '允许' : decision === 'block' ? '阻止' : decision === 'ask' ? '待确认' : '全部';
+  }
+
+  private refreshPermissionRows(): void {
+    this.visiblePermissionRules = filterSitePermissions(this.sitePermissions, this.permissionKind, this.permissionFilter);
+  }
+
+  private selectPermissionFilter(filter: string): void {
+    this.permissionFilter = filter;
+    this.refreshPermissionRows();
+  }
+
+  private openSitePermission(kind: string): void {
+    this.permissionKind = kind;
+    this.addingPermissionSite = false;
+    this.selectPermissionFilter('all');
+    this.choose('sitePermissionDetail');
+  }
+
+  private updateSitePermission(origin: string, kind: string, decision: string): void {
+    this.sitePermissions = upsertSitePermission(this.sitePermissions, new SitePermission(origin, kind, decision));
+    this.refreshPermissionRows();
+    this.save('site_permission_rules', JSON.stringify(this.sitePermissions));
+  }
+
+  private defaultSiteDecision(kind: string): string {
+    if (kind === 'upload') {
+      return this.allowUploads ? 'allow' : 'block';
+    }
+    const ask = kind === 'camera' ? this.askCamera : kind === 'microphone' ? this.askMicrophone :
+      kind === 'sensor' ? this.askSensors : this.askLocation;
+    return ask ? 'ask' : 'block';
+  }
+
+  private siteDecision(origin: string, kind: string): string {
+    const decision = findSiteDecision(this.sitePermissions, origin, kind);
+    return decision === 'ask' ? this.defaultSiteDecision(kind) : decision;
+  }
+
+  private async requestSiteAccess(tab: BrowserTab, origin: string, kinds: string[]): Promise<string[]> {
+    const context = this.getUIContext().getHostContext();
+    const address = tab.address;
+    const controller = tab.controller;
+    const version = tab.navigationVersion;
+    const requestedOrigin = this.secureOrigin(origin);
+    const currentOrigin = this.secureOrigin(address);
+    const isCurrent = (): boolean => this.active === tab.id && this.screen === 'web' &&
+      tab.address === address && tab.controller === controller && tab.navigationVersion === version && !tab.error;
+    if (!context || !isCurrent() || !requestedOrigin || !(currentOrigin === requestedOrigin) || !kinds.length) {
+      return [];
+    }
+    if (!tab.privateMode) {
+      kinds.forEach(kind => {
+        if (!this.sitePermissions.some(rule => rule.origin === requestedOrigin && rule.kind === kind)) {
+          this.updateSitePermission(requestedOrigin, kind, 'ask');
+        }
+      });
+    }
+    const candidate = kinds.filter(kind => this.siteDecision(requestedOrigin, kind) !== 'block');
+    if (this.sitePermissionPending || !candidate.length) {
+      return [];
+    }
+    this.sitePermissionPending = true;
+    try {
+      const asking = candidate.filter(kind => tab.privateMode || this.siteDecision(requestedOrigin, kind) !== 'allow');
+      let selected = candidate;
+      if (asking.length) {
+        const choice = await this.getUIContext().getPromptAction().showDialog({
+          title: '允许网站访问' + asking.map(kind => this.permissionLabel(kind)).join('和') + '？',
+          message: requestedOrigin,
+          buttons: [
+            { text: '阻止', color: this.palette().text },
+            { text: tab.privateMode ? '本次允许' : '允许此网站', color: '#376BF0' }
+          ]
+        });
+        if (!isCurrent()) {
+          return [];
+        }
+        if (choice.index === 0) {
+          if (!tab.privateMode) {
+            asking.forEach(kind => this.updateSitePermission(requestedOrigin, kind, 'block'));
+          }
+        }
+        if (choice.index !== 1) {
+          selected = candidate.filter(kind => !asking.includes(kind));
+        }
+      }
+      if (!selected.length) {
+        return [];
+      }
+      const permissions: Permissions[] = [];
+      selected.forEach(kind => {
+        if (kind === 'camera') {
+          permissions.push('ohos.permission.CAMERA');
+        } else if (kind === 'microphone') {
+          permissions.push('ohos.permission.MICROPHONE');
+        } else if (kind === 'location') {
+          permissions.push('ohos.permission.APPROXIMATELY_LOCATION', 'ohos.permission.LOCATION');
+        }
+      });
+      const accessManager = abilityAccessCtrl.createAtManager();
+      const result = permissions.length ? await accessManager.requestPermissionsFromUser(context, permissions) : undefined;
+      const authResults = result?.authResults ?? [];
+      if (!isCurrent() || authResults.length !== permissions.length) {
+        return [];
+      }
+      const granted = selected.filter(kind => {
+        if (this.siteDecision(requestedOrigin, kind) === 'block') {
+          return false;
+        }
+        if (kind === 'sensor') {
+          const token = context.applicationInfo.accessTokenId;
+          return accessManager.checkAccessTokenSync(token, 'ohos.permission.ACCELEROMETER') === 0 &&
+            accessManager.checkAccessTokenSync(token, 'ohos.permission.GYROSCOPE') === 0;
+        }
+        if (kind === 'location') {
+          return authResults[permissions.indexOf('ohos.permission.APPROXIMATELY_LOCATION')] === 0 &&
+            authResults[permissions.indexOf('ohos.permission.LOCATION')] === 0;
+        }
+        const required: Permissions = kind === 'camera' ? 'ohos.permission.CAMERA' : 'ohos.permission.MICROPHONE';
+        return authResults[permissions.indexOf(required)] === 0;
+      });
+      if (!tab.privateMode) {
+        granted.filter(kind => asking.includes(kind))
+          .forEach(kind => this.updateSitePermission(requestedOrigin, kind, 'allow'));
+      }
+      return granted;
+    } catch {
+      return [];
+    } finally {
+      this.sitePermissionPending = false;
+    }
+  }
+
+  private async handleMediaAccess(tab: BrowserTab, request: PermissionRequest): Promise<void> {
+    const resources = request.getAccessibleResource();
+    const kinds: string[] = [];
+    if (resources.includes(ProtectedResourceType.VIDEO_CAPTURE)) {
+      kinds.push('camera');
+    }
+    if (resources.includes(ProtectedResourceType.AUDIO_CAPTURE)) {
+      kinds.push('microphone');
+    }
+    if (resources.includes(ProtectedResourceType.SENSOR)) {
+      kinds.push('sensor');
+    }
+    const permitted = await this.requestSiteAccess(tab, request.getOrigin(), kinds);
+    const allowed = resources.filter(resource =>
+      (resource === ProtectedResourceType.VIDEO_CAPTURE && permitted.includes('camera')) ||
+      (resource === ProtectedResourceType.AUDIO_CAPTURE && permitted.includes('microphone')) ||
+      (resource === ProtectedResourceType.SENSOR && permitted.includes('sensor')));
+    try {
+      if (allowed.length) {
+        request.grant(allowed);
+      } else {
+        request.deny();
+      }
+    } catch {
+      // The page may have dismissed this request while the system dialog was open.
+    }
+  }
+
+  private async handleLocationAccess(tab: BrowserTab, event: OnGeolocationShowEvent): Promise<void> {
+    const permitted = await this.requestSiteAccess(tab, event.origin, ['location']);
+    try {
+      event.geolocation.invoke(event.origin, permitted.includes('location'), false);
+    } catch {
+      // The page may have dismissed this request while the system dialog was open.
+    }
+  }
+
+  private handleFileSelector(tab: BrowserTab, event: OnShowFileSelectorEvent): boolean {
+    let address = '';
+    try {
+      address = tab.controller.getUrl();
+    } catch {
+      // Reject callbacks that cannot be associated with an active page.
+    }
+    if (!isWebAddress(address) || this.active !== tab.id || this.screen !== 'web' || tab.error) {
+      event.result.handleFileList([]);
+      return true;
+    }
+    const origin = this.secureOrigin(address);
+    if (origin && !tab.privateMode && !this.sitePermissions.some(rule => rule.origin === origin && rule.kind === 'upload')) {
+      this.updateSitePermission(origin, 'upload', 'ask');
+    }
+    if ((origin ? this.siteDecision(origin, 'upload') : this.defaultSiteDecision('upload')) === 'block') {
+      event.result.handleFileList([]);
+      return true;
+    }
+    return false; // ArkWeb opens its native picker and the user chooses the files.
+  }
+
+  private addSitePermission(decision: string): void {
+    const value = this.newPermissionSite.trim();
+    const address = value.includes('://') ? value : 'https://' + value;
+    const content = siteContentKinds.includes(this.permissionKind);
+    const origin = content ? this.contentOrigin(address) : this.secureOrigin(address);
+    if (!origin) {
+      this.toast(content ? '请填写有效的 HTTP(S) 站点地址' : '请填写有效的 HTTPS 站点地址');
+      return;
+    }
+    this.updateSitePermission(origin, this.permissionKind, decision);
+    this.addingPermissionSite = false;
+    this.newPermissionSite = '';
+    this.selectPermissionFilter('all');
+  }
+
+  private setDefaultSitePermission(kind: string, ask: boolean): void {
+    if (kind === 'camera') {
+      this.askCamera = ask;
+      this.save('site_camera_ask', ask.toString());
+    } else if (kind === 'microphone') {
+      this.askMicrophone = ask;
+      this.save('site_microphone_ask', ask.toString());
+    } else if (kind === 'sensor') {
+      this.askSensors = ask;
+      this.save('site_sensor_ask', ask.toString());
+    } else if (kind === 'upload') {
+      this.allowUploads = ask;
+      this.save('site_upload_allow', ask.toString());
+    } else {
+      this.askLocation = ask;
+      this.save('site_location_ask', ask.toString());
+    }
+  }
+
+  private deleteSitePermission(item: SitePermission): void {
+    this.sitePermissions = this.sitePermissions.filter(rule => rule.origin !== item.origin || rule.kind !== item.kind);
+    this.refreshPermissionRows();
+    this.save('site_permission_rules', JSON.stringify(this.sitePermissions));
+  }
+
+  private expireTabs(active: number, persist: boolean = true): void {
+    const expired = new Set(expiredTabIds(this.tabs, active, this.expiryDays, Date.now()));
+    if (expired.size === 0) {
+      return;
+    }
+    expired.forEach(id => this.releaseTabPreview(id));
+    this.tabs = this.tabs.filter(tab => !expired.has(tab.id));
+    if (!this.tabs.some(tab => !tab.privateMode)) {
+      this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
+    }
+    if (persist) {
+      void this.persistSession();
+    }
+  }
+
+  private setExpiryDays(days: number): void {
+    this.expiryDays = days;
+    this.save('tab_expiry_days', days.toString());
+    this.expireTabs(this.active);
+    this.editingExpiry = false;
+    this.panel = '';
+  }
+
+  private activate(tab: BrowserTab): void {
+    tab.lastUsedAt = nextTabActivation(this.tabs, Date.now());
+    if (tab.id !== this.active) {
+      this.captureVisibleTab();
+    }
+    this.exitWebFullscreen();
+    this.returnViews.length = 0;
+    this.tabSearchVisible = false;
+    this.resetChrome();
+    this.active = tab.id;
+    this.webCanGoBack = tab.canBack;
+    this.webCanGoForward = tab.canForward;
+    this.privateList = tab.privateMode;
+    if (tab.address && !tab.source) {
+      tab.progress = 0;
+      tab.source = tab.address;
+      this.changed();
+    }
+    this.changed();
+    this.screen = tab.source ? 'web' : 'home';
+    this.panel = '';
+    if (!tab.privateMode) {
+      this.lastOrdinaryTab = tab.id;
+    }
+    this.persistSession();
+  }
+
+  private createTab(privateMode: boolean): void {
+    const blank = this.tabs.find(tab => tab.privateMode === privateMode && tab.address === '');
+    if (blank) {
+      this.activate(blank);
+      return;
+    }
+    const tab = new BrowserTab(this.nextId++, privateMode);
+    this.addTab(tab);
+    this.activate(tab);
+  }
+
+  private ordinarySelection(): BrowserTab {
+    return this.tabs.find(tab => !tab.privateMode && tab.id === this.lastOrdinaryTab) ??
+      this.tabs.find(tab => !tab.privateMode)!;
+  }
+
+  private closeTab(tab: BrowserTab): void {
+    this.releaseTabPreview(tab.id);
+    this.tabs = this.tabs.filter(item => item.id !== tab.id);
+    if (!this.tabs.some(item => !item.privateMode)) {
+      this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
+    }
+    if (tab.id === this.active) {
+      const replacement = this.tabs.filter(item => item.privateMode === tab.privateMode).pop() ??
+        this.ordinarySelection();
+      if (this.screen === 'tabs') {
+        this.active = replacement.id;
+        this.privateList = replacement.privateMode;
+        if (!replacement.privateMode) {
+          this.lastOrdinaryTab = replacement.id;
+        }
+      } else {
+        this.activate(replacement);
+      }
+    }
+    this.persistSession();
+  }
+
+  private setToolbarMode(floating: boolean): void {
+    this.floatingToolbar = floating;
+    this.resetChrome();
+    this.save('toolbar_mode', floating ? 'floating' : 'fixed');
+    this.panel = '';
+  }
+
+  private animateWebChrome(hidden: boolean): void {
+    this.ignoreChromeScrollUntil = Date.now() + WEB_CHROME_ANIMATION_MS;
+    this.getUIContext().animateTo({ duration: WEB_CHROME_ANIMATION_MS, curve: Curve.Friction }, () => {
+      this.chromeHidden = hidden;
+    });
+  }
+
+  private resetChrome(): void {
+    this.toolbarScroll.reset();
+    this.ignoreChromeScrollUntil = 0;
+    this.chromeHidden = false;
+  }
+
+  private hideChrome(): void {
+    if (!this.floatingToolbar || this.screen !== 'web' || this.selected().error) {
+      return;
+    }
+    this.panel = '';
+    this.animateWebChrome(true);
+  }
+
+  private handlePageGesture(tab: BrowserTab): void {
+    if (this.fullscreenTab === 0 && this.floatingToolbar && this.active === tab.id && this.screen === 'web' &&
+      !this.panel && !this.keyboardVisible && !tab.error && this.chromeHidden) {
+      this.resetChrome();
+    }
+  }
+
+  private trackWebScroll(tab: BrowserTab, y: number): void {
+    if (this.active === tab.id && this.screen === 'web' && tab.progress === 100 && !tab.error) {
+      this.schedulePreview();
+    }
+    if (this.fullscreenTab !== 0 || !this.floatingToolbar || this.active !== tab.id || this.screen !== 'web' || this.panel || this.keyboardVisible || tab.error) {
+      return;
+    }
+    if (Date.now() < this.ignoreChromeScrollUntil) {
+      // Viewport reflow can clamp ArkWeb's scroll offset without a new gesture.
+      this.toolbarScroll.rebase(y);
+      return;
+    }
+    const hidden = this.toolbarScroll.next(y, this.chromeHidden);
+    if (hidden !== this.chromeHidden) {
+      this.animateWebChrome(hidden);
+    }
+  }
+
+  private tabCount(): number {
+    return countTabs(this.tabs, this.screen === 'tabs' ? this.privateList : this.selected().privateMode);
+  }
+
+  private go(value: string): void {
+    const address = resolveAddress(value, this.engine);
+    if (!address) {
+      this.problem = '请输入有效的 HTTP(S) 网址或搜索词';
+      return;
+    }
+    this.returnViews.length = 0;
+    this.resetChrome();
+    const tab = this.selected();
+    if (/^http:\/\//i.test(address) &&
+      [tab.address, address].some(value =>
+        findSiteDecision(this.sitePermissions, this.contentOrigin(value), 'insecure') === 'block')) {
+      this.toast('已按站点设置阻止 HTTP 导航');
+      return;
+    }
+    const openingBlank = tab.address === '';
+    tab.lastUsedAt = nextTabActivation(this.tabs, Date.now());
+    tab.connectionSignal = ConnectionSignal.Unconfirmed;
+    tab.address = address;
+    if (openingBlank) {
+      this.trimTabs(this.tabs, tab.id);
+    }
+    tab.error = '';
+    tab.loadStopped = false;
+    tab.progress = 0;
+    if (tab.rendererExited) {
+      tab.controller = new webview.WebviewController();
+      tab.pendingWindow = false;
+      tab.rendererVersion++;
+      tab.rendererExited = false;
+      tab.canBack = false;
+      tab.canForward = false;
+    }
+    if (!tab.attached) {
+      tab.source = address;
+    } else {
+      try {
+        tab.controller.loadUrl(address);
+      } catch {
+        tab.error = '无法打开网页';
+        tab.progress = 100;
+      }
+    }
+    this.screen = 'web';
+    this.panel = '';
+    this.changed();
+    this.persistSession();
+  }
+
+  private changed(): void {
+    this.tabs = this.tabs.slice();
+  }
+
+  private loaded(tab: BrowserTab): void {
+    if (!this.tabs.some(item => item.id === tab.id)) {
+      return;
+    }
+    if (!this.clearingData || !this.clearHistory) {
+      const items = tab.privateMode ? this.privateHistory : this.history;
+      const updated = [new PageRecord(tab.address, tab.title), ...items.filter(item => item.address !== tab.address)]
+        .slice(0, 300);
+      if (tab.privateMode) {
+        this.privateHistory = updated;
+      } else {
+        this.history = updated;
+      }
+      this.save(tab.privateMode ? 'private_history' : 'history', JSON.stringify(updated));
+      if (items.length >= 300) {
+        this.pruneHistoryIcons(tab.privateMode);
+      }
+    }
+    if (tab.id === this.active && this.screen === 'web') {
+      this.schedulePreview();
+    }
+    this.persistSession();
+  }
+
+  private saveFavicon(tab: BrowserTab, address: string, pixels: image.PixelMap): void {
+    const images = this.images;
+    const name = images?.faviconName(address, tab.privateMode) ?? '';
+    if (!images || !name) {
+      void pixels.release().catch(() => {});
+      return;
+    }
+    const generation = tab.privateMode ? this.privateIconGeneration : this.normalIconGeneration;
+    void (async (): Promise<void> => {
+      try {
+        const size = (await pixels.getImageInfo()).size;
+        const scale = Math.min(1, 96 / Math.max(size.width, size.height));
+        if (scale < 1) {
+          await pixels.scale(scale, scale);
+        }
+        await images.write(name, pixels, false, () => generation ===
+          (tab.privateMode ? this.privateIconGeneration : this.normalIconGeneration));
+        this.faviconRevision++;
+      } catch {
+        // Preserve the last known favicon.
+      } finally {
+        void pixels.release().catch(() => {});
+      }
+    })();
+  }
+
+  private pruneHistoryIcons(privateMode: boolean): void {
+    const images = this.images;
+    if (!images) {
+      return;
+    }
+    const history = privateMode ? this.privateHistory : this.history;
+    images.pruneIcons(new Set(history.map(item => images.faviconName(item.address, privateMode))), privateMode);
+    this.faviconRevision++;
+  }
+
+  private historyIcon(address: string, revision: number): string {
+    if (revision < 0 || !this.images) {
+      return '';
+    }
+    return this.images.uri(this.images.faviconName(address, this.selected().privateMode));
+  }
+
+  private navigate(command: string): boolean {
+    const tab = this.selected();
+    if (!tab.attached) {
+      return false;
+    }
+    const previousProgress = tab.progress;
+    const previousError = tab.error;
+    const previousSignal = tab.connectionSignal;
+    try {
+      if (command === 'back' || command === 'forward') {
+        const step = command === 'back' ? -1 : 1;
+        if (!tab.controller.accessStep(step)) {
+          const entries = tab.controller.getBackForwardEntries();
+          const target = entries.currentIndex + step;
+          if (entries.currentIndex < 0 || target < 0 || target >= entries.size) {
+            return false;
+          }
+        }
+        tab.connectionSignal = ConnectionSignal.Unconfirmed;
+        tab.controller.backOrForward(step);
+      } else if (command === 'refresh') {
+        if (tab.progress < 100) {
+          tab.controller.stop();
+          tab.loadStopped = true;
+          tab.progress = 100;
+        } else {
+          tab.error = '';
+          tab.connectionSignal = ConnectionSignal.Unconfirmed;
+          tab.progress = 0;
+          tab.controller.refresh();
+          tab.loadStopped = false;
+        }
+      } else {
+        return false;
+      }
+      this.changed();
+      return true;
+    } catch {
+      tab.progress = previousProgress;
+      tab.error = previousError;
+      tab.connectionSignal = previousSignal;
+      this.changed();
+      this.toast('网页暂不可用');
+      return false;
+    }
+  }
+
+  private choose(view: string): void {
+    if (view === 'tabs') {
+      this.privateList = this.selected().privateMode;
+      this.expireTabs(this.active);
+    }
+    if (view !== 'menu') {
+      this.captureVisibleTab();
+    }
+    if (view === 'home' || view === 'tabs' || view === 'profile') {
+      this.returnViews.length = 0;
+    } else if (view !== 'menu' && view !== this.screen) {
+      this.returnViews.push(this.screen);
+    }
+    this.resetChrome();
+    this.tabSearchVisible = false;
+    this.filter = '';
+    this.problem = '';
+    this.panel = view === 'menu' ? 'menu' : '';
+    if (view !== 'menu') {
+      this.screen = view;
+    }
+    if (view === 'bookmarks') {
+      this.folder = '';
+    }
+  }
+
+  private search(): void {
+    this.query = '';
+    this.problem = '';
+    this.panel = 'search';
+  }
+
+  private openForm(form: string): void {
+    this.name = '';
+    this.address = '';
+    this.problem = '';
+    this.panel = form;
+  }
+
+  private saveForm(): void {
+    const title = this.name.trim();
+    if (!title) {
+      this.problem = '请输入名称';
+      return;
+    }
+    const address = this.address.trim();
+    if (!isWebAddress(address) || this.sites.some(site => site.address === address) || this.sites.length >= 19) {
+      this.problem = '请输入未添加的完整 HTTP(S) 网址，最多 19 个快捷网站';
+      return;
+    }
+    this.sites = [...this.sites, new Shortcut(title, address, '#5978CB', title.slice(0, 1))];
+    this.save('sites', JSON.stringify(this.sites));
+    this.panel = '';
+  }
+
+  private toggleBookmark(): void {
+    const tab = this.selected();
+    if (!isWebAddress(tab.address) || tab.error || tab.progress < 100) {
+      this.toast('请先打开网页');
+      return;
+    }
+    if (this.isBookmarked()) {
+      this.bookmarks = this.bookmarks.filter(item => item.address !== tab.address);
+      this.save('bookmarks', JSON.stringify(this.bookmarks));
+      this.toast('已取消收藏');
+      return;
+    }
+    this.editingBookmarkId = '';
+    this.creatingBookmarkFolder = false;
+    this.name = tab.title.trim() || tab.address;
+    this.address = tab.address;
+    this.bookmarkFolder = this.validBookmarkFolder(this.lastBookmarkFolder);
+    this.problem = '';
+    this.panel = 'addBookmark';
+  }
+
+  private validBookmarkFolder(id: string): string {
+    return bookmarkFolders(this.bookmarks).some(choice => choice.id === id) ? id : '';
+  }
+
+  private bookmarkFolderLabel(id: string): string {
+    return bookmarkFolders(this.bookmarks).find(choice => choice.id === id)?.label ?? '全部书签';
+  }
+
+  private openBookmarkFolderPicker(target: string): void {
+    this.bookmarkPickerQuery = '';
+    this.bookmarkPickerTarget = target;
+  }
+
+  private selectedBookmarkPickerFolder(): string {
+    return this.bookmarkPickerTarget === 'parent' ? this.folderParent :
+      this.bookmarkPickerTarget === 'browse' ? this.folder : this.bookmarkFolder;
+  }
+
+  private selectBookmarkPickerFolder(id: string): void {
+    if (this.bookmarkPickerTarget === 'parent') {
+      this.folderParent = id;
+    } else if (this.bookmarkPickerTarget === 'browse') {
+      this.folder = id;
+      this.filter = '';
+    } else {
+      this.bookmarkFolder = id;
+    }
+    this.bookmarkPickerTarget = '';
+  }
+
+  private visibleBookmarkFolders(): BookmarkFolderChoice[] {
+    const query = this.bookmarkPickerQuery.trim().toLowerCase();
+    return bookmarkFolders(this.bookmarks).filter(choice => !query || choice.label.toLowerCase().includes(query));
+  }
+
+  private startFolderFromPicker(): void {
+    const browsing = this.bookmarkPickerTarget === 'browse';
+    this.bookmarkPickerTarget = '';
+    this.beginBookmarkFolder(browsing);
+  }
+
+  private beginBookmarkFolder(standalone: boolean = false): void {
+    this.folderParent = this.validBookmarkFolder(standalone ? this.folder : this.bookmarkFolder);
+    this.folderName = '';
+    this.problem = '';
+    this.creatingBookmarkFolder = !standalone;
+    if (standalone) {
+      this.panel = 'folder';
+    }
+  }
+
+  private saveBookmarkFolder(): void {
+    const title = this.folderName.trim();
+    if (!title) {
+      this.problem = '请输入文件夹名称';
+      return;
+    }
+    const parent = this.validBookmarkFolder(this.folderParent);
+    if (this.bookmarks.some(item => !item.address && item.parent === parent && item.title === title)) {
+      this.problem = '这个位置已有同名文件夹';
+      return;
+    }
+    const id = util.generateRandomUUID();
+    this.bookmarks = [...this.bookmarks, new PageRecord('', title, Date.now(), id, parent)];
+    this.save('bookmarks', JSON.stringify(this.bookmarks));
+    if (this.creatingBookmarkFolder) {
+      this.bookmarkFolder = id;
+      this.creatingBookmarkFolder = false;
+      this.problem = '';
+    } else {
+      this.panel = '';
+      this.toast('已创建文件夹');
+    }
+  }
+
+  private openFolderEdit(record: PageRecord, deleting: boolean): void {
+    const folder = this.bookmarks.find(item => item.id === record.id && !item.address);
+    if (!folder) {
+      return;
+    }
+    this.editingFolderId = folder.id;
+    this.folderName = folder.title;
+    this.creatingBookmarkFolder = false;
+    this.deleteFolderContents = false;
+    this.problem = '';
+    this.panel = deleting ? 'deleteFolder' : 'renameFolder';
+  }
+
+  private saveFolderName(): void {
+    const folder = this.bookmarks.find(item => item.id === this.editingFolderId && !item.address);
+    const title = this.folderName.trim();
+    if (!folder || !title) {
+      this.problem = folder ? '请输入文件夹名称' : '这个文件夹已删除';
+      return;
+    }
+    if (title !== folder.title && this.bookmarks.some(item => !item.address && item.id !== folder.id &&
+      item.parent === folder.parent && item.title === title)) {
+      this.problem = '这个位置已有同名文件夹';
+      return;
+    }
+    this.bookmarks = this.bookmarks.map(item => item.id === folder.id ?
+      new PageRecord('', title, folder.time, folder.id, folder.parent) : item);
+    this.save('bookmarks', JSON.stringify(this.bookmarks));
+    this.panel = '';
+  }
+
+  private confirmFolderDeletion(): void {
+    const folder = this.bookmarks.find(item => item.id === this.editingFolderId && !item.address);
+    if (!folder) {
+      this.panel = '';
+      return;
+    }
+    const parent = this.validBookmarkFolder(folder.parent);
+    this.bookmarks = removeBookmarkFolder(this.bookmarks, folder.id, this.deleteFolderContents,
+      (item: PageRecord, destination: string) => new PageRecord(item.address, item.title, item.time, item.id, destination));
+    if (this.folder && !this.validBookmarkFolder(this.folder)) {
+      this.folder = parent;
+    }
+    if (this.lastBookmarkFolder && !this.validBookmarkFolder(this.lastBookmarkFolder)) {
+      this.lastBookmarkFolder = parent;
+      this.save('last_bookmark_folder', parent);
+    }
+    this.save('bookmarks', JSON.stringify(this.bookmarks));
+    this.panel = '';
+    this.toast('已删除文件夹');
+  }
+
+  private inBookmarkEditor(): boolean {
+    return ['addBookmark', 'editBookmark', 'moveBookmark', 'folder', 'renameFolder', 'deleteFolder'].includes(this.panel);
+  }
+
+  private dismissBookmarkEditor(): void {
+    if (this.creatingBookmarkFolder) {
+      this.creatingBookmarkFolder = false;
+      this.problem = '';
+    } else {
+      this.panel = '';
+    }
+  }
+
+  private openBookmarkEditor(record: PageRecord, moving: boolean): void {
+    const current = this.bookmarks.find(item => item.id === record.id && !!item.address);
+    if (!current) {
+      return;
+    }
+    this.editingBookmarkId = current.id;
+    this.creatingBookmarkFolder = false;
+    this.name = current.title;
+    this.address = current.address;
+    this.bookmarkFolder = this.validBookmarkFolder(current.parent);
+    this.problem = '';
+    this.panel = moving ? 'moveBookmark' : 'editBookmark';
+  }
+
+  private saveBookmark(): void {
+    const title = this.name.trim();
+    const address = this.address.trim();
+    const original = this.bookmarks.find(item => item.id === this.editingBookmarkId && !!item.address);
+    const parent = this.validBookmarkFolder(this.bookmarkFolder);
+    if (this.editingBookmarkId && !original) {
+      this.problem = '这个书签已删除';
+      return;
+    }
+    if (this.panel === 'moveBookmark' && original) {
+      this.bookmarks = this.bookmarks.map(item => item.id === original.id ?
+        new PageRecord(original.address, original.title, original.time, original.id, parent) : item);
+    } else {
+      if (!title) {
+        this.problem = '请输入书签名称';
+        return;
+      }
+      if (!isWebAddress(address)) {
+        this.problem = '请输入完整的 HTTP(S) 网址';
+        return;
+      }
+      if (this.bookmarks.some(item => item.id !== original?.id && item.address === address)) {
+        this.problem = '这个网址已收藏';
+        return;
+      }
+      if (original) {
+        this.bookmarks = this.bookmarks.map(item => item.id === original.id ?
+          new PageRecord(address, title, original.time, original.id, parent) : item);
+      } else {
+        this.bookmarks = [...this.bookmarks, new PageRecord(address, title, Date.now(), util.generateRandomUUID(), parent)];
+        this.lastBookmarkFolder = parent;
+        this.save('last_bookmark_folder', parent);
+      }
+    }
+    this.save('bookmarks', JSON.stringify(this.bookmarks));
+    this.toast(this.panel === 'moveBookmark' ? '已移动书签' : original ? '已保存修改' : '已添加书签');
+    this.panel = '';
+  }
+
+  @Builder
+  bookmarkDestination() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 12 }) {
+        SymbolGlyph($r('sys.symbol.folder')).fontSize(19).fontColor([this.palette().accent]).accessibilityLevel('no');
+        Text(this.bookmarkFolderLabel(this.creatingBookmarkFolder || this.panel === 'folder' ?
+          this.folderParent : this.bookmarkFolder)).layoutWeight(1).fontSize(15).fontColor(this.palette().text)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize(14).fontColor([this.palette().secondary])
+          .accessibilityLevel('no');
+      }.width('100%');
+    }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 12, right: 12 }).borderRadius(12)
+      .backgroundColor(this.palette().selected).accessibilityText('选择文件夹')
+      .onClick(() => this.openBookmarkFolderPicker(this.creatingBookmarkFolder || this.panel === 'folder' ?
+        'parent' : 'destination'));
+  }
+
+  @Builder
+  bookmarkFolderPicker() {
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        this.iconButton('back', '返回', () => { this.bookmarkPickerTarget = ''; });
+        Text(this.bookmarkPickerTarget === 'parent' ? '选择上级目录' :
+          this.bookmarkPickerTarget === 'browse' ? '书签目录' : '选择文件夹')
+          .fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().text).layoutWeight(1);
+      }.width('100%').height(52).padding({ left: 8, right: 16 });
+      List() {
+        ListItemGroup() {
+          if (this.bookmarkPickerTarget !== 'parent') {
+            ListItem() {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 14 }) {
+                  SymbolGlyph($r('sys.symbol.plus')).fontSize(22).fontColor([this.palette().accent])
+                    .accessibilityLevel('no');
+                  Text('新建文件夹').fontSize(16).fontColor(this.palette().text);
+                }.width('100%');
+              }.width('100%').height(54).padding({ left: 16, right: 16 })
+                .backgroundColor(Color.Transparent).onClick(() => this.startFolderFromPicker());
+            }
+          }
+          ForEach(this.visibleBookmarkFolders(), (choice: BookmarkFolderChoice) => {
+            ListItem() {
+              Button({ type: ButtonType.Normal }) {
+                Row({ space: 14 }) {
+                  SymbolGlyph($r('sys.symbol.folder')).fontSize(22).fontColor([this.palette().accent])
+                    .accessibilityLevel('no');
+                  Text(choice.title).layoutWeight(1).fontSize(16).fontColor(this.palette().text)
+                    .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+                  if (choice.id === this.selectedBookmarkPickerFolder()) {
+                    SymbolGlyph($r('sys.symbol.checkmark')).fontSize(20).fontColor([this.palette().accent])
+                      .accessibilityLevel('no');
+                  }
+                }.width('100%');
+              }.width('100%').constraintSize({ minHeight: 54 })
+                .padding({ left: 16 + Math.min(choice.depth, 7) * 22, right: 16, top: 6, bottom: 6 })
+                .backgroundColor(Color.Transparent).accessibilityText(choice.label)
+                .accessibilitySelected(choice.id === this.selectedBookmarkPickerFolder())
+                .onClick(() => this.selectBookmarkPickerFolder(choice.id));
+            }
+          }, (choice: BookmarkFolderChoice) => choice.id + ':' + (choice.id === this.selectedBookmarkPickerFolder()));
+          if (!this.visibleBookmarkFolders().length) {
+            ListItem() {
+              Text('没有匹配的文件夹').width('100%').padding(16).fontSize(15).fontColor(this.palette().secondary);
+            }
+          }
+        }.backgroundColor(this.palette().surface).borderRadius(16).clip(true)
+          .divider({ color: this.palette().background, strokeWidth: 1, startMargin: 52 });
+      }.width('100%').constraintSize({ maxWidth: 720 }).layoutWeight(1)
+        .padding({ left: 12, right: 12 }).scrollBar(BarState.Auto);
+      TextInput({ placeholder: '搜索文件夹', text: this.bookmarkPickerQuery }).height(46).borderRadius(24)
+        .width('100%').constraintSize({ maxWidth: 696 }).backgroundColor(this.palette().surface)
+        .fontColor(this.palette().text).placeholderColor(this.palette().secondary).enterKeyType(EnterKeyType.Search)
+        .onChange(value => { this.bookmarkPickerQuery = value; });
+    }.width('100%').height('100%').padding({ left: 8, right: 8, bottom: 12 }).backgroundColor(this.palette().background);
+  }
+
+  @Builder
+  bookmarkEditor() {
+    Stack({ alignContent: Alignment.Center }) {
+      Scroll() {
+        Column({ space: 10 }) {
+          Row() {
+            Text(this.panel === 'renameFolder' ? '重命名文件夹' : this.panel === 'deleteFolder' ? '删除文件夹' :
+              this.creatingBookmarkFolder || this.panel === 'folder' ? '新建文件夹' :
+              this.panel === 'moveBookmark' ? '移动书签' : this.panel === 'editBookmark' ? '编辑书签' : '添加书签')
+              .fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().text).layoutWeight(1);
+            this.iconButton('close', '关闭', () => this.dismissBookmarkEditor());
+          }.width('100%');
+          if (this.panel === 'deleteFolder') {
+            Text(this.folderName).width('100%').fontSize(16).fontColor(this.palette().text);
+            Text('选择如何处理其中的书签和子文件夹')
+              .width('100%').fontSize(13).fontColor(this.palette().secondary);
+            Row({ space: 8 }) {
+              Radio({ value: 'keep', group: 'deleteBookmarkFolder' }).checked(!this.deleteFolderContents)
+                .width(28).height(28).onChange(value => { if (value) { this.deleteFolderContents = false; } });
+              Text('移到上级目录').fontSize(16).fontColor(this.palette().text).layoutWeight(1);
+            }.width('100%').height(48).onClick(() => { this.deleteFolderContents = false; });
+            Row({ space: 8 }) {
+              Radio({ value: 'delete', group: 'deleteBookmarkFolder' }).checked(this.deleteFolderContents)
+                .width(28).height(28).onChange(value => { if (value) { this.deleteFolderContents = true; } });
+              Text('连同内容一起删除').fontSize(16).fontColor(this.palette().text).layoutWeight(1);
+            }.width('100%').height(48).onClick(() => { this.deleteFolderContents = true; });
+          } else if (this.creatingBookmarkFolder || this.panel === 'folder' || this.panel === 'renameFolder') {
+            TextInput({ placeholder: '文件夹名称', text: this.folderName }).height(46)
+              .accessibilityText('文件夹名称').fontColor(this.palette().text).onChange(value => { this.folderName = value; });
+            if (this.panel !== 'renameFolder') {
+              Text('创建位置').fontSize(14).fontColor(this.palette().secondary).width('100%');
+              this.bookmarkDestination();
+            }
+          } else {
+            if (this.panel === 'moveBookmark') {
+              Text(this.name).fontSize(16).fontColor(this.palette().text).width('100%').maxLines(2)
+                .textOverflow({ overflow: TextOverflow.Ellipsis });
+            } else {
+              Text('名称').fontSize(14).fontColor(this.palette().secondary).width('100%');
+              TextInput({ placeholder: '书签名称', text: this.name }).height(46)
+                .accessibilityText('书签名称').fontColor(this.palette().text).onChange(value => { this.name = value; });
+              Text('网址').fontSize(14).fontColor(this.palette().secondary).width('100%');
+              TextInput({ placeholder: 'https://', text: this.address }).height(46).type(InputType.URL)
+                .accessibilityText('书签网址').fontColor(this.palette().text).onChange(value => { this.address = value; });
+            }
+            Text(this.panel === 'moveBookmark' ? '移动到' : '保存到')
+              .fontSize(14).fontColor(this.palette().secondary).width('100%');
+            this.bookmarkDestination();
+
+          }
+          if (this.problem) {
+            Text(this.problem).fontSize(13).fontColor(this.palette().text).width('100%');
+          }
+          Button(this.panel === 'renameFolder' ? '保存名称' : this.panel === 'deleteFolder' ?
+            (this.deleteFolderContents ? '删除文件夹及内容' : '删除文件夹并移出内容') :
+            this.creatingBookmarkFolder || this.panel === 'folder' ? '创建文件夹' :
+            this.panel === 'moveBookmark' ? '移动到此处' : '保存书签')
+            .width('100%').height(46).backgroundColor('#376BF0').fontColor(Color.White)
+            .onClick(() => {
+              if (this.panel === 'renameFolder') {
+                this.saveFolderName();
+              } else if (this.panel === 'deleteFolder') {
+                this.confirmFolderDeletion();
+              } else if (this.creatingBookmarkFolder || this.panel === 'folder') {
+                this.saveBookmarkFolder();
+              } else {
+                this.saveBookmark();
+              }
+            });
+        }.width('100%').padding(18);
+      }.width('100%').constraintSize({ maxWidth: 440, maxHeight: 460 }).borderRadius(20)
+        .backgroundColor(this.palette().surface).scrollBar(BarState.Auto);
+    }.width('100%').height('100%').padding({ left: 16, right: 16 }).hitTestBehavior(HitTestMode.Transparent);
+  }
+
+  @Builder
+  bookmarkActions(record: PageRecord) {
+    Menu() {
+      MenuItem({ content: '编辑书签' }).onClick(() => this.openBookmarkEditor(record, false));
+      MenuItem({ content: '移动到文件夹' }).onClick(() => this.openBookmarkEditor(record, true));
+    }
+  }
+
+  @Builder
+  bookmarkFolderActions(record: PageRecord) {
+    Menu() {
+      MenuItem({ content: '重命名文件夹' }).onClick(() => this.openFolderEdit(record, false));
+      MenuItem({ content: '删除文件夹' }).onClick(() => this.openFolderEdit(record, true));
+    }
+  }
+
+  private matches(text: string): boolean {
+    return text.toLowerCase().includes(this.filter.trim().toLowerCase());
+  }
+
+  private records(bookmark: boolean): PageRecord[] {
+    const results = (bookmark ? this.bookmarks.filter(item => item.parent === this.folder) : (this.selected().privateMode ? this.privateHistory : this.history))
+      .filter(item => this.matches(item.title + ' ' + item.address));
+    return this.ascending ? results.sort((a, b) => a.title.localeCompare(b.title)) : results;
+  }
+
+  private removeRecord(record: PageRecord, bookmark: boolean): void {
+    if (bookmark && !record.address) {
+      this.openFolderEdit(record, true);
+      return;
+    }
+    if (bookmark) {
+      this.bookmarks = this.bookmarks.filter(item => item.id !== record.id);
+      this.save('bookmarks', JSON.stringify(this.bookmarks));
+    } else {
+      if (this.selected().privateMode) {
+        this.privateHistory = this.privateHistory.filter(item => item.id !== record.id);
+        this.save('private_history', JSON.stringify(this.privateHistory));
+      } else {
+        this.history = this.history.filter(item => item.id !== record.id);
+        this.save('history', JSON.stringify(this.history));
+      }
+    }
+  }
+
+  private back(): void {
+    if (this.fullscreenHandler) {
+      this.exitWebFullscreen();
+    } else if (this.bookmarkPickerTarget) {
+      this.bookmarkPickerTarget = '';
+    } else if (this.panel) {
+      if (this.inBookmarkEditor()) {
+        this.dismissBookmarkEditor();
+      } else {
+        this.panel = '';
+      }
+    } else if (this.screen === 'bookmarks' && this.folder) {
+      this.folder = this.bookmarks.find(item => item.id === this.folder)?.parent ?? '';
+      this.filter = '';
+    } else if (this.screen === 'tabs') {
+      if (this.tabSearchVisible) {
+        this.tabSearchVisible = false;
+        this.filter = '';
+      } else {
+        this.activate(this.selected());
+      }
+    } else if (this.returnViews.length > 0) {
+      this.screen = this.returnViews.pop() ?? 'home';
+      this.filter = '';
+      this.resetChrome();
+    } else if (this.screen === 'web') {
+      if (!this.navigate('back')) {
+        this.resetChrome();
+      }
+    } else {
+      this.choose('home');
+    }
+  }
+
+  @Builder
+  icon(name: string, size: number = 21) {
+    Image(icons.get(name) ?? $r('app.media.ic_globe')).width(size).height(size)
+      .colorFilter(this.palette() === dark ? lightIconFilter : undefined).accessibilityLevel('no');
+  }
+
+  @Builder
+  iconButton(name: string, label: string, action: () => void, enabled: boolean = true, floating: boolean = false) {
+    if (floating && enabled) {
+      GlassAction({ dark: this.palette() === dark, label: label,
+        icon: icons.get(name) ?? $r('app.media.ic_globe'), onTap: action });
+    } else {
+      Button({ type: ButtonType.Normal }) {
+        this.icon(name);
+      }.width(48).height(48).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
+        .opacity(enabled ? 1 : 0.42).enabled(enabled).accessibilityText(label).onClick(action);
+    }
+  }
+
+  @Builder
+  navItem(item: Destination, vertical: boolean, onGlass: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      if (vertical) {
+        Row({ space: 12 }) {
+          this.navigationIcon(item, 21);
+          Text(item.title).fontSize(14).fontColor(this.palette().text);
+        }.width('100%').padding({ left: 12 });
+      } else {
+        Column({ space: 4 }) {
+          this.navigationIcon(item, 21);
+          Text(item.title).fontSize(10).fontColor(this.palette().text);
+        };
+      }
+    }.width(vertical ? '100%' : undefined).layoutWeight(vertical ? 0 : 1).height(vertical ? 48 : 54)
+      .borderRadius(onGlass ? 24 : 12).backgroundColor(this.screen === item.view ?
+        (onGlass ? (this.palette() === dark ? '#44B6CCFF' : '#33416CDA') : this.palette().selected) : Color.Transparent)
+      .accessibilityText(item.view === 'tabs' ? '标签页，' + this.tabCount() + ' 个' : item.title).accessibilitySelected(this.screen === item.view)
+      .onClick(() => this.choose(item.view));
+  }
+
+  private currentConnection(): ConnectionState {
+    return siteConnection(this.selected().address, this.selected().connectionSignal);
+  }
+
+  @Builder
+  addressBar() {
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Row({ space: 4 }) {
+        if (this.screen === 'web') {
+          Row() {
+            SiteBadge({ dark: this.palette() === dark, state: this.currentConnection(), onOpen: () => { this.panel = 'site'; } });
+          }.bindPopup(this.panel === 'site', this.sitePopupOptions());
+        }
+        Button({ type: ButtonType.Normal }) {
+          Row({ space: 9 }) {
+            if (this.screen !== 'web') {
+              this.icon('search', 18);
+            }
+            Text(this.screen === 'web' ? this.selected().address : '搜索或输入网址')
+              .fontColor(this.palette().secondary).fontSize(14).maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+          }.width('100%').padding({ left: this.screen === 'web' ? 0 : 14, right: 14 });
+        }.layoutWeight(1).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+          .accessibilityText('搜索或输入网址').onClick(() => this.search())
+          .priorityGesture(LongPressGesture().onAction(() => this.copyCurrentAddress()));
+      }.width('100%').height(48).padding({ left: this.screen === 'web' ? 5 : 0 });
+      if (this.screen === 'web') {
+        LoadIndicator({ progress: this.selected().progress, interrupted: this.selected().loadStopped || !!this.selected().error,
+          address: this.selected().id + ':' + this.selected().address,
+          accent: this.palette().accent, track: this.palette().selected });
+      }
+    }.height(48).layoutWeight(1).backgroundColor(this.palette().surface).borderRadius(24).clip(true)
+      .border({ width: this.screen === 'web' && !this.floatingToolbar ? 1 : 0, color: this.palette().secondary });
+  }
+
+  @Builder
+  navigationIcon(item: Destination, size: number) {
+    if (item.view === 'tabs') {
+      this.tabIcon(size);
+    } else {
+      this.icon(item.icon, size);
+    }
+  }
+
+  @Builder
+  tabIcon(size: number = 23, glass: boolean = false) {
+    Stack() {
+      if (glass) {
+        GlassSymbol({ symbol: $r('sys.symbol.square'), glyphSize: size + 1 });
+      } else {
+        this.icon('tabs', size);
+      }
+      Text(this.tabCount() > 99 ? '99+' : this.tabCount().toString()).fontSize(this.tabCount() > 99 ? 6 : 8)
+        .fontWeight(FontWeight.Bold).fontColor(glass ? $r('sys.color.font_primary') : this.palette().text).margin({ top: glass ? 0 : 5 });
+    }
+  }
+
+  @Builder
+  tabButton(glass: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      Stack() {
+        this.tabIcon(23, glass);
+      }.width('100%').height('100%').borderRadius(14);
+    }.width(48).height(48).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
+      .accessibilityText('标签页，' + this.tabCount() + ' 个').onClick(() => this.choose('tabs'));
+  }
+
+  private isBookmarked(): boolean {
+    return this.bookmarks.some(item => item.address === this.selected().address && item.address !== '');
+  }
+
+  @Builder
+  bookmarkButton(glass: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      Stack() {
+        if (glass) {
+          GlassSymbol({ symbol: this.isBookmarked() ? $r('sys.symbol.bookmark_fill') : $r('sys.symbol.bookmark') });
+        } else if (this.isBookmarked()) {
+          Image($r('app.media.ic_bookmark_saved')).width(21).height(21).accessibilityLevel('no');
+        } else {
+          this.icon('bookmark');
+        }
+      }.width('100%').height('100%').borderRadius(14)
+        .backgroundColor(this.isBookmarked() ? this.palette().selected : Color.Transparent);
+    }.width(48).height(48).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
+      .accessibilityText(this.isBookmarked() ? '取消收藏' : '添加书签')
+      .accessibilitySelected(this.isBookmarked()).onClick(() => this.toggleBookmark());
+  }
+
+  @Builder
+  historyControls(glass: boolean = false) {
+    Button({ type: ButtonType.Normal }) {
+      if (glass) {
+        GlassSymbol({ symbol: $r('sys.symbol.chevron_left') });
+      } else {
+        this.icon('back');
+      }
+    }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+      .opacity(this.webCanGoBack ? 1 : 0.42).enabled(this.webCanGoBack)
+      .accessibilityText('后退').onClick(() => this.navigate('back'));
+    Button({ type: ButtonType.Normal }) {
+      if (glass) {
+        GlassSymbol({ symbol: $r('sys.symbol.chevron_right') });
+      } else {
+        this.icon('forward');
+      }
+    }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+      .opacity(this.webCanGoForward ? 1 : 0.42).enabled(this.webCanGoForward)
+      .accessibilityText('前进').onClick(() => this.navigate('forward'));
+  }
+
+  @Builder
+  browserControls(desktop: boolean, floating: boolean = false) {
+    Row() {
+      this.historyControls(floating);
+      LoadAction({ progress: this.selected().progress, attached: this.selected().attached,
+        dark: this.palette() === dark, glass: floating, onTap: () => this.navigate('refresh') });
+      if (desktop) {
+        this.addressBar();
+      } else {
+        this.tabButton(floating);
+        this.bookmarkButton(floating);
+      }
+      if (!desktop) {
+        Stack() {
+          if (floating) {
+            Button({ type: ButtonType.Normal }) {
+              GlassSymbol({ symbol: $r('sys.symbol.ellipsis_circle') });
+            }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+              .accessibilityText('更多功能').onClick(() => { this.panel = 'webMenu'; });
+          } else {
+            this.iconButton('more', '更多功能', () => { this.panel = 'webMenu'; });
+          }
+        }.width(48).height(48).bindMenu(this.panel === 'webMenu', this.webMenu(), glassMenuOptions(this.palette() === dark,
+          () => { if (this.panel === 'webMenu') { this.panel = ''; } }))
+          .bindPopup(this.settingsPopupVisible('userAgent'), this.settingsPopupOptions('userAgent'));
+      } else {
+        this.iconButton('more', '更多功能', () => this.choose('menu'));
+      }
+    }.width('100%').height(floating ? WEB_TOOLBAR_HEIGHT : desktop ? 54 : '100%')
+      .justifyContent(desktop ? FlexAlign.Start : FlexAlign.SpaceEvenly)
+      .backgroundColor(desktop ? this.palette().toolbar : Color.Transparent);
+  }
+
+  @Builder
+  desktopTabs(floating: boolean = false) {
+    Row() {
+      Scroll() {
+        Row({ space: 4 }) {
+          ForEach(this.tabs.filter(tab => tab.privateMode === this.selected().privateMode), (tab: BrowserTab) => {
+            Row() {
+              Button(tab.title).type(ButtonType.Normal).fontSize(13).fontColor(this.palette().text)
+                .backgroundColor(Color.Transparent).layoutWeight(1).height(48)
+                .onClick(() => this.activate(tab));
+              this.iconButton('close', '关闭 ' + tab.title, () => this.closeTab(tab));
+            }.width(190).borderRadius(9).backgroundColor(tab.id === this.active ? this.palette().selected : this.palette().surface);
+          }, (tab: BrowserTab) => tab.id + ':' + tab.title);
+        }.padding({ left: 8 });
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
+      this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, floating);
+    }.height(48).width('100%').backgroundColor(floating ? Color.Transparent : this.palette().toolbar);
+  }
+
+  @Builder
+  titleBar(title: string, actionIcon: string = '', actionLabel: string = '', action: () => void = () => {}) {
+    Row() {
+      this.iconButton('back', '返回', () => this.back());
+      Text(title).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.palette().text).layoutWeight(1);
+      if (actionIcon) {
+        this.iconButton(actionIcon, actionLabel, action);
+      }
+    }.height(54).width('100%').padding({ right: 8 });
+  }
+
+  @Builder
+  home() {
+    Scroll() {
+      Column({ space: 12 }) {
+        if (this.selected().privateMode) {
+          Column({ space: 12 }) {
+            this.icon('incognito', 46);
+            Text('无痕浏览').fontSize(28).fontWeight(FontWeight.Bold).fontColor(Color.White);
+            Text('网站会话隔离，历史和标签预览仍保留在本机').fontSize(14).fontColor('#CFDCF9').textAlign(TextAlign.Center);
+            Row() { this.addressBar(); }.width('100%').constraintSize({ maxWidth: 620 });
+            Button('返回普通浏览').height(48).onClick(() => this.activate(this.ordinarySelection()));
+          }.width('100%').padding({ left: 18, right: 18, top: 78, bottom: 36 }).backgroundColor('#111A32');
+        } else {
+          Stack() {
+            Image($r('app.media.wallpaper')).width('100%').height('100%').objectFit(ImageFit.Cover)
+              .accessibilityLevel('no');
+            Column({ space: 10 }) {
+              if (!this.wide) {
+                Row() {
+                  Blank();
+                  this.tabButton();
+                  this.iconButton('more', '更多功能', () => this.choose('menu'));
+                }.width('100%');
+              }
+              Row({ space: 10 }) {
+                Image($r('app.media.home_brand')).width(this.wide ? 72 : 60).height(this.wide ? 60 : 52).objectFit(ImageFit.Contain)
+                  .accessibilityLevel('no');
+                Text('星域').fontSize(this.wide ? 43 : 32).fontWeight(FontWeight.Bold).fontColor(Color.White);
+              }
+              Text('鸿蒙原生浏览器').fontSize(14).fontColor('#EDF2FF');
+              Row() { this.addressBar(); }.width('100%').constraintSize({ maxWidth: 660 }).margin({ top: 8 });
+            }.width('100%').padding({ left: 16, right: 16, bottom: 16, top: this.wide ? 20 : 0 });
+          }.height(this.wide ? 230 : 218).width('100%');
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.sites, (site: Shortcut) => {
+              Button({ type: ButtonType.Normal }) {
+                Column({ space: 4 }) {
+                  Text(site.mark).fontSize(14).fontWeight(FontWeight.Bold).fontColor(Color.White).textAlign(TextAlign.Center)
+                    .width(this.wide ? 49 : 42).height(this.wide ? 49 : 42).backgroundColor(site.color).borderRadius(13);
+                  Text(site.title).fontSize(10).fontColor(this.palette().text).maxLines(1)
+                    .textOverflow({ overflow: TextOverflow.Ellipsis });
+                }
+              }.width(this.wide ? '10%' : '20%').height(64).padding(0).backgroundColor(Color.Transparent)
+                .accessibilityText(site.title).onClick(() => this.go(site.address))
+                .gesture(LongPressGesture().onAction(() => {
+                  this.getUIContext().getPromptAction().showDialog({
+                    title: '移除快捷网站', message: site.title, buttons: [
+                      { text: '取消', color: this.palette().text }, { text: '移除', color: this.palette().accent }
+                    ]
+                  }).then(result => {
+                    if (result.index === 1) {
+                      this.sites = this.sites.filter(item => item.address !== site.address);
+                      this.save('sites', JSON.stringify(this.sites));
+                    }
+                  }).catch(() => {});
+                }));
+            }, (site: Shortcut) => site.address);
+            if (this.sites.length < 19) {
+              Column({ space: 3 }) {
+                GlassAction({ dark: this.palette() === dark, label: '添加快捷网站', symbol: $r('sys.symbol.plus'),
+                  onTap: () => this.openForm('shortcut') });
+                Text('添加').fontSize(10).fontColor(this.palette().text).accessibilityLevel('no');
+              }.width(this.wide ? '10%' : '20%').height(64).justifyContent(FlexAlign.Center);
+            }
+          }.width('100%').padding({ left: 12, right: 12 });
+          if (this.recommendations) {
+            Column({ space: 8 }) {
+              Text('推荐网站').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+              Button({ type: ButtonType.Normal }) {
+                Stack({ alignContent: Alignment.BottomStart }) {
+                  Image($r('app.media.mountain')).width('100%').height('100%').objectFit(ImageFit.Cover)
+                    .accessibilityLevel('no');
+                  Column({ space: 4 }) {
+                    Text('HarmonyOS 开发者').fontSize(17).fontWeight(FontWeight.Bold).fontColor(Color.White).width('100%');
+                    Text('探索鸿蒙应用开发指南').fontSize(12).fontColor('#EDF2FF').width('100%');
+                  }.width('100%').padding(12).backgroundColor('#C0111A32');
+                }.width('100%').height('100%').borderRadius(12).clip(true);
+              }.type(ButtonType.Normal).width('100%').height(this.wide ? 172 : 130).padding(0)
+                .backgroundColor(Color.Transparent).onClick(() => this.go('https://developer.huawei.com/consumer/cn/'));
+              this.listAction('globe', 'ArkWeb 使用指南', 'HarmonyOS 开发者文档',
+                () => this.go('https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/web-incognito-mode/'));
+            }.width('100%').padding(12).backgroundColor(this.palette().surface).borderRadius(18);
+          }
+          if (this.wide) {
+            Column({ space: 8 }) {
+              Text('快捷功能').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+              Row() {
+                this.navItem(new Destination('profile', 'user', '我的'), false);
+                this.navItem(new Destination('downloads', 'download', '下载'), false);
+                this.navItem(new Destination('privacy', 'shield', '隐私'), false);
+                this.navItem(new Destination('settings', 'settings', '设置'), false);
+              }.width('100%');
+            }.width('100%').padding(12).backgroundColor(this.palette().surface).borderRadius(18);
+          }
+          if (this.wide || this.history.length) {
+            Column({ space: 8 }) {
+              Text('继续浏览').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+              if (!this.history.length) {
+                Text('访问过的普通网页将显示在这里').fontSize(14).fontColor(this.palette().secondary).width('100%');
+              }
+              ForEach(this.history.slice(0, 5), (item: PageRecord) => {
+                this.listAction('globe', item.title, item.address, () => this.go(item.address));
+              }, (item: PageRecord) => item.id);
+            }.width('100%').padding(14).backgroundColor(this.palette().surface).borderRadius(18);
+          }
+        }
+      }.width('100%').padding({ bottom: this.wide ? 16 : 84 });
+    }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
+  }
+
+  @Builder
+  listAction(iconName: string, title: string, detail: string, action: () => void, siteIcon: string = '') {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 10 }) {
+        Stack() {
+          if (siteIcon) {
+            Image(siteIcon).width(20).height(20).borderRadius(4).objectFit(ImageFit.Contain).accessibilityLevel('no');
+          } else {
+            this.icon(iconName, 19);
+          }
+        }.width(34).height(34).borderRadius(10).backgroundColor(this.palette().selected);
+        Column({ space: 3 }) {
+          Text(title).width('100%').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          if (detail) {
+            Text(detail).width('100%').fontSize(12).fontColor(this.palette().secondary)
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+          }
+        }.layoutWeight(1);
+        this.icon('chevron', 15);
+      }.width('100%').padding({ left: 8, right: 8 });
+    }.width('100%').constraintSize({ minHeight: 52 }).backgroundColor(this.palette().surface).borderRadius(12)
+      .onClick(action);
+  }
+
+  @Builder
+  empty(iconName: string, title: string, detail: string) {
+    Column({ space: 10 }) {
+      this.icon(iconName, 38);
+      Text(title).fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text);
+      Text(detail).fontSize(14).fontColor(this.palette().secondary).textAlign(TextAlign.Center);
+    }.width('100%').padding({ left: 18, right: 18, top: 24, bottom: 24 })
+      .backgroundColor(this.palette().surface).borderRadius(18);
+  }
+
+  @Builder
+  filterInput(placeholder: string) {
+    TextInput({ placeholder, text: this.filter }).height(48).layoutWeight(1)
+      .fontColor(this.palette().text).placeholderColor(this.palette().secondary)
+      .backgroundColor(this.palette().surface).onChange(value => { this.filter = value; });
+  }
+
+  @Builder
+  library(bookmark: boolean) {
+    Column() {
+      this.titleBar(bookmark ? '书签' : this.selected().privateMode ? '无痕历史记录' : '历史记录', bookmark ? 'plus' : 'trash',
+        bookmark ? '新建文件夹' : '清除历史记录',
+        () => { if (bookmark) { this.beginBookmarkFolder(true); } else { this.panel = 'clear'; } });
+      Column({ space: 12 }) {
+        if (bookmark) {
+          Button(this.bookmarkFolderLabel(this.folder), { type: ButtonType.Normal })
+            .fontSize(14).fontColor(this.palette().secondary).width('100%').height(44)
+            .backgroundColor(this.palette().surface).borderRadius(12).accessibilityText('查看书签目录')
+            .onClick(() => this.openBookmarkFolderPicker('browse'));
+        }
+        Row({ space: 8 }) {
+          this.filterInput(bookmark ? '搜索书签' : '搜索历史记录');
+          Button(this.ascending ? '名称排序' : '默认排序').height(48)
+            .backgroundColor(this.palette().surface).fontColor(this.palette().text)
+            .onClick(() => { this.ascending = !this.ascending; });
+        }.width('100%');
+        Scroll() {
+          Column({ space: 8 }) {
+            if (!this.records(bookmark).length) {
+              this.empty(bookmark ? 'bookmark' : 'history', this.filter ? '没有匹配结果' :
+                bookmark ? '暂无书签' : '没有浏览记录',
+                bookmark ? '添加网页或新建文件夹' : '新访问的网页将显示在对应模式的历史中');
+            }
+            ForEach(this.records(bookmark), (record: PageRecord) => {
+              Row() {
+                if (bookmark && record.address) {
+                  Column() {
+                    this.listAction('bookmark', record.title, record.address, () => this.go(record.address));
+                  }.layoutWeight(1).bindContextMenu(this.bookmarkActions(record), ResponseType.LongPress);
+                } else if (bookmark) {
+                  Column() {
+                    this.listAction('folder', record.title, '文件夹', () => {
+                      this.folder = record.id;
+                      this.filter = '';
+                    });
+                  }.layoutWeight(1).bindContextMenu(this.bookmarkFolderActions(record), ResponseType.LongPress);
+                } else {
+                  Column() {
+                    this.listAction('history', record.title,
+                      new Date(record.time).toLocaleDateString() + ' · ' + record.address,
+                      () => this.go(record.address), this.historyIcon(record.address, this.faviconRevision));
+                  }.layoutWeight(1);
+                }
+                this.iconButton('close', '删除 ' + record.title, () => this.removeRecord(record, bookmark));
+              }.width('100%').backgroundColor(this.palette().surface).borderRadius(12);
+            }, (record: PageRecord) => record.id + ':' + record.time + ':' + record.title + ':' + record.address);
+          }.width('100%');
+        }.layoutWeight(1).width('100%').align(Alignment.Top);
+      }.layoutWeight(1).padding({ left: 14, right: 14, bottom: 12 }).constraintSize({ maxWidth: 980 }).width('100%');
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  tabManagerAction(icon: Resource, title: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Column({ space: 2 }) {
+        SymbolGlyph(icon).fontSize(20).fontColor([this.palette().text]).accessibilityLevel('no');
+        Text(title).fontSize(11).fontColor(this.palette().secondary);
+      }.justifyContent(FlexAlign.Center);
+    }.layoutWeight(1).height(48).padding(0).borderRadius(12).backgroundColor(Color.Transparent)
+      .accessibilityText(title).onClick(action);
+  }
+
+  @Builder
+  tabManagerActions() {
+    Stack() {
+      Row().width('100%').height('100%').backgroundColor(this.palette().surface)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM]).hitTestBehavior(HitTestMode.None);
+      Row() {
+        this.tabManagerAction($r('sys.symbol.trash'), '全部关闭', () => { this.panel = 'closeTabs'; });
+        this.tabManagerAction($r('sys.symbol.plus'), '新建标签', () => this.createTab(this.privateList));
+        this.tabManagerAction($r('sys.symbol.chevron_left'), '返回', () => this.back());
+      }.width('100%').constraintSize({ maxWidth: 620 });
+    }.width('100%').height(48);
+  }
+
+  private readonly tabScroller: Scroller = new Scroller();
+
+  private visibleTabs(): BrowserTab[] {
+    return newestFirst(this.tabs.filter(tab => tab.privateMode === this.privateList &&
+      this.matches(tab.title + ' ' + tab.address)));
+  }
+
+  private locateActiveTab(): void {
+    const index = this.visibleTabs().findIndex(tab => tab.id === this.active);
+    this.tabScroller.scrollToIndex(Math.max(0, index), false, ScrollAlign.AUTO);
+  }
+
+  @Builder
+  tabsPage() {
+    Column() {
+      Row({ space: 6 }) {
+        if (this.tabSearchVisible) {
+          TextInput({ placeholder: '搜索标签页', text: this.filter }).height(44).layoutWeight(1)
+            .fontColor(this.palette().text).backgroundColor(this.palette().surface).defaultFocus(true)
+            .enterKeyType(EnterKeyType.Search).onChange(value => { this.filter = value; });
+          GlassAction({ dark: this.palette() === dark, label: '关闭标签页搜索', symbol: $r('sys.symbol.xmark'),
+            onTap: () => { this.tabSearchVisible = false; this.filter = ''; } });
+        } else {
+          Row({ space: 2 }) {
+            Button('普通 · ' + this.tabs.filter(tab => !tab.privateMode).length).layoutWeight(1).height(36)
+              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+              .backgroundColor(!this.privateList ? this.palette().selected : Color.Transparent)
+              .fontColor(this.palette().text).accessibilitySelected(!this.privateList)
+              .onClick(() => { this.privateList = false; this.locateActiveTab(); });
+            Button('无痕 · ' + this.tabs.filter(tab => tab.privateMode).length).layoutWeight(1).height(36)
+              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+              .backgroundColor(this.privateList ? this.palette().selected : Color.Transparent)
+              .fontColor(this.palette().text).accessibilitySelected(this.privateList)
+              .onClick(() => { this.privateList = true; this.locateActiveTab(); });
+          }.layoutWeight(1).padding(3).borderRadius(24).backgroundColor(this.palette().surface);
+          GlassAction({ dark: this.palette() === dark, label: '搜索标签页', symbol: $r('sys.symbol.magnifyingglass'),
+            onTap: () => { this.tabSearchVisible = true; } });
+        }
+      }.width('100%').height(52).padding({ left: 12, right: 12 });
+      Column() {
+        Grid(this.tabScroller) {
+            ForEach(this.visibleTabs(),
+              (tab: BrowserTab) => {
+                GridItem() {
+                Column() {
+                  Row() {
+                    Text(tab.title).fontSize(13).fontColor(this.palette().text).maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+                    this.iconButton('close', '关闭 ' + tab.title, () => this.closeTab(tab));
+                  }.width('100%').padding({ left: 8 });
+                  Button({ type: ButtonType.Normal }) {
+                    if (this.tabPreviewUri(tab)) {
+                      Image(this.tabPreviewUri(tab)).width('100%').height('100%')
+                        .objectFit(ImageFit.Cover).accessibilityLevel('no');
+                    } else {
+                      Column({ space: 8 }) {
+                        if (tab.address) {
+                          this.icon('globe', 34);
+                        } else {
+                          Image($r('app.media.app_icon')).width(46).height(46).accessibilityLevel('no');
+                        }
+                        Text(tab.address ? tab.title : '星域').fontSize(14).fontColor(this.palette().text).maxLines(2);
+                      }.width('100%');
+                    }
+                  }.width('100%').height(this.wide ? 180 : 196).padding(0)
+                    .backgroundColor(this.palette().selected).borderRadius(12).clip(true).accessibilityText(tab.title)
+                    .onClick(() => this.activate(tab));
+                }.width('100%').padding(4)
+                  .backgroundColor(this.palette().surface).borderRadius(14)
+                  .border({ width: 1, color: tab.id === this.active ? this.palette().accent : Color.Transparent });
+                }
+              }, (tab: BrowserTab) => tab.id + ':' + tab.title);
+        }.columnsTemplate(this.wide ? '1fr 1fr 1fr 1fr' : '1fr 1fr')
+          .columnsGap(8).rowsGap(10).layoutWeight(1).width('100%')
+          .onAppear(() => this.locateActiveTab());
+
+      }.layoutWeight(1).width('100%').padding({ left: 12, right: 4, top: 6 });
+      this.tabManagerActions();
+    }.width('100%').height('100%');
+  }
+
+  private accountAvatarChanged(): void {
+    this.avatarFailed = false;
+  }
+
+  private async clearSelectedBrowsingData(): Promise<void> {
+    if (this.clearingData || (!this.clearHistory && !this.clearCache && !this.clearCookies && !this.clearSiteStorage)) {
+      return;
+    }
+    this.clearingData = true;
+    const failed: string[] = [];
+    try {
+      if (this.clearHistory) {
+        try {
+          if (!this.data) {
+            throw new Error('Browser storage unavailable');
+          }
+          await Promise.all([this.data.write('history', '[]'), this.data.write('private_history', '[]')]);
+          this.history = [];
+          this.privateHistory = [];
+          this.normalIconGeneration++;
+          this.privateIconGeneration++;
+          this.pruneHistoryIcons(false);
+          this.pruneHistoryIcons(true);
+          this.clearHistory = false;
+        } catch {
+          failed.push('浏览历史');
+        }
+      }
+      if (this.clearCache) {
+        try {
+          webview.WebviewController.removeAllCache(true);
+          this.clearCache = false;
+        } catch {
+          failed.push('缓存');
+        }
+      }
+      if (this.clearCookies) {
+        try {
+          webview.WebCookieManager.clearAllCookiesSync(false);
+          this.clearCookies = false;
+        } catch {
+          failed.push('Cookie');
+        }
+      }
+      if (this.clearSiteStorage) {
+        try {
+          webview.WebStorage.deleteAllData(false);
+          this.clearSiteStorage = false;
+        } catch {
+          failed.push('网站本地存储');
+        }
+      }
+      this.toast(failed.length ? '未能清除：' + failed.join('、') : '已清除所选浏览数据');
+    } finally {
+      this.clearingData = false;
+    }
+  }
+
+  private selectedDataCount(): number {
+    return Number(this.clearHistory) + Number(this.clearCache) + Number(this.clearCookies) + Number(this.clearSiteStorage);
+  }
+
+  private async confirmBrowsingDataRemoval(): Promise<void> {
+    const items: string[] = [];
+    if (this.clearHistory) { items.push('浏览历史'); }
+    if (this.clearCache) { items.push('缓存的图片和文件'); }
+    if (this.clearCookies) { items.push('Cookie'); }
+    if (this.clearSiteStorage) { items.push('网站本地存储'); }
+    if (!items.length || this.clearingData) {
+      return;
+    }
+    try {
+      const choice = await this.getUIContext().getPromptAction().showDialog({
+        title: '清除所选数据？',
+        message: items.join('、') + (this.clearCookies ? '。清除 Cookie 后，网站可能要求重新登录。' : '。'),
+        buttons: [
+          { text: '清除', color: this.palette() === dark ? '#FF9DB2' : '#A32845' },
+          { text: '取消', color: this.palette().text }
+        ]
+      });
+      if (choice.index === 0 && this.screen === 'clearData') {
+        await this.clearSelectedBrowsingData();
+      }
+    } catch {
+      // Dismissing the system dialog leaves the selection unchanged.
+    }
+  }
+
+  @Builder
+  clearDataPage() {
+    this.titleBar('清除浏览数据');
+    Scroll() {
+      Column({ space: 12 }) {
+        Text('选择要从这台设备清除的数据').fontSize(14).fontColor(this.palette().secondary).width('100%');
+        Column() {
+          CompactCheckRow({ label: '浏览历史', detail: '清除普通与无痕历史记录', checked: this.clearHistory,
+            disabled: this.clearingData, foreground: this.palette().text, secondary: this.palette().secondary,
+            onCheckedChange: checked => { this.clearHistory = checked; } });
+          Divider().color(this.palette().background).margin({ left: 46, right: 14 });
+          CompactCheckRow({ label: '缓存的图片和文件', detail: '释放网页资源占用的空间', checked: this.clearCache,
+            disabled: this.clearingData, foreground: this.palette().text, secondary: this.palette().secondary,
+            onCheckedChange: checked => { this.clearCache = checked; } });
+          Divider().color(this.palette().background).margin({ left: 46, right: 14 });
+          CompactCheckRow({ label: 'Cookie', detail: '网站可能要求重新登录', checked: this.clearCookies,
+            disabled: this.clearingData, foreground: this.palette().text, secondary: this.palette().secondary,
+            onCheckedChange: checked => { this.clearCookies = checked; } });
+          Divider().color(this.palette().background).margin({ left: 46, right: 14 });
+          CompactCheckRow({ label: '网站本地存储', detail: '清除网站在设备上保存的设置和数据', checked: this.clearSiteStorage,
+            disabled: this.clearingData, foreground: this.palette().text, secondary: this.palette().secondary,
+            onCheckedChange: checked => { this.clearSiteStorage = checked; } });
+        }.width('100%').backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .border({ width: 1, color: this.palette().background });
+      }.width('100%').constraintSize({ maxWidth: 620 }).padding(16);
+    }.width('100%').layoutWeight(1).align(Alignment.Top);
+    Row({ space: 12 }) {
+      Text('已选 ' + this.selectedDataCount() + ' 项').fontSize(13)
+        .fontColor(this.palette().secondary).layoutWeight(1);
+      Button(this.clearingData ? '正在清除…' : '清除所选数据', { type: ButtonType.Normal })
+        .constraintSize({ minHeight: 48, minWidth: 128 }).padding({ left: 14, right: 14 }).borderRadius(12)
+        .backgroundColor(this.selectedDataCount() === 0 ? this.palette().surface :
+          this.palette() === dark ? '#9D314C' : '#A32845')
+        .fontColor(this.selectedDataCount() === 0 ? this.palette().secondary : Color.White)
+        .enabled(!this.clearingData && this.selectedDataCount() > 0)
+        .onClick(() => { void this.confirmBrowsingDataRemoval(); });
+    }.width('100%').constraintSize({ maxWidth: 620 }).padding({ left: 16, right: 16, top: 10, bottom: 14 });
+  }
+
+  @Builder
+  accountCard() {
+    Column({ space: 12 }) {
+      Row({ space: 12 }) {
+        Stack() {
+          Image($r('app.media.ic_user')).width(25).height(25).accessibilityLevel('no');
+          if (this.accountAvatar && !this.avatarFailed) {
+            Image(this.accountAvatar).width(46).height(46).borderRadius(23).objectFit(ImageFit.Cover)
+              .accessibilityLevel('no').onError(() => { this.avatarFailed = true; });
+          }
+        }.width(46).height(46).borderRadius(23).backgroundColor('#DDE7FC');
+        Column({ space: 3 }) {
+          Text(this.accountName || '华为账号').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%');
+          Text(this.accountName ? '华为账号 · 已登录' : '已登录星域').fontSize(13).fontColor(this.palette().secondary);
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      }.width('100%');
+      if (!this.accountName || !this.accountAvatar || this.avatarFailed) {
+        Button(this.profilePending ? '正在获取资料…' : '获取头像和昵称', { type: ButtonType.Normal })
+          .height(42).width('100%').borderRadius(12).backgroundColor(this.palette().selected)
+          .fontColor(this.palette().text).enabled(!this.profilePending)
+          .onClick(() => { this.avatarFailed = false; this.onRequestProfile(); });
+      }
+    }.width('100%').padding(16).borderRadius(20).backgroundColor(this.palette().surface);
+  }
+
+  @Builder
+  settingsHeading(label: string) {
+    Text(label).width('100%').fontSize(13).fontWeight(FontWeight.Medium)
+      .fontColor(this.palette().secondary).padding({ left: 5, top: 8 });
+  }
+
+  @Builder
+  profile() {
+    Column() {
+      this.titleBar('我的', 'more', '更多功能', () => this.choose('menu'));
+      Scroll() {
+        Column({ space: 10 }) {
+          this.accountCard();
+          this.listAction('settings', '浏览器设置', '主题、搜索引擎与页面导航', () => this.choose('settings'));
+          this.listAction('shield', '隐私与安全', '网站权限与浏览历史', () => this.choose('privacy'));
+          this.listAction('download', '下载管理', '', () => this.choose('downloads'));
+          this.listAction('sync', '多设备同步', '尚未接入同步服务', () => this.choose('sync'));
+          this.listAction('info', '关于星域', 'Starreach 1.0.22', () => this.choose('about'));
+          Stack() {
+            this.listAction('user', '退出登录', '结束当前浏览会话', () => { this.panel = 'signOut'; });
+          }.width('100%').bindPopup(this.settingsPopupVisible('signOut'), this.settingsPopupOptions('signOut'));
+        }.width('100%').padding(14).constraintSize({ maxWidth: 720 });
+      }.width('100%').layoutWeight(1).align(Alignment.Top);
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  protectionSwitch(label: string, icon: Resource, value: boolean, change: (enabled: boolean) => void) {
+    Row({ space: 9 }) {
+      Stack() {
+        SymbolGlyph(icon).fontSize(19).fontColor(['#254370']).accessibilityLevel('no');
+      }.width(32).height(32).borderRadius(10).backgroundColor('#DDE7FC');
+      Text(label).fontSize(15).fontColor(this.palette().text).layoutWeight(1);
+      Toggle({ type: ToggleType.Switch, isOn: value }).accessibilityText(label).onChange(change);
+    }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 12, right: 12 });
+  }
+
+  @Builder
+  settings() {
+    Column() {
+      this.titleBar('设置');
+      List({ space: 8 }) {
+        ListItem() { this.accountCard(); }
+        ListItem() { this.settingsHeading('外观与导航'); }
+        ListItemGroup() {
+          ListItem() {
+            PreferenceChoice({ label: '外观主题',
+              detail: this.theme === 'auto' ? '跟随系统' : this.theme === 'dark' ? '深色' : '浅色',
+              grouped: true, icon: $r('sys.symbol.gearshape'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => { this.panel = 'theme'; } });
+          }.bindPopup(this.settingsPopupVisible('theme'), this.settingsPopupOptions('theme'))
+          ListItem() {
+            PreferenceChoice({ label: '页面导航菜单', detail: this.floatingToolbar ? '悬浮' : '固定',
+              grouped: true, icon: $r('sys.symbol.square'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => { this.panel = 'toolbar'; } });
+          }.bindPopup(this.settingsPopupVisible('toolbar'), this.settingsPopupOptions('toolbar'))
+          ListItem() {
+            PreferenceChoice({ label: '自动关闭标签页', detail: this.expiryDays + ' 天',
+              grouped: true, icon: $r('sys.symbol.clock'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => {
+                this.editingExpiry = false;
+                this.panel = 'tabExpiry';
+              } });
+          }.bindPopup(this.settingsPopupVisible('tabExpiry'), this.settingsPopupOptions('tabExpiry'))
+          ListItem() {
+            Row({ space: 9 }) {
+              Stack() {
+                SymbolGlyph($r('sys.symbol.house')).fontSize(19).fontColor(['#254370']).accessibilityLevel('no');
+              }.width(32).height(32).borderRadius(10).backgroundColor('#DDE7FC');
+              Text('首页推荐').fontSize(15).fontColor(this.palette().text).layoutWeight(1);
+              Toggle({ type: ToggleType.Switch, isOn: this.recommendations }).accessibilityText('首页推荐')
+                .onChange(value => {
+                  this.recommendations = value;
+                  this.save('recommendations', value.toString());
+                });
+            }.width('100%').constraintSize({ minHeight: 52 }).padding({ left: 12, right: 12 });
+          }
+        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+        ListItem() { this.settingsHeading('网页与搜索'); }
+        ListItemGroup() {
+          ListItem() {
+            PreferenceChoice({ label: '默认浏览器', detail: this.defaultBrowserStatus, grouped: true,
+              icon: $r('sys.symbol.globe_and_keyboard'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => this.openDefaultBrowserSettings() });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '默认搜索引擎', detail: this.engine === 'baidu' ? '百度' : 'Bing',
+              grouped: true, icon: $r('sys.symbol.magnifyingglass'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => { this.panel = 'engine'; } });
+          }.bindPopup(this.settingsPopupVisible('engine'), this.settingsPopupOptions('engine'))
+          ListItem() {
+            PreferenceChoice({ label: '浏览器 UA',
+              detail: this.uaProfile === 'chrome' ? 'Chrome 手机版' : this.uaProfile === 'edge' ? 'Edge 手机版' :
+                this.uaProfile === 'custom' ? '自定义 UA' : 'ArkWeb 默认',
+              grouped: true, icon: $r('sys.symbol.globe_and_keyboard'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => this.showUserAgent() });
+          }.bindPopup(this.settingsPopupVisible('userAgent'), this.settingsPopupOptions('userAgent'))
+        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+        ListItem() { this.settingsHeading('账号与应用'); }
+        ListItemGroup() {
+          ListItem() {
+            PreferenceChoice({ label: '多设备同步', detail: '尚未接入', grouped: true, icon: $r('sys.symbol.arrow_clockwise'),
+              foreground: this.palette().text, secondary: this.palette().secondary, onTap: () => this.choose('sync') });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '关于星域', detail: '1.0.22', grouped: true, icon: $r('sys.symbol.info_circle'),
+              foreground: this.palette().text, secondary: this.palette().secondary, onTap: () => this.choose('about') });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '退出登录', grouped: true, icon: $r('sys.symbol.person'),
+              foreground: this.palette().text, onTap: () => { this.panel = 'signOut'; } });
+          }.bindPopup(this.settingsPopupVisible('signOut'), this.settingsPopupOptions('signOut'))
+        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+      }.width('100%').constraintSize({ maxWidth: 680 }).layoutWeight(1)
+        .padding({ left: 16, right: 16, bottom: 12 }).scrollBar(BarState.Auto);
+
+    }.width('100%').height('100%');
+  }
+
+  private recordBlockedAds(tab: BrowserTab, details: AdsBlockedDetails): void {
+    const count = details.adsBlocked.length;
+    if (!count || !isWebAddress(details.url)) {
+      return;
+    }
+    tab.adsBlocked += count;
+    this.accumulateAdSite(tab, details.url, count, 0);
+  }
+
+  private accumulateAdSite(tab: BrowserTab, address: string, requests: number, slots: number): void {
+    if (!tab.privateMode) {
+      const host = url.URL.parseURL(address).hostname;
+      const previous = this.adSiteCounts.find(item => item.host === host);
+      this.adSiteCounts = this.adSiteCounts.filter(item => item.host !== host)
+        .concat([new AdSiteCount(host, (previous?.requests ?? 0) + requests, (previous?.slots ?? 0) + slots)])
+        .sort((a, b) => (b.requests + b.slots) - (a.requests + a.slots) || a.host.localeCompare(b.host));
+    }
+    this.changed();
+  }
+
+  private hasAdRule(id: string): boolean {
+    return this.adRules.some(rule => rule.id === id && rule.enabled);
+  }
+
+  private async changeAdRule(id: string, enabled: boolean): Promise<void> {
+    if (this.adRulesBusy || !this.adRuleLibrary) {
+      return;
+    }
+    this.adRulesBusy = true;
+    this.adRulesStatus = '';
+    try {
+      await this.adRuleLibrary.toggle(id, enabled);
+      this.adRulesStatus = '规则已应用，刷新已打开的网页可查看效果';
+    } catch {
+      this.adRuleControlRevision++;
+      this.adRulesStatus = '未能更改规则，可重试';
+    } finally {
+      this.adRules = this.adRuleLibrary.rows();
+      this.adRulesBusy = false;
+    }
+  }
+
+  private async updateAdRules(): Promise<void> {
+    if (this.adRulesBusy || !this.adRuleLibrary) {
+      return;
+    }
+    this.adRulesBusy = true;
+    this.adRulesStatus = '';
+    try {
+      const failed = await this.adRuleLibrary.update();
+      this.adRulesStatus = failed ? failed + ' 套规则更新失败，继续使用已有版本' : '规则已更新';
+    } catch {
+      this.adRulesStatus = '暂时无法应用更新，可重试';
+    } finally {
+      this.adRules = this.adRuleLibrary.rows();
+      this.adRulesBusy = false;
+    }
+  }
+
+  @Builder
+  adRuleSettings() {
+    Column({ space: 12 }) {
+      this.titleBar('广告拦截规则');
+      Row({ space: 12 }) {
+        Text(this.adRulesBusy ? '正在处理规则…' : this.adRulesStatus ||
+          (this.adBlocking ? '普通和无痕标签共用规则' : '广告拦截总开关已关闭'))
+          .fontSize(13).fontColor(this.palette().secondary).layoutWeight(1);
+        Button('手动更新', { type: ButtonType.Capsule })
+          .enabled(!this.adRulesBusy && this.adRules.length > 0)
+          .onClick(() => { void this.updateAdRules(); });
+      }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16 });
+      List() {
+        ListItemGroup() {
+          ForEach(this.adRules, (rule: AdRuleRow) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Column({ space: 4 }) {
+                  Text(rule.title).fontSize(16).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
+                  Text(rule.description).fontSize(13).fontColor(this.palette().secondary);
+                  Text(rule.version ? '版本 ' + rule.version + (rule.updated ? ' · ' + rule.updated : '') : '首次开启时下载')
+                    .fontSize(12).fontColor(this.palette().secondary);
+                  if (rule.checked) {
+                    Text('检查于 ' + new Date(rule.checked).toLocaleString()).fontSize(12)
+                      .fontColor(this.palette().secondary);
+                  }
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                Toggle({ type: ToggleType.Switch, isOn: rule.enabled })
+                  .accessibilityText(rule.title).enabled(!this.adRulesBusy)
+                  .onChange(value => { void this.changeAdRule(rule.id, value); });
+              }.width('100%').padding({ left: 16, right: 16, top: 12, bottom: 12 });
+            }
+          }, (rule: AdRuleRow) => rule.id + ':' + rule.enabled + ':' + rule.version + ':' + rule.checked + ':' + this.adRuleControlRevision);
+        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 16, endMargin: 16 });
+      }.width('100%').constraintSize({ maxWidth: 680 }).layoutWeight(1)
+        .padding({ left: 16, right: 16, bottom: 12 }).scrollBar(BarState.Auto);
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  adReport() {
+    Column({ space: 12 }) {
+      this.titleBar('广告拦截统计');
+      Text('本次启动 · 普通浏览 · 按网站统计').fontSize(14)
+        .fontColor(this.palette().secondary).width('100%').padding({ left: 16, right: 16 });
+      if (!this.adSiteCounts.length) {
+        Text('暂无广告拦截记录').width('100%').fontSize(15)
+          .fontColor(this.palette().secondary).padding({ left: 16, right: 16, top: 12 });
+      } else {
+        List({ space: 8 }) {
+          ForEach(this.adSiteCounts, (item: AdSiteCount) => {
+            ListItem() {
+              Row({ space: 12 }) {
+                Text(item.host).fontSize(16).fontColor(this.palette().text).layoutWeight(1)
+                  .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                Column({ space: 3 }) {
+                  Text('已拦截 ' + item.requests + ' 条资源').fontSize(13).fontColor(this.palette().secondary);
+                  Text('已隐藏 ' + item.slots + ' 个广告位').fontSize(13).fontColor(this.palette().secondary);
+                }.alignItems(HorizontalAlign.End);
+              }.width('100%').constraintSize({ minHeight: 48 }).padding(12).borderRadius(12)
+                .backgroundColor(this.palette().surface);
+            }
+          }, (item: AdSiteCount) => item.host + ':' + item.requests + ':' + item.slots);
+        }.width('100%').constraintSize({ maxWidth: 680 }).layoutWeight(1)
+          .padding({ left: 16, right: 16, bottom: 12 });
+      }
+    }.width('100%').height('100%');
+  }
+
+  private cookiePolicyLabel(policy: string): string {
+    if (policy === 'all') {
+      return '阻止所有读取 Cookie';
+    }
+    if (policy === 'none') {
+      return '不阻止读取 Cookie';
+    }
+    return '阻止第三方读取 Cookie';
+  }
+
+  private applyCookiePolicy(policy: string): boolean {
+    try {
+      webview.WebCookieManager.putAcceptCookieEnabled(policy !== 'all');
+      webview.WebCookieManager.putAcceptThirdPartyCookieEnabled(policy === 'none');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private setCookiePolicy(policy: string): void {
+    if (!this.applyCookiePolicy(policy)) {
+      this.applyCookiePolicy(this.cookiePolicy);
+      this.toast('无法更改 Cookie 设置');
+      return;
+    }
+    this.cookiePolicy = policy;
+    this.save('cookie_policy', policy);
+    this.panel = '';
+  }
+
+  @Builder
+  privacySettings() {
+    this.titleBar('隐私与安全');
+    List({ space: 12 }) {
+        ListItemGroup() {
+          ListItem() {
+            this.protectionSwitch('阻止跟踪', $r('sys.symbol.shield_checkered'), this.trackingProtection, value => {
+              this.trackingProtection = value;
+              this.save('tracking_protection', value.toString());
+            });
+          }
+          ListItem() {
+            this.protectionSwitch('广告拦截', $r('sys.symbol.puzzle'), this.adBlocking, value => {
+              if (value) {
+                try {
+                  this.adRuleLibrary?.apply();
+                } catch {
+                  this.toast('暂时无法应用广告规则');
+                }
+              }
+              this.adBlocking = value;
+              this.save('ad_blocking', value.toString());
+            });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '广告拦截规则', detail: this.adRules.filter(rule => rule.enabled).length + ' 套已开启',
+              grouped: true, icon: $r('sys.symbol.list_bullet'), foreground: this.palette().text,
+              secondary: this.palette().secondary, onTap: () => this.choose('adRules') });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '广告拦截统计', grouped: true, icon: $r('sys.symbol.puzzle'),
+              foreground: this.palette().text, onTap: () => this.choose('adReport') });
+          }
+          ListItem() {
+            PreferenceChoice({ label: 'Cookie 安全', detail: this.cookiePolicyLabel(this.cookiePolicy), grouped: true,
+              icon: $r('sys.symbol.lock'), foreground: this.palette().text, secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'cookiePolicy'; } });
+          }.bindPopup(this.settingsPopupVisible('cookiePolicy'), this.settingsPopupOptions('cookiePolicy'))
+          ListItem() {
+            PreferenceChoice({ label: '网站设置', grouped: true, icon: $r('sys.symbol.shield_checkered'),
+              foreground: this.palette().text, onTap: () => this.choose('sitePermissions') });
+          }
+          ListItem() {
+            PreferenceChoice({ label: '清除浏览数据', grouped: true, icon: $r('sys.symbol.trash'),
+              foreground: this.palette().text, onTap: () => this.choose('clearData') });
+          }
+        }.backgroundColor(this.palette().surface).borderRadius(18).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+    }.width('100%').constraintSize({ maxWidth: 680 }).layoutWeight(1)
+      .padding({ left: 16, right: 16, top: 8, bottom: 12 }).scrollBar(BarState.Auto);
+  }
+
+  @Builder
+  secondaryPage() {
+    Column() {
+      if (this.screen === 'downloads') {
+        this.titleBar('下载管理');
+        if (!this.downloads.length) {
+          this.empty('download', '没有下载记录', '');
+        } else {
+          List({ space: 8 }) {
+            ForEach(this.downloads, (record: BrowserDownload) => {
+              ListItem() {
+                this.listAction('download', record.name, record.status === 'done' ? '保存到文件' :
+                  record.status === 'failed' ? '下载失败' : '正在下载 · ' + record.percent + '%',
+                  () => { void this.exportDownload(record); });
+              }
+            }, (record: BrowserDownload) => record.id + ':' + record.status + ':' + record.percent);
+          }.layoutWeight(1).width('100%').constraintSize({ maxWidth: 820 }).padding({ left: 14, right: 14 });
+        }
+      } else if (this.screen === 'clearData') {
+        this.clearDataPage();
+      } else if (this.screen === 'adRules') {
+        this.adRuleSettings();
+      } else if (this.screen === 'adReport') {
+        this.adReport();
+      } else if (this.screen === 'privacy') {
+        this.privacySettings();
+      } else if (this.screen === 'sync') {
+        this.titleBar('多设备同步');
+        this.empty('sync', '尚未接入同步服务', '书签和浏览历史保存在此设备');
+      } else if (this.screen === 'extensions') {
+        this.titleBar('扩展中心');
+        this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
+      } else {
+        this.titleBar('关于星域');
+        this.empty('globe', '星域 Starreach', 'HarmonyOS 原生浏览器 · 1.0.22');
+      }
+    }.width('100%').height('100%');
+  }
+
+  private permissionIcon(kind: string): Resource {
+    switch (kind) {
+      case 'camera': return $r('sys.symbol.camera');
+      case 'microphone': return $r('sys.symbol.mic');
+      case 'location': return $r('sys.symbol.globe_and_keyboard');
+      case 'sensor': return $r('sys.symbol.waveform');
+      case 'upload': return $r('sys.symbol.folder');
+      case 'javascript': return $r('sys.symbol.gearshape');
+      case 'popup': return $r('sys.symbol.square');
+      case 'ads': return $r('sys.symbol.puzzle');
+      case 'insecure': return $r('sys.symbol.lock');
+      default: return $r('sys.symbol.shield_checkered');
+    }
+  }
+
+  @Builder
+  sitePermissionsPage() {
+    Column() {
+      this.titleBar('网站设置');
+      List({ space: 12 }) {
+        ListItemGroup() {
+          ListItem() {
+            this.listAction('globe', '按站点查看', this.sitePermissions.length + ' 条权限记录',
+              () => this.openSitePermission('site'));
+          }
+        }.backgroundColor(this.palette().surface).borderRadius(16).clip(true);
+        ListItemGroup() {
+          ForEach(sitePermissionKinds, (kind: string) => {
+            ListItem() {
+              PreferenceChoice({ label: this.permissionLabel(kind), grouped: true, icon: this.permissionIcon(kind),
+                detail: this.defaultSiteDecision(kind) === 'ask' ? '先询问' : this.defaultSiteDecision(kind) === 'block' ?
+                  '默认阻止' : '打开系统选择器', foreground: this.palette().text,
+                secondary: this.palette().secondary, onTap: () => this.openSitePermission(kind) });
+            }
+          }, (kind: string) => kind + ':' + this.defaultSiteDecision(kind));
+        }.backgroundColor(this.palette().surface).borderRadius(16).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+        ListItem() {
+          this.settingsHeading('内容');
+        }
+        ListItemGroup() {
+          ForEach(siteContentKinds, (kind: string) => {
+            ListItem() {
+              PreferenceChoice({ label: this.permissionLabel(kind), grouped: true, icon: this.permissionIcon(kind),
+                detail: (kind === 'javascript' ? '默认允许' : kind === 'ads' && !this.adBlocking ? '全局过滤已关闭' : '默认阻止') +
+                  this.siteContentExceptionSummary(kind),
+                foreground: this.palette().text, secondary: this.palette().secondary,
+                onTap: () => this.openSitePermission(kind) });
+            }
+          }, (kind: string) => kind + ':' + this.adBlocking + this.siteContentExceptionSummary(kind));
+        }.backgroundColor(this.palette().surface).borderRadius(16).clip(true)
+          .divider({ strokeWidth: 1, color: this.palette().background, startMargin: 54, endMargin: 12 });
+        ListItem() {
+          Text('通知、剪贴板、NFC、USB、串口和文件修改暂无法通过 ArkWeb 配置站点授权。')
+            .width('100%').fontSize(13).lineHeight(20).fontColor(this.palette().secondary);
+        }
+      }.width('100%').constraintSize({ maxWidth: 740 }).layoutWeight(1)
+        .padding({ left: 16, right: 16, top: 8, bottom: 12 });
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  sitePermissionDetail() {
+    Column({ space: 10 }) {
+      this.titleBar(this.permissionLabel(this.permissionKind));
+      List({ space: 12 }) {
+        if (siteContentKinds.includes(this.permissionKind)) {
+          ListItem() {
+            Text(this.permissionKind === 'javascript' ? '默认允许。关闭后，相关网页可能需要重新加载。' :
+              this.permissionKind === 'popup' ? '默认阻止自动弹窗及非主动的跨站 HTTPS 降级跳转，保留主动点击和服务器跳转。' :
+              this.permissionKind === 'ads' ? '默认拦截。允许的站点可跳过过滤，效果在重新加载时更新。' :
+              'HTTPS 混合内容及证书错误始终阻止。可为站点额外阻止向 HTTP 的页面导航。')
+              .fontSize(13).lineHeight(20).fontColor(this.palette().secondary).width('100%');
+          }
+        } else if (this.permissionKind !== 'site') {
+          ListItem() {
+            Row({ space: 12 }) {
+              Column({ space: 3 }) {
+                Text(this.permissionKind === 'upload' ? '允许打开文件选择器' : '未配置的站点先询问')
+                  .fontSize(16).fontColor(this.palette().text);
+                Text(this.permissionKind === 'upload' ? '文件由你在系统选择器中选取' : '关闭后默认阻止新请求')
+                  .fontSize(12).fontColor(this.palette().secondary);
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+              Toggle({ type: ToggleType.Switch, isOn: this.defaultSiteDecision(this.permissionKind) !== 'block' })
+                .accessibilityText('默认权限').onChange(value => this.setDefaultSitePermission(this.permissionKind, value));
+            }.width('100%').padding(14).backgroundColor(this.palette().surface).borderRadius(14);
+          }
+        }
+        ListItem() {
+          Row({ space: 4 }) {
+            ForEach(sitePermissionFilters, (filter: string) => {
+              PermissionFilterChip({ label: this.permissionStatus(filter), selected: this.permissionFilter === filter,
+                foreground: this.palette().text, highlight: this.palette().selected,
+                onTap: () => this.selectPermissionFilter(filter) });
+            }, (filter: string) => filter);
+          }.width('100%').backgroundColor(this.palette().surface).borderRadius(12);
+        }
+        if (this.permissionKind !== 'site') {
+          ListItem() {
+            if (this.addingPermissionSite) {
+              Column({ space: 8 }) {
+                TextInput({ text: this.newPermissionSite, placeholder: '例如 https://example.com' }).height(46)
+                  .type(InputType.URL).onChange(value => { this.newPermissionSite = value; });
+                Row({ space: 5 }) {
+                  PermissionFilterChip({ label: this.permissionKind === 'insecure' ? '标准防护' : '添加为允许', foreground: this.palette().text,
+                    onTap: () => this.addSitePermission('allow') });
+                  PermissionFilterChip({ label: this.permissionKind === 'insecure' ? '阻止 HTTP' : '添加为阻止', foreground: this.palette().text,
+                    onTap: () => this.addSitePermission('block') });
+                  PermissionFilterChip({ label: '取消', foreground: this.palette().secondary,
+                    onTap: () => { this.addingPermissionSite = false; } });
+                }.width('100%');
+              }.width('100%').padding(8).backgroundColor(this.palette().surface).borderRadius(14);
+            } else {
+              Button('添加站点', { type: ButtonType.Normal }).height(44).width('100%').borderRadius(12)
+                .fontColor(this.palette().text).backgroundColor(this.palette().surface)
+                .onClick(() => { this.newPermissionSite = ''; this.addingPermissionSite = true; });
+            }
+          }
+        }
+        if (!this.visiblePermissionRules.length) {
+          ListItem() {
+            Text('没有符合条件的站点').fontSize(15).fontColor(this.palette().secondary)
+              .width('100%').padding({ top: 8 });
+          }
+        }
+        ForEach(this.visiblePermissionRules, (item: SitePermission) => {
+          ListItem() {
+            Column({ space: 6 }) {
+              Text(item.origin).width('100%').fontSize(16).fontColor(this.palette().text)
+                .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
+              Text(this.permissionLabel(item.kind) + ' · ' + this.siteRuleText(item.kind, item.decision))
+                .width('100%').fontSize(13).fontColor(this.palette().secondary);
+              Row({ space: 4 }) {
+                PermissionFilterChip({ label: item.kind === 'insecure' ? '标准防护' : '允许', selected: item.decision === 'allow',
+                  foreground: this.palette().text, highlight: this.palette().selected,
+                  onTap: () => this.updateSitePermission(item.origin, item.kind, 'allow') });
+                PermissionFilterChip({ label: item.kind === 'insecure' ? '阻止 HTTP' : '阻止', selected: item.decision === 'block',
+                  foreground: this.palette().text, highlight: this.palette().selected,
+                  onTap: () => this.updateSitePermission(item.origin, item.kind, 'block') });
+                PermissionFilterChip({ label: '删除', foreground: this.palette().secondary,
+                  onTap: () => this.deleteSitePermission(item) });
+              }.width('100%');
+            }.width('100%').padding(12).borderRadius(14).backgroundColor(this.palette().surface);
+          }
+        }, (item: SitePermission) => item.origin + '|' + item.kind + '|' + item.decision);
+        if (this.permissionKind !== 'site') {
+          ListItem() {
+            Text('更改从下一次请求起生效。停止网页正在使用的设备，需要关闭或刷新该网页。')
+              .fontSize(13).lineHeight(20).fontColor(this.palette().secondary).width('100%');
+          }
+        }
+      }.width('100%').constraintSize({ maxWidth: 740 }).layoutWeight(1)
+        .padding({ left: 16, right: 16, bottom: 12 });
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  content() {
+    if (this.screen === 'home') {
+      this.home();
+    } else if (this.screen === 'tabs') {
+      this.tabsPage();
+    } else if (this.screen === 'bookmarks' || this.screen === 'history') {
+      this.library(this.screen === 'bookmarks');
+    } else if (this.screen === 'profile') {
+      this.profile();
+    } else if (this.screen === 'settings') {
+      this.settings();
+    } else if (this.screen === 'sitePermissions') {
+      this.sitePermissionsPage();
+    } else if (this.screen === 'sitePermissionDetail') {
+      this.sitePermissionDetail();
+    } else if (this.screen === 'defaultBrowser') {
+      Column({ space: 16 }) {
+        this.titleBar('默认浏览器');
+        Text(this.defaultBrowserStatus).width('100%').fontSize(18).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette().text).padding({ left: 16, right: 16 });
+        Text('在系统设置中搜索「默认应用」，打开「浏览器」并选择星域。返回后会自动更新状态。')
+          .width('100%').fontSize(15).lineHeight(22).fontColor(this.palette().secondary).padding({ left: 16, right: 16 });
+        Button('打开系统设置').onClick(() => this.launchSystemSettings());
+      }.width('100%').height('100%');
+    } else {
+      this.secondaryPage();
+    }
+  }
+
+  @Builder
+  sidebar() {
+    Column({ space: 5 }) {
+      ForEach(destinations, (item: Destination) => { this.navItem(item, true); }, (item: Destination) => item.view);
+      this.navItem(new Destination('downloads', 'download', '下载'), true);
+      this.navItem(new Destination('settings', 'settings', '设置'), true);
+      Blank();
+    }.height('100%').width(190).padding(10).backgroundColor(this.palette().toolbar);
+  }
+
+  @Builder
+  webError() {
+    Stack() {
+      Row().width('100%').height('100%').backgroundColor(this.palette().background)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM]).hitTestBehavior(HitTestMode.None);
+      Column({ space: 14 }) {
+        this.icon(this.selected().error === '连接不安全' ? 'lock' : 'alert', 42);
+        Text(this.selected().error).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.palette().text);
+        Text(this.selected().error === '连接不安全' ? '证书验证失败，请核对网址后重试。' :
+          this.selected().error === '网站返回错误 503' ? '网站暂时无法提供服务，请稍后重试。' :
+          this.selected().error.startsWith('网站返回错误 ') ? '网站返回了错误响应，请稍后重试。' :
+          '请检查网络连接后重试。')
+          .fontSize(14).fontColor(this.palette().secondary).textAlign(TextAlign.Center);
+        if (this.selected().networkError !== 0) {
+          Text('ArkWeb 错误码 ' + this.selected().networkError).fontSize(12).fontColor(this.palette().secondary);
+        }
+        Button('重新加载').height(48).backgroundColor('#376BF0').fontColor(Color.White)
+          .onClick(() => {
+            if (!this.navigate('refresh')) {
+              this.go(this.selected().address);
+            }
+          });
+        Button('返回首页').height(48).backgroundColor(Color.Transparent).fontColor(this.palette().text)
+          .onClick(() => this.choose('home'));
+      }.justifyContent(FlexAlign.Center).width('100%').height('100%');
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  searchOverlay() {
+    Column({ space: 10 }) {
+      Row({ space: 6 }) {
+        this.iconButton('back', '取消搜索', () => { this.panel = ''; });
+        TextInput({ placeholder: '搜索或输入网址', text: this.query }).layoutWeight(1).height(48)
+          .fontColor(this.palette().text).backgroundColor(this.palette().surface).defaultFocus(true)
+          .enterKeyType(EnterKeyType.Go).onChange(value => { this.query = value; this.problem = ''; })
+          .onSubmit(() => this.go(this.query));
+        Button('前往').height(48).backgroundColor('#376BF0').fontColor(Color.White).onClick(() => this.go(this.query));
+      }.width('100%');
+      if (this.problem) {
+        Text(this.problem).fontSize(14).fontColor(this.palette().text).width('100%');
+      }
+      if (this.query.trim()) {
+        this.listAction('search', '访问或搜索', this.query, () => this.go(this.query));
+      }
+      if (!this.selected().privateMode) {
+        ForEach(this.history.filter(item => (item.address + item.title).toLowerCase()
+          .includes(this.query.trim().toLowerCase())).slice(0, 5), (item: PageRecord) => {
+          this.listAction('history', item.title, item.address, () => this.go(item.address));
+        }, (item: PageRecord) => item.id);
+      }
+      Blank();
+    }.width('100%').height('100%').constraintSize({ maxWidth: 850 }).padding(12)
+      .backgroundColor(this.palette().background);
+  }
+
+  private copyCurrentAddress(): void {
+    const address = this.screen === 'web' ? this.selected().address : '';
+    if (!isWebAddress(address)) {
+      return;
+    }
+    pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, address))
+      .then(() => this.toast('已复制网页地址')).catch(() => this.toast('无法复制网页地址'));
+  }
+
+  @Builder
+  linkMenuAction(label: string, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Text(label).fontSize(14).fontColor(this.palette().text).width('100%');
+    }.width('100%').height(40).padding({ left: 14, right: 14 })
+      .backgroundColor(Color.Transparent).onClick(action);
+  }
+
+  @Builder
+  linkContextMenu() {
+    Stack().width('100%').height('100%').backdropBlur(14).backgroundColor('#55000000')
+      .onClick(() => { this.panel = ''; });
+    Scroll() {
+      Column({ space: 6 }) {
+        Text(this.linkAddress).fontSize(12).fontColor(this.palette().text)
+          .width('100%').height(this.linkSelection ? 76 : 38).padding({ left: 12, right: 12 })
+          .textAlign(TextAlign.Center).maxLines(this.linkSelection ? 4 : 1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .copyOption(this.linkSelection ? CopyOptions.LocalDevice : CopyOptions.None)
+          .borderRadius(19).backgroundColor(this.palette().surface);
+        if (!this.linkSelection) {
+          Column() {
+            this.linkMenuAction('后台打开', () => this.openLinkInNewTab(true));
+            Divider().color(this.palette().selected);
+            this.linkMenuAction('新标签页打开', () => this.openLinkInNewTab());
+            Divider().color(this.palette().selected);
+            this.linkMenuAction('复制链接', () => {
+              const address = this.linkAddress;
+              this.panel = '';
+              pasteboard.getSystemPasteboard().setData(pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, address))
+                .then(() => this.toast('已复制链接')).catch(() => this.toast('无法复制链接'));
+            });
+            Divider().color(this.palette().selected);
+            this.linkMenuAction('自由复制', () => { this.linkSelection = true; });
+          }.width('100%').constraintSize({ maxWidth: 200 }).borderRadius(18)
+            .backgroundColor(this.palette().surface).clip(true);
+        }
+      }.width(this.linkMenuWidth).alignItems(HorizontalAlign.Start)
+    }.width(this.linkMenuWidth).scrollBar(BarState.Off)
+      .constraintSize({ maxHeight: Math.max(0, this.viewportHeight - this.linkMenuY - 12) })
+      .position({ x: this.linkMenuX, y: this.linkMenuY });
+  }
+
+  @Builder
+  webMenu() {
+    Menu() {
+      MenuItem({ content: '书签' }).onClick(() => this.choose('bookmarks'));
+      MenuItem({ content: '历史记录' }).onClick(() => this.choose('history'));
+      MenuItem({ content: '新建无痕标签' }).onClick(() => this.createTab(true));
+      MenuItem({ content: '主页' }).onClick(() => this.createTab(this.selected().privateMode));
+      MenuItem({ content: '复制网页链接' }).onClick(() => { this.panel = ''; this.copyCurrentAddress(); });
+      MenuItem({ content: '下载管理' }).onClick(() => this.choose('downloads'));
+      MenuItem({ content: '浏览器 UA' }).onClick(() => this.showUserAgent());
+      MenuItem({ content: '设置' }).onClick(() => this.choose('settings'));
+      if (this.floatingToolbar && !this.selected().error) {
+        MenuItem({ content: '隐藏网页工具栏' }).onClick(() => this.hideChrome());
+      }
+    }
+  }
+
+  private settingsPopupVisible(group: string): boolean {
+    return this.panel === group;
+  }
+
+  private isSettingsPopup(): boolean {
+    return this.settingsPopupVisible('theme') || this.settingsPopupVisible('toolbar') ||
+      this.settingsPopupVisible('tabExpiry') || this.settingsPopupVisible('engine') || this.settingsPopupVisible('userAgent') ||
+      this.settingsPopupVisible('cookiePolicy') || this.settingsPopupVisible('signOut');
+  }
+
+  private settingsPopupOptions(group: string): CustomPopupOptions {
+    return {
+      builder: this.settingsPopupContent.bind(this),
+      placement: Placement.BottomRight,
+      enableArrow: false,
+      targetSpace: 6,
+      radius: 18,
+      width: this.viewportWidth > 0 ? Math.min(284, this.viewportWidth - 24) : 284,
+      focusable: true,
+      keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
+      mask: true,
+      systemMaterial: settingsGlass,
+      popupColor: settingsGlass ? Color.Transparent : this.palette().surface,
+      backgroundBlurStyle: BlurStyle.NONE,
+      onStateChange: event => {
+        if (!event.isVisible && this.settingsPopupVisible(group)) {
+          this.panel = '';
+        }
+      }
+    };
+  }
+
+  private sitePopupOptions(): CustomPopupOptions {
+    const options = this.settingsPopupOptions('site');
+    options.builder = this.sitePopupContent.bind(this);
+    options.placement = Placement.BottomLeft;
+    options.width = this.viewportWidth > 0 ? Math.min(320, this.viewportWidth - 24) : 320;
+    options.mask = false;
+    return options;
+  }
+
+  @Builder
+  sitePopupContent() {
+    Column({ space: 9 }) {
+      Row() {
+        Text('网站信息').fontSize(17).fontWeight(FontWeight.Bold)
+          .fontColor($r('sys.color.font_primary')).layoutWeight(1);
+        this.iconButton('close', '关闭网站信息', () => { this.panel = ''; });
+      }.width('100%');
+      Text(this.selected().address).fontSize(13).fontColor($r('sys.color.font_secondary'))
+        .width('100%').maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).copyOption(CopyOptions.LocalDevice);
+      Row({ space: 7 }) {
+        Image(connectionStyle(this.currentConnection()).icon).width(18).height(18).accessibilityLevel('no');
+        Text(connectionStyle(this.currentConnection()).title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'));
+      }.width('100%');
+      Text(connectionStyle(this.currentConnection()).detail).fontSize(13)
+        .fontColor($r('sys.color.font_secondary')).width('100%').lineHeight(19);
+      Divider().opacity(0.25);
+      Text(this.adBlocking && !this.allowSiteContent(this.selected().address, 'ads') ? (this.selected().adFilterActive ?
+        '拦截 ' + this.selected().adsBlocked + ' 条资源' : '请求拦截不可用') +
+        ' · 隐藏 ' + this.selected().adsHidden + ' 个广告位' : '广告拦截已关闭')
+        .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%');
+    }.width('100%').padding({ left: 15, right: 12, top: 8, bottom: 15 });
+  }
+
+  @Builder
+  settingsPopupChoice(label: string, selected: boolean, action: () => void) {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: 8 }) {
+        Text(label).fontSize(15).fontColor($r('sys.color.font_primary')).layoutWeight(1);
+        if (selected) {
+          SymbolGlyph($r('sys.symbol.checkmark')).fontSize(17).fontColor([$r('sys.color.icon_primary')])
+            .accessibilityLevel('no');
+        }
+      }.width('100%').padding({ left: 14, right: 14 });
+    }.width('100%').constraintSize({ minHeight: 46 }).padding(0).borderRadius(10).backgroundColor(Color.Transparent)
+      .accessibilityText(label).accessibilitySelected(selected).onClick(action);
+  }
+
+  @Builder
+  settingsPopupContent() {
+    Column({ space: 2 }) {
+      Text(this.sheetTitle()).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
+        .width('100%').padding({ left: 14, right: 14, top: 10, bottom: 6 }).opacity(0.75);
+      Divider().color($r('sys.color.font_primary')).opacity(0.13).margin({ left: 14, right: 14 });
+      if (this.panel === 'theme') {
+        this.settingsPopupChoice('浅色', this.theme === 'light', () => this.setTheme('light'));
+        this.settingsPopupChoice('深色', this.theme === 'dark', () => this.setTheme('dark'));
+        this.settingsPopupChoice('跟随系统', this.theme === 'auto', () => this.setTheme('auto'));
+      } else if (this.panel === 'toolbar') {
+        this.settingsPopupChoice('悬浮', this.floatingToolbar, () => this.setToolbarMode(true));
+        this.settingsPopupChoice('固定', !this.floatingToolbar, () => this.setToolbarMode(false));
+      } else if (this.panel === 'tabExpiry') {
+        if (this.editingExpiry) {
+          TextInput({ text: this.expiryDraft, placeholder: '输入 1–3650 天' }).type(InputType.Number)
+            .maxLength(4).margin({ left: 10, right: 10, top: 4 }).onChange(value => { this.expiryDraft = value; });
+          this.settingsPopupChoice('保存', false, () => {
+            const days = tabExpiryDays(this.expiryDraft);
+            if (days !== undefined) {
+              this.setExpiryDays(days);
+            } else {
+              this.toast('请输入 1–3650 之间的整数');
+            }
+          });
+        } else {
+          this.settingsPopupChoice('7 天', this.expiryDays === 7, () => this.setExpiryDays(7));
+          this.settingsPopupChoice('15 天', this.expiryDays === 15, () => this.setExpiryDays(15));
+          this.settingsPopupChoice('30 天', this.expiryDays === 30, () => this.setExpiryDays(30));
+          this.settingsPopupChoice('自定义天数', ![7, 15, 30].includes(this.expiryDays), () => {
+            this.expiryDraft = this.expiryDays.toString();
+            this.editingExpiry = true;
+          });
+        }
+      } else if (this.panel === 'engine') {
+        this.settingsPopupChoice('百度', this.engine === 'baidu', () => this.setEngine('baidu'));
+        this.settingsPopupChoice('Bing', this.engine === 'bing', () => this.setEngine('bing'));
+      } else if (this.panel === 'userAgent') {
+        this.settingsPopupChoice('ArkWeb 默认', this.uaProfile === 'system', () => this.selectUserAgent('system'));
+        this.settingsPopupChoice('Chrome 手机版', this.uaProfile === 'chrome', () => this.selectUserAgent('chrome'));
+        this.settingsPopupChoice('Edge 手机版', this.uaProfile === 'edge', () => this.selectUserAgent('edge'));
+        this.settingsPopupChoice('自定义 UA', this.uaProfile === 'custom', () => { void this.openCustomUaEditor(); });
+      } else if (this.panel === 'cookiePolicy') {
+        this.settingsPopupChoice(this.cookiePolicyLabel('thirdParty'), this.cookiePolicy === 'thirdParty',
+          () => this.setCookiePolicy('thirdParty'));
+        this.settingsPopupChoice(this.cookiePolicyLabel('all'), this.cookiePolicy === 'all',
+          () => this.setCookiePolicy('all'));
+        this.settingsPopupChoice(this.cookiePolicyLabel('none'), this.cookiePolicy === 'none',
+          () => this.setCookiePolicy('none'));
+      } else if (this.panel === 'signOut') {
+        Text('退出星域并关闭当前会话中的标签页？').fontSize(14)
+          .fontColor($r('sys.color.font_primary')).width('100%').padding({ left: 14, right: 14, top: 10 });
+        Row({ space: 4 }) {
+          Button('取消').height(44).layoutWeight(1).backgroundColor(Color.Transparent)
+            .fontColor($r('sys.color.font_primary')).onClick(() => { this.panel = ''; });
+          Button('退出登录').height(44).layoutWeight(1).backgroundColor(Color.Transparent)
+            .fontColor($r('sys.color.font_primary')).onClick(() => this.confirm());
+        }.width('100%').padding({ left: 10, right: 10 });
+      }
+    }.width('100%').padding({ left: 4, right: 4, bottom: 6 });
+  }
+
+  private async openCustomUaEditor(): Promise<void> {
+    if (this.openingUaDialog || this.uaDialogId >= 0) {
+      return;
+    }
+    this.openingUaDialog = true;
+    this.uaDraft = this.customUa;
+    this.problem = '';
+    this.panel = '';
+    try {
+      this.uaDialogId = await this.getUIContext().getPromptAction().openCustomDialog({
+        builder: this.customUaEditor.bind(this),
+        alignment: DialogAlignment.Center,
+        width: this.viewportWidth > 0 ? Math.min(380, this.viewportWidth - 32) : 340,
+        keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
+        cornerRadius: 18,
+        backgroundColor: this.palette().surface,
+        maskColor: '#24000000',
+        onDidDisappear: () => {
+          this.uaDialogId = -1;
+          this.problem = '';
+        }
+      });
+    } catch {
+      this.toast('暂时无法打开 UA 编辑框');
+    } finally {
+      this.openingUaDialog = false;
+    }
+  }
+
+  private closeCustomUaEditor(): void {
+    if (this.uaDialogId >= 0) {
+      this.getUIContext().getPromptAction().closeCustomDialog(this.uaDialogId);
+    }
+  }
+
+  @Builder
+  customUaEditor() {
+    Column({ space: 10 }) {
+      Text('自定义 UA').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+      TextArea({ placeholder: 'Mozilla/5.0 …', text: this.uaDraft }).width('100%').height(84).maxLength(512)
+        .fontColor(this.palette().text).backgroundColor(this.palette().background)
+        .onChange(value => { this.uaDraft = value; this.problem = ''; });
+      if (this.problem) {
+        Text(this.problem).fontSize(13).fontColor(this.palette().text).width('100%');
+      }
+      Row({ space: 8 }) {
+        Button('取消').height(44).layoutWeight(1).backgroundColor(Color.Transparent)
+          .fontColor(this.palette().text).onClick(() => this.closeCustomUaEditor());
+        Button('应用 UA').height(44).layoutWeight(1).backgroundColor(this.palette().selected)
+          .fontColor(this.palette().text).onClick(() => {
+            if (this.selectUserAgent('custom')) {
+              this.closeCustomUaEditor();
+            }
+          });
+      }.width('100%');
+    }.width('100%').padding(14);
+  }
+
+  @Builder
+  sheetContents() {
+    if (this.panel === 'menu') {
+      Row() {
+        this.navItem(new Destination('bookmarks', 'star', '书签'), false);
+        this.navItem(new Destination('history', 'history', '历史'), false);
+        this.navItem(new Destination('downloads', 'download', '下载'), false);
+        this.iconButton('incognito', '新建无痕标签', () => this.createTab(true));
+      }.width('100%');
+      if (this.screen === 'web') {
+        if (this.floatingToolbar && !this.selected().error) {
+          this.listAction('chevron', '隐藏网页工具栏', '反向滑动或按返回键可恢复', () => this.hideChrome());
+        }
+        this.listAction('plus', '主页', '', () => this.createTab(this.selected().privateMode));
+        this.listAction('info', '网站信息', this.selected().address, () => { this.panel = 'site'; });
+        this.listAction('share', '复制网页链接', '', () => { this.panel = ''; this.copyCurrentAddress(); });
+      }
+      this.listAction('shield', '隐私与安全', '', () => this.choose('privacy'));
+      this.listAction('extension', '扩展中心', '', () => this.choose('extensions'));
+      this.listAction('sync', '多设备同步', '', () => this.choose('sync'));
+      this.listAction('settings', '设置', '', () => this.choose('settings'));
+      this.listAction('info', '关于星域', '', () => this.choose('about'));
+    } else if (this.panel === 'shortcut') {
+      TextInput({ placeholder: '名称', text: this.name }).height(48).maxLength(40).fontColor(this.palette().text)
+        .backgroundColor(this.palette().toolbar).onChange(value => { this.name = value; });
+      if (this.panel === 'shortcut') {
+        TextInput({ placeholder: 'https://', text: this.address }).height(48).fontColor(this.palette().text)
+          .backgroundColor(this.palette().toolbar).onChange(value => { this.address = value; });
+      }
+      if (this.problem) {
+        Text(this.problem).fontColor(this.palette().text).width('100%');
+      }
+      Button('添加').height(48).width('100%').backgroundColor('#376BF0')
+        .fontColor(Color.White).onClick(() => this.saveForm());
+    } else {
+      Text(this.panel === 'clear' ? '清除当前模式的浏览历史？' : '关闭当前模式下的所有标签页？')
+        .fontSize(14).fontColor(this.palette().text).width('100%');
+      Row({ space: 8 }) {
+        Button('取消').height(48).layoutWeight(1).backgroundColor(this.palette().toolbar)
+          .fontColor(this.palette().text).onClick(() => { this.panel = ''; });
+        Button('确认').height(48).layoutWeight(1).backgroundColor('#376BF0').fontColor(Color.White)
+          .onClick(() => this.confirm());
+      }.width('100%');
+    }
+  }
+
+  private setTheme(value: string): void {
+    this.applyTheme(value);
+    this.save('theme', value);
+    this.panel = '';
+  }
+
+  private setEngine(value: string): void {
+    this.engine = value;
+    this.save('engine', value);
+    this.panel = '';
+  }
+
+  private confirm(): void {
+    const type = this.panel;
+    this.panel = '';
+    if (type === 'clear') {
+      if (this.selected().privateMode) {
+        this.privateHistory = [];
+        this.privateIconGeneration++;
+        this.pruneHistoryIcons(true);
+        this.save('private_history', '[]');
+      } else {
+        this.history = [];
+        this.normalIconGeneration++;
+        this.pruneHistoryIcons(false);
+        this.save('history', '[]');
+      }
+    } else if (type === 'closeTabs') {
+      this.tabs.filter(tab => tab.privateMode === this.privateList).forEach(tab => this.releaseTabPreview(tab.id));
+      this.tabs = this.tabs.filter(tab => tab.privateMode !== this.privateList);
+      const ordinary = new BrowserTab(this.nextId++, false);
+      if (!this.tabs.some(tab => !tab.privateMode)) {
+        this.tabs = [...this.tabs, ordinary];
+      }
+      this.activate(this.ordinarySelection());
+    } else if (type === 'signOut') {
+      this.onSignOut();
+    }
+  }
+
+  private sheetTitle(): string {
+    const titles = new Map<string, string>([
+      ['menu', '更多功能'],
+      ['theme', '外观主题'],
+      ['toolbar', '页面导航菜单'],
+      ['engine', '默认搜索引擎'],
+      ['userAgent', '浏览器 UA'],
+      ['shortcut', '添加快捷网站'],
+      ['folder', '新建文件夹'],
+      ['site', '网站信息'],
+      ['tabExpiry', '自动关闭标签页'],
+      ['cookiePolicy', 'Cookie 安全'],
+      ['clear', '清除浏览历史'],
+      ['closeTabs', '关闭标签页'],
+      ['signOut', '退出登录'],
+    ]);
+    return titles.get(this.panel) ?? '';
+  }
+
+  @Builder
+  fixedBrowserControls() {
+    Stack() {
+      Row().width('100%').height('100%')
+        .backgroundColor(this.palette() === dark ? '#13151A' : Color.White)
+        .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+        .hitTestBehavior(HitTestMode.None);
+      this.browserControls(false);
+    }.width('100%').height(48);
+  }
+
+  @Builder
+  floatingAddress(floating: boolean = true) {
+    Column() {
+      if (this.wide) {
+        this.desktopTabs(floating);
+      }
+      Row({ space: 8 }) {
+        this.addressBar();
+        if (!this.wide) {
+          this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, floating);
+        }
+      }.height(56).width('100%').padding({ left: 6, right: 6 });
+    }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 4 })
+      .backgroundColor(Color.Transparent);
+  }
+
+  @Builder
+  floatingNavigation() {
+    Stack() {
+      GlassSurface({ dark: this.palette() === dark });
+      Row() {
+        ForEach(destinations, (item: Destination) => {
+          this.navItem(item, false, true);
+        }, (item: Destination) => item.view);
+      }.width('100%').padding({ left: 4, right: 4 });
+    }.width(248).height(WEB_TOOLBAR_HEIGHT).margin({ bottom: WEB_TOOLBAR_MARGIN });
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      Column() {
+        if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {
+          this.desktopTabs();
+          this.browserControls(true);
+        } else if (this.screen === 'web' && !this.floatingToolbar && this.fullscreenTab === 0) {
+          this.floatingAddress();
+        }
+        if (this.webTopInset() > 0) {
+          Blank().height(this.webTopInset());
+        }
+        Row() {
+          if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {
+            this.sidebar();
+          }
+          Stack({ alignContent: Alignment.Top }) {
+            ForEach(this.tabs.filter(tab => tab.source), (tab: BrowserTab) => {
+              WebPane({ tab: tab, fullscreen: this.fullscreenTab === tab.id, pageDark: this.palette() === dark,
+                trackingProtection: this.trackingProtection,
+                javaScriptEnabled: this.allowSiteContent(tab.address, 'javascript'),
+                adRulesEnabled: this.adBlocking && this.adRules.some(rule => rule.enabled),
+                adBlocking: this.adBlocking && this.adRules.some(rule => rule.enabled) &&
+                  !this.allowSiteContent(tab.address, 'ads'),
+                siteAllows: (address, kind) => this.allowSiteContent(address, kind),
+                strictHttp: address => findSiteDecision(this.sitePermissions, this.contentOrigin(address), 'insecure') === 'block',
+                onNewWindow: (item, event, committed) => this.openSiteWindow(item, event, committed),
+                onWindowExit: item => this.closeTab(item),
+                genericAdSlots: this.hasAdRule('easylist') && !this.hasAdRule('acceptable'),
+                supplementalAdSlots: this.hasAdRule('local'),
+                activePage: this.screen === 'web' && tab.id === this.active,
+                onAdSlotsHidden: (item, address, count) => this.accumulateAdSite(item, address, 0, count),
+                onAdsBlocked: (item, details) => this.recordBlockedAds(item, details),
+                onChanged: () => this.changed(), onLoaded: item => this.loaded(item),
+                onFavicon: (item, address, pixels) => this.saveFavicon(item, address, pixels),
+                onHistoryChanged: (id, canBack, canForward) => {
+                  if (id === this.active) {
+                    this.webCanGoBack = canBack;
+                    this.webCanGoForward = canForward;
+                  }
+                },
+                onScrollPosition: (item, y) => this.trackWebScroll(item, y),
+                onPageGesture: item => this.handlePageGesture(item),
+                onLinkMenu: (item, address, x, y) => this.showLinkMenu(item, address, x, y),
+                onFullscreenEnter: (item, handler) => this.enterWebFullscreen(item, handler),
+                onFullscreenExit: item => this.finishWebFullscreen(item.id),
+                onNavigating: item => {
+                  if (item.id === this.active) {
+                    this.exitWebFullscreen();
+                    this.resetChrome();
+                  }
+                },
+                onFileSelector: (item, event) => this.handleFileSelector(item, event),
+                onMediaAccess: (item, request) => { void this.handleMediaAccess(item, request); },
+                onLocationAccess: (item, event) => { void this.handleLocationAccess(item, event); },
+                onDownloadBegin: (item, download) => this.startDownload(item, download),
+                onDownloadChange: (download, status) => this.updateDownload(download, status)
+              }).visibility(this.screen === 'web' && tab.id === this.active ? Visibility.Visible : Visibility.None);
+            }, (tab: BrowserTab) => tab.id + ':' + tab.rendererVersion);
+            if (this.screen !== 'web') {
+              this.content();
+            } else if (this.selected().error) {
+              this.webError();
+            }
+          }.layoutWeight(1).height('100%');
+        }.width('100%').layoutWeight(1);
+        if (this.fullscreenTab === 0) {
+          if (this.screen === 'web' && !this.floatingToolbar &&
+            (!this.keyboardVisible || this.settingsPopupVisible('userAgent'))) {
+            this.fixedBrowserControls();
+          } else if (!this.wide && this.screen === 'profile') {
+            Blank().height(74);
+          }
+        }
+      }.width('100%').height('100%').accessibilityLevel(this.panel || this.bookmarkPickerTarget ? 'no-hide-descendants' : 'auto');
+      if (!this.wide && (this.screen === 'home' || this.screen === 'profile') && !this.panel) {
+        this.floatingNavigation();
+      }
+      if (this.fullscreenTab === 0 && this.screen === 'web' && this.floatingToolbar &&
+        (!this.keyboardVisible || this.settingsPopupVisible('userAgent'))) {
+        Stack({ alignContent: Alignment.Top }) {
+          Column() {
+            this.floatingAddress();
+          }.width('100%').translate({ y: this.chromeHidden && !this.selected().error ? (this.wide ? -108 : -64) : 0 })
+            .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
+            .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
+            .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
+        }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent);
+        Stack() {
+          GlassToolbar({ dark: this.palette() === dark }) {
+            this.browserControls(false, true);
+          };
+        }.width('94%').height(WEB_TOOLBAR_HEIGHT).constraintSize({ maxWidth: 460 }).margin({ bottom: WEB_TOOLBAR_MARGIN })
+          .translate({ y: this.chromeHidden && !this.selected().error ? WEB_TOOLBAR_HEIGHT + WEB_TOOLBAR_MARGIN : 0 })
+          .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
+          .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
+          .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
+      }
+      if (this.bookmarkPickerTarget) {
+        Stack() {
+          Stack().width('100%').height('100%').backgroundColor(this.palette().background)
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM]).accessibilityLevel('no');
+          this.bookmarkFolderPicker();
+        }.width('100%').height('100%');
+      } else if (this.isSettingsPopup()) {
+        Stack().width('100%').height('100%').backdropBlur(12).backgroundColor('#30000000')
+          .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
+      } else if (this.panel === 'link') {
+        this.linkContextMenu();
+      } else if (this.panel && this.panel !== 'webMenu' && this.panel !== 'site') {
+        Stack().width('100%').height('100%').backgroundColor('#660D1733').onClick(() => {
+          if (this.inBookmarkEditor()) {
+            this.dismissBookmarkEditor();
+          } else {
+            this.panel = '';
+          }
+        });
+        if (this.panel === 'search') {
+          this.searchOverlay();
+        } else if (this.inBookmarkEditor()) {
+          this.bookmarkEditor();
+        } else {
+          Column({ space: 8 }) {
+            Row() {
+              Text(this.sheetTitle()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().text).layoutWeight(1);
+              this.iconButton('close', '关闭', () => { this.panel = ''; });
+            }.width('100%');
+            Scroll() {
+              Column({ space: 8 }) {
+                this.sheetContents();
+              }.width('100%');
+            }.width('100%').constraintSize({ maxHeight: this.panel === 'menu' ? 440 : 290 });
+          }.width('100%').constraintSize({ maxWidth: 580 }).padding(14).borderRadius({ topLeft: 26, topRight: 26 })
+            .backgroundColor(this.palette().surface);
+        }
+      }
+    }.width('100%').height('100%').backgroundColor(this.fullscreenTab !== 0 ? Color.Black : (this.screen === 'web' ?
+      (this.palette() === dark ? '#13151A' : Color.White) : this.screen === 'clearData' ? (this.palette() === dark ? '#101827' : '#F5F7FB') : this.palette().background))
+      .onAreaChange((oldArea, newArea) => {
+        this.viewportWidth = Number(newArea.width);
+        this.viewportHeight = Number(newArea.height);
+        this.viewportX = Number(newArea.globalPosition.x);
+        this.viewportY = Number(newArea.globalPosition.y);
+        this.wide = this.viewportWidth >= 840;
+      });
+  }
+}

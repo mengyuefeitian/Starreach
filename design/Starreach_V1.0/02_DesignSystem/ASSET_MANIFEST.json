@@ -1,0 +1,67 @@
+[
+  {
+    "file": "00_Baseline/星域鸿蒙浏览器双屏界面.png",
+    "sha256": "e6d8d757ebc65f22bb45bb780141e487b5f75ebe353e70df0ee1676d8d85cccb",
+    "source": "用户确认的原始对话概念图（未改动）"
+  },
+  {
+    "file": "00_Baseline/星域鸿蒙浏览器界面展示.png",
+    "sha256": "cddcb66cdf2780537bcabe24d8097b4b30d0fadb05d0cbf04ad212fc8cf43f17",
+    "source": "用户确认的原始对话概念图（未改动）"
+  },
+  {
+    "file": "00_Baseline/星域鸿蒙浏览器首页.png",
+    "sha256": "6a9b2f440061143a0517228b75ef00bf50e242135527a340aedbda4dd874885e",
+    "source": "用户确认的原始对话概念图（未改动）"
+  },
+  {
+    "file": "04_Prototype/assets/chip.webp",
+    "sha256": "6053056aa781fa2d93f10a33656ec8450da72ef70c2a74f2d039d125267d745f",
+    "source": "原图内独立无字新闻照片区域"
+  },
+  {
+    "file": "04_Prototype/assets/island.webp",
+    "sha256": "5bad17c07bf643ca9ff86eaccaa6221fb695d83900be8f01e3759478e49d6ac5",
+    "source": "原图内独立无字新闻照片区域"
+  },
+  {
+    "file": "04_Prototype/assets/logo.svg",
+    "sha256": "67c8cf8941e752565b1caa0d686eb678563616c0ef33696ba6f2f3d03ebb4762",
+    "source": "本轮工程化重绘环形星球 Logo"
+  },
+  {
+    "file": "04_Prototype/assets/logo_512.png",
+    "sha256": "5b5f4073b680280436025fb94b75b100bf8031d28ea54883a3d4a6af57d24cb3",
+    "source": "本轮工程化重绘环形星球 Logo"
+  },
+  {
+    "file": "04_Prototype/assets/mountain.webp",
+    "sha256": "6d0959c7cccb979968127426a488799e71bc813600c695de11be49914afe2a7a",
+    "source": "原图内独立无字新闻照片区域"
+  },
+  {
+    "file": "04_Prototype/assets/station.webp",
+    "sha256": "9ef1008f8c460b2d8020f2e544f54380c2985eadb8dcc3f9d39796bbf83f76ae",
+    "source": "原图内独立无字新闻照片区域"
+  },
+  {
+    "file": "04_Prototype/assets/wallpaper.webp",
+    "sha256": "9ab48aedcef2be7ca1b6569a19f4937a6e20a25be0494ff767f82ac646de1640",
+    "source": "本轮生成的独立无字星域壁纸"
+  },
+  {
+    "file": "02_DesignSystem/brand/logo.svg",
+    "sha256": "67c8cf8941e752565b1caa0d686eb678563616c0ef33696ba6f2f3d03ebb4762",
+    "source": "环形星球Logo工程化重绘"
+  },
+  {
+    "file": "02_DesignSystem/brand/logo_512.png",
+    "sha256": "5b5f4073b680280436025fb94b75b100bf8031d28ea54883a3d4a6af57d24cb3",
+    "source": "环形星球Logo工程化重绘"
+  },
+  {
+    "file": "02_DesignSystem/brand/wallpaper_master.png",
+    "sha256": "dd1d92a066f1987652f7cbd4f0081a53b46d79825d7538a9d8ceac676813ff01",
+    "source": "本轮生成设计壁纸原始PNG"
+  }
+]

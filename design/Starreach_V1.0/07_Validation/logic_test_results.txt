@@ -1,0 +1,16 @@
+PASS home renders brand and search
+PASS url normalization
+PASS navigate and history
+PASS back and forward
+PASS new tab / activate / close
+PASS search and only local suggestions
+PASS bookmarks folder navigation and filtering
+PASS bookmark sort and add
+PASS bookmark move and rename state
+PASS history clear confirmation and action
+PASS download pause resume and failure retry
+PASS theme and local persisted settings
+PASS incognito navigation does not write normal history
+PASS exception, permission and split state
+PASS all screen builders render without throw
+State-level checks complete.

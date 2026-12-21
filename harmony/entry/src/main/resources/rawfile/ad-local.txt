@@ -1,0 +1,20 @@
+[Adblock Plus 2.0]
+! Version: 202612201322
+! Starreach site-specific additions. Match only the advertising API from IPPure pages.
+||api.123169.xyz/api/ads^$xmlhttprequest,domain=ippure.com
+||api.123169.xyz/api/feedback/ad-stat/^$xmlhttprequest,domain=ippure.com
+! Advertising creatives verified in the IPPure placement. Do not block the whole CDN.
+||cdn.ippure.com/image/oDsq6bjqVAQho8cQidZ1K1.png^$image,domain=ippure.com
+||cdn.ippure.com/image/ylAsi9E2XCIdcsFdlepv9T.png^$image,domain=ippure.com
+||cdn.ippure.com/image/3QtuxUPYZGMg9G3usZddgj.jpg^$image,domain=ippure.com
+||cdn.ippure.com/image/UoqVp1p6KiVEf4dl0EjHoO.png^$image,domain=ippure.com
+||cdn.ippure.com/image/mmKozXLqAyPrpvnzFZKlyn.png^$image,domain=ippure.com
+||cdn.ippure.com/image/9DXyFrrbXKZKhVD1jM104u.png^$image,domain=ippure.com
+||cdn.ippure.com/image/5VkA0336fTCV2ZaIBd9uSp.png^$image,domain=ippure.com
+||cdn.ippure.com/image/qO0ztddrGConiAXb2uWPrx.png^$image,domain=ippure.com
+||cdn.ippure.com/image/zUejGgxsJBb6HTXttLiyCV.png^$image,domain=ippure.com
+||cdn.ippure.com/image/Tk261h3iK2tR1kmq0wX1aV.png^$image,domain=ippure.com
+||cdn.ippure.com/image/UTHKts4FocubS699pU0qCj.png^$image,domain=ippure.com
+||cdn.ippure.com/image/sXocmpbmILmv7TLPBdLYQ1.png^$image,domain=ippure.com
+||cdn.ippure.com/image/4TA9fP167HibRmb6DF426q.png^$image,domain=ippure.com
+||cdn.ippure.com/image/0bGMCxm188igC2SEyU0tK7.jpg^$image,domain=ippure.com

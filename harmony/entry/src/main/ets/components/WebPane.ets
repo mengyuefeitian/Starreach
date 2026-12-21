@@ -1,0 +1,434 @@
+import { blockSiteNavigation } from '../model/SitePermissions';
+import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
+import { shouldDisplayHttpError } from '../model/BrowserCompatibility';
+import { image } from '@kit.ImageKit';
+import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
+import { webview } from '@kit.ArkWeb';
+import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
+import { BrowserTab } from '../model/BrowserData';
+import { isWebAddress } from '../model/BrowserPolicy';
+
+@Component
+export struct WebPane {
+  @ObjectLink tab: BrowserTab;
+  @Prop javaScriptEnabled: boolean = true;
+  @Prop adRulesEnabled: boolean = false;
+  @State private navigationJavaScript: boolean = true;
+  siteAllows: (address: string, kind: string) => boolean = (_, kind) => kind === 'javascript';
+  strictHttp: (address: string) => boolean = () => false;
+  onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
+  private committedAddress: string = '';
+  onWindowExit: (tab: BrowserTab) => void = () => {};
+
+  private interceptNavigation(request: WebResourceRequest): boolean {
+    if (!request.isMainFrame()) {
+      return false;
+    }
+    const destination = request.getRequestUrl();
+    if (!isWebAddress(destination)) {
+      return !(this.tab.pendingWindow && destination === 'about:blank');
+    }
+    const source = this.committedAddress;
+    if (/^http:\/\//i.test(destination) && (this.strictHttp(source) || this.strictHttp(destination))) {
+      return this.denySiteNavigation();
+    }
+    if (request.getRequestMethod() === 'GET' && blockSiteNavigation(source, destination,
+      request.isRequestGesture(), request.isRedirect(), this.siteAllows(source, 'popup'))) {
+      return this.denySiteNavigation();
+    }
+    this.navigationJavaScript = this.siteAllows(destination, 'javascript');
+    try {
+      this.tab.controller.enableAdsBlock(this.adRulesEnabled && !this.siteAllows(destination, 'ads'));
+    } catch {
+      // Advertising filters can be unavailable on some ArkWeb versions.
+    }
+    return false;
+  }
+  private denySiteNavigation(): boolean {
+    if (this.committedAddress) {
+      this.tab.address = this.committedAddress;
+    }
+    this.tab.progress = 100;
+    this.onChanged();
+    return true;
+  }
+
+  @Prop fullscreen: boolean = false;
+  @Prop pageDark: boolean = false;
+  @Prop @Watch('applyContentProtection') trackingProtection: boolean = true;
+  @Prop @Watch('updateAdSlotScan') activePage: boolean = false;
+  @Prop @Watch('adBlockingChanged') adBlocking: boolean = false;
+  @Prop @Watch('resetAdSlotScan') genericAdSlots: boolean = false;
+  @Prop @Watch('resetAdSlotScan') supplementalAdSlots: boolean = false;
+  private adScanTimer: number = -1;
+
+  private adBlockingChanged(): void {
+    this.applyContentProtection();
+    this.updateAdSlotScan();
+    if (!this.adBlocking && this.tab.attached && (this.genericAdSlots || this.supplementalAdSlots)) {
+      void this.tab.controller.runJavaScript(clearAdSlots).catch(() => {});
+    }
+  }
+
+  private resetAdSlotScan(): void {
+    if (this.tab.attached) {
+      void this.tab.controller.runJavaScript(clearAdSlots).catch(() => {});
+    }
+    this.updateAdSlotScan();
+  }
+
+  private updateAdSlotScan(): void {
+    this.stopAdSlotScan();
+    if (this.activePage && this.adBlocking && this.tab.attached && (this.genericAdSlots || this.supplementalAdSlots)) {
+      this.countAdSlots();
+      this.adScanTimer = setInterval(() => this.countAdSlots(), 1250);
+    }
+  }
+
+  private stopAdSlotScan(): void {
+    if (this.adScanTimer !== -1) {
+      clearInterval(this.adScanTimer);
+      this.adScanTimer = -1;
+    }
+  }
+
+  aboutToDisappear(): void {
+    this.stopAdSlotScan();
+  }
+
+  private countAdSlots(): void {
+    if (this.tab.progress < 100 || this.tab.error || !isWebAddress(this.tab.address)) {
+      return;
+    }
+    const version = this.tab.navigationVersion;
+    const address = this.tab.address;
+    const generic = this.genericAdSlots;
+    const supplemental = this.supplementalAdSlots;
+    if (!generic && !supplemental) {
+      return;
+    }
+    void this.tab.controller.runJavaScript(scanAdSlots(generic, supplemental)).then(result => {
+      if (this.tab.navigationVersion !== version || !this.adBlocking || this.tab.address !== address ||
+        this.genericAdSlots !== generic || this.supplementalAdSlots !== supplemental) {
+        return;
+      }
+      const count = Number(result);
+      if (Number.isSafeInteger(count) && count > this.tab.adsHidden && count <= 10000) {
+        const delta = count - this.tab.adsHidden;
+        this.tab.adsHidden = count;
+        this.onAdSlotsHidden(this.tab, address, delta);
+      }
+    }).catch(() => {});
+  }
+
+  private applyContentProtection(): void {
+    if (!this.tab.attached) {
+      return;
+    }
+    try {
+      this.tab.controller.enableIntelligentTrackingPrevention(this.trackingProtection);
+    } catch {
+      // The device may not support this ArkWeb feature.
+    }
+    try {
+      this.tab.controller.enableAdsBlock(this.adBlocking);
+      this.tab.adFilterActive = this.tab.controller.isAdsBlockEnabled();
+    } catch {
+      this.tab.adFilterActive = false;
+      // Keep browsing available on devices without ad filtering support.
+    }
+  }
+
+  onFullscreenEnter: (tab: BrowserTab, handler: FullScreenExitHandler) => void = () => {};
+  onFullscreenExit: (tab: BrowserTab) => void = () => {};
+  onFavicon: (tab: BrowserTab, address: string, pixels: image.PixelMap) => void = () => {};
+  onAdsBlocked: (tab: BrowserTab, details: AdsBlockedDetails) => void = () => {};
+  onAdSlotsHidden: (tab: BrowserTab, address: string, count: number) => void = () => {};
+  onLoaded: (tab: BrowserTab) => void = () => {};
+  onChanged: () => void = () => {};
+  onHistoryChanged: (tabId: number, canBack: boolean, canForward: boolean) => void = () => {};
+  onScrollPosition: (tab: BrowserTab, y: number) => void = () => {};
+  onNavigating: (tab: BrowserTab) => void = () => {};
+  onPageGesture: (tab: BrowserTab) => void = () => {};
+  private readonly touches: WebTouchTracker = new WebTouchTracker();
+  private webX: number = 0;
+  private webY: number = 0;
+  onLinkMenu: (tab: BrowserTab, url: string, x: number, y: number) => boolean = () => false;
+  onFileSelector: (tab: BrowserTab, event: OnShowFileSelectorEvent) => boolean = () => false;
+  onMediaAccess: (tab: BrowserTab, request: PermissionRequest) => void = (_, request) => request.deny();
+  onLocationAccess: (tab: BrowserTab, event: OnGeolocationShowEvent) => void =
+    (_, event) => event.geolocation.invoke(event.origin, false, false);
+  onDownloadBegin: (tab: BrowserTab, item: webview.WebDownloadItem) => void = (_, item) => item.cancel();
+  onDownloadChange: (item: webview.WebDownloadItem, status: string) => void = () => {};
+  private readonly downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
+
+  private readonly blockedResources: Set<string> = new Set();
+
+  private reportAdsBlocked(details: AdsBlockedDetails): void {
+    if (!this.adBlocking || details.url.split('#')[0] !== this.tab.address.split('#')[0]) {
+      return;
+    }
+    const firstSeen = details.adsBlocked.filter(address => {
+      if (!address || this.blockedResources.has(address)) {
+        return false;
+      }
+      this.blockedResources.add(address);
+      return true;
+    });
+    if (firstSeen.length) {
+      this.onAdsBlocked(this.tab, { url: details.url, adsBlocked: firstSeen });
+    }
+  }
+
+  private registerDownloads(): void {
+    this.downloadDelegate.onBeforeDownload(item => this.onDownloadBegin(this.tab, item));
+    this.downloadDelegate.onDownloadUpdated(item => this.onDownloadChange(item, 'active'));
+    this.downloadDelegate.onDownloadFinish(item => this.onDownloadChange(item, 'done'));
+    this.downloadDelegate.onDownloadFailed(item => this.onDownloadChange(item, 'failed'));
+    this.tab.controller.setDownloadDelegate(this.downloadDelegate);
+  }
+
+  private updateNavigation(): void {
+    try {
+      this.tab.canBack = this.tab.controller.accessBackward();
+      this.tab.canForward = this.tab.controller.accessForward();
+      const entries = this.tab.controller.getBackForwardEntries();
+      this.tab.canBack = this.tab.canBack || entries.currentIndex > 0;
+      this.tab.canForward = this.tab.canForward || (entries.currentIndex >= 0 && entries.currentIndex + 1 < entries.size);
+    } catch {
+      this.tab.canBack = false;
+      this.tab.canForward = false;
+    }
+    this.onHistoryChanged(this.tab.id, this.tab.canBack, this.tab.canForward);
+    this.onChanged();
+  }
+
+  private isCurrentPage(address: string): boolean {
+    try {
+      return isWebAddress(address) && this.tab.controller.getUrl() === address;
+    } catch {
+      return false;
+    }
+  }
+
+  private updateConnection(): void {
+    try {
+      const level = this.tab.controller.getSecurityLevel();
+      if (level === webview.SecurityLevel.SECURE) {
+        this.tab.connectionSignal = ConnectionSignal.Verified;
+      } else if (level === webview.SecurityLevel.WARNING) {
+        this.tab.connectionSignal = ConnectionSignal.Warning;
+      } else if (level === webview.SecurityLevel.DANGEROUS) {
+        this.tab.connectionSignal = ConnectionSignal.Rejected;
+      } else {
+        this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
+      }
+    } catch {
+      this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
+    }
+  }
+
+  private trackTouch(event: TouchEvent): void {
+    const point = event.changedTouches[0];
+    if (!point || event.type === TouchType.Cancel || event.touches.length > 1) {
+      this.touches.cancel();
+      return;
+    }
+    if (event.type === TouchType.Down) {
+      this.touches.start(point.screenX, point.screenY, Date.now());
+    } else if (event.type === TouchType.Move) {
+      this.touches.move(point.screenX, point.screenY);
+    } else if (event.type === TouchType.Up) {
+      const gesture = this.touches.finish(point.screenX, point.screenY, Date.now());
+      if (gesture === 'tap') {
+        const controller = this.tab.controller;
+        const address = this.tab.address;
+        setTimeout(() => {
+          try {
+            if (this.tab.controller === controller && this.tab.address === address &&
+              controller.getLastHitTest().type === webview.WebHitTestType.Unknown) {
+              this.onPageGesture(this.tab);
+            }
+          } catch {
+            // The target can disappear during a navigation.
+          }
+        }, 30);
+      }
+    }
+  }
+
+  private handleMediaAccess(request: PermissionRequest): void {
+    this.onMediaAccess(this.tab, request);
+  }
+
+  build() {
+    Web({ src: this.tab.pendingWindow ? '' : this.tab.source, controller: this.tab.controller, incognitoMode: this.tab.privateMode, renderMode: RenderMode.ASYNC_RENDER })
+      .width('100%')
+      .height('100%')
+      .expandSafeArea([SafeAreaType.SYSTEM], this.fullscreen ?
+        [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM, SafeAreaEdge.START, SafeAreaEdge.END] : [SafeAreaEdge.BOTTOM])
+      .darkMode(this.pageDark ? WebDarkMode.On : WebDarkMode.Off)
+      .forceDarkAccess(false)
+      .zoomAccess(true)
+      .forceEnableZoom(true)
+      .enableAutoFill(!this.tab.privateMode)
+      .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
+      .domStorageAccess(true)
+      .geolocationAccess(true)
+      .cacheMode(CacheMode.Default)
+      .fileAccess(false)
+      .mixedMode(MixedMode.None)
+      .multiWindowAccess(true)
+      .allowWindowOpenMethod(true)
+      .onWindowNew(event => this.onNewWindow(this.tab, event, this.committedAddress))
+      .onWindowExit(() => { if (this.tab.pendingWindow) { this.onWindowExit(this.tab); } })
+      .onControllerAttached(() => {
+        this.tab.attached = true;
+        this.applyContentProtection();
+        this.updateAdSlotScan();
+        this.registerDownloads();
+      })
+      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.interceptNavigation(event.data))
+      .onAreaChange((_, area) => {
+        this.webX = Number(area.globalPosition.x);
+        this.webY = Number(area.globalPosition.y);
+      })
+      .onContextMenuShow((event: OnContextMenuShowEvent): boolean => {
+        const address = event.param.getLinkUrl();
+        const context = this.getUIContext();
+        const x = this.webX + context.px2vp(Math.max(0, event.param.x()));
+        const y = this.webY + context.px2vp(Math.max(0, event.param.y()));
+        if (!address || !isWebAddress(address) || !this.onLinkMenu(this.tab, address, x, y)) {
+          return false;
+        }
+        event.result.closeContextMenu();
+        return true;
+      })
+      .onTouch((event: TouchEvent) => this.trackTouch(event))
+      .onScroll((event: OnScrollEvent): void => this.onScrollPosition(this.tab, event.yOffset))
+      .onFullScreenEnter(event => this.onFullscreenEnter(this.tab, event.handler))
+      .onFullScreenExit(() => this.onFullscreenExit(this.tab))
+      .onPageBegin((event: OnPageBeginEvent): void => {
+        this.tab.navigationVersion++;
+        this.tab.adsBlocked = 0;
+        this.tab.adsHidden = 0;
+        this.blockedResources.clear();
+        if (isWebAddress(event.url)) {
+          this.tab.address = event.url;
+          this.tab.title = event.url;
+        }
+        this.tab.error = '';
+        this.tab.networkError = 0;
+        this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
+        this.tab.rendererExited = false;
+        this.tab.loadStopped = false;
+        this.tab.progress = 0;
+        this.onNavigating(this.tab);
+        this.updateNavigation();
+      })
+      .onProgressChange((event: OnProgressChangeEvent): void => {
+        this.tab.progress = mergeLoadProgress(this.tab.progress, event.newProgress);
+        this.onChanged();
+      })
+      .onPageVisible(() => this.updateNavigation())
+      .onRefreshAccessedHistory(() => this.updateNavigation())
+      .onLoadFinished((event: OnLoadFinishedEvent): void => {
+        if (this.isCurrentPage(event.url)) {
+          this.tab.progress = 100;
+          this.onChanged();
+        }
+      })
+      .onPageEnd((event: OnPageEndEvent): void => {
+        if (this.tab.error) {
+          this.tab.progress = 100;
+        } else if (this.isCurrentPage(event.url)) {
+          this.tab.progress = 100;
+          this.tab.address = event.url;
+          try {
+            this.tab.title = this.tab.controller.getTitle() || event.url;
+          } catch {
+            this.tab.title = event.url;
+          }
+          this.updateConnection();
+          this.onLoaded(this.tab);
+          if (this.adBlocking && this.activePage) {
+            this.countAdSlots();
+          }
+        }
+        this.updateNavigation();
+      })
+      .onNavigationEntryCommitted((event: LoadCommittedDetails): void => {
+        if (event.isMainFrame) {
+          this.updateNavigation();
+          this.committedAddress = event.url;
+        }
+        if (event.isMainFrame && event.isSameDocument && !this.tab.error && this.isCurrentPage(event.url)) {
+          this.tab.address = event.url;
+          this.updateConnection();
+          this.onLoaded(this.tab);
+        }
+      })
+      .onFaviconReceived(event => {
+        const address = this.tab.controller.getUrl();
+        if (address === this.tab.address && isWebAddress(address)) {
+          this.onFavicon(this.tab, address, event.favicon);
+        } else {
+          void event.favicon.release().catch(() => {});
+        }
+      })
+      .onTitleReceive((event: OnTitleReceiveEvent): void => {
+        this.tab.title = event.title || this.tab.address;
+        this.onChanged();
+      })
+      .onErrorReceive((event: OnErrorReceiveEvent): void => {
+        if (event.request.isMainFrame() && !this.tab.error) {
+          const code = event.error.getErrorCode();
+          this.tab.networkError = code;
+          const rejected = certificateRejected(code);
+          this.tab.connectionSignal = rejected ? ConnectionSignal.Rejected : ConnectionSignal.Unconfirmed;
+          this.tab.error = rejected ? '连接不安全' : code === -105 ? '找不到网站' : code === -101 ? '连接被重置' :
+            (code === -7 || code === -118) ? '连接超时' : code === -106 ? '网络未连接' : '无法打开网页';
+          this.tab.progress = 100;
+          this.onChanged();
+        }
+      })
+      .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+        if (event.request.isMainFrame() &&
+          shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
+          this.tab.error = '网站返回错误 ' + event.response.getResponseCode();
+          this.tab.progress = 100;
+          this.onChanged();
+        }
+      })
+      .onSslErrorEvent((event: SslErrorEvent): void => {
+        event.handler.handleCancel();
+        if (event.isMainFrame) {
+          this.tab.connectionSignal = ConnectionSignal.Rejected;
+          this.tab.error = '连接不安全';
+          this.tab.progress = 100;
+          this.onChanged();
+        }
+      })
+      .onRenderExited(() => {
+        this.stopAdSlotScan();
+        this.tab.navigationVersion++;
+        this.tab.adFilterActive = false;
+        this.tab.adsBlocked = 0;
+        this.tab.adsHidden = 0;
+        this.blockedResources.clear();
+        this.onFullscreenExit(this.tab);
+        this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
+        this.tab.rendererExited = true;
+        this.tab.attached = false;
+        this.tab.canBack = false;
+        this.tab.canForward = false;
+        this.tab.error = '网页暂不可用';
+        this.tab.progress = 100;
+        this.onChanged();
+      })
+      .onShowFileSelector(event => this.onFileSelector(this.tab, event))
+      .onPermissionRequest((event: OnPermissionRequestEvent): void => this.handleMediaAccess(event.request))
+      .onAdsBlocked(details => this.reportAdsBlocked(details))
+      .onGeolocationShow((event: OnGeolocationShowEvent): void => this.onLocationAccess(this.tab, event));
+  }
+}

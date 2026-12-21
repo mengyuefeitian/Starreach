@@ -1,0 +1,882 @@
+[
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "home",
+    "file": "03_HiFi/phone/light/01_home.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "web",
+    "file": "03_HiFi/phone/light/02_web.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "search",
+    "file": "03_HiFi/phone/light/03_search.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "tabs",
+    "file": "03_HiFi/phone/light/04_tabs.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "menu",
+    "file": "03_HiFi/phone/light/05_menu.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "bookmarks",
+    "file": "03_HiFi/phone/light/06_bookmarks.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "folder",
+    "file": "03_HiFi/phone/light/07_folder.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "history",
+    "file": "03_HiFi/phone/light/08_history.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "downloads",
+    "file": "03_HiFi/phone/light/09_downloads.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "privacy",
+    "file": "03_HiFi/phone/light/10_privacy.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "settings",
+    "file": "03_HiFi/phone/light/11_settings.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "reader",
+    "file": "03_HiFi/phone/light/12_reader.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "incognito",
+    "file": "03_HiFi/phone/light/13_incognito.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "network",
+    "file": "03_HiFi/phone/light/14_network.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "tls",
+    "file": "03_HiFi/phone/light/15_tls.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "permission",
+    "file": "03_HiFi/phone/light/16_permission.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "siteinfo",
+    "file": "03_HiFi/phone/light/17_siteinfo.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "addsite",
+    "file": "03_HiFi/phone/light/18_addsite.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "clear",
+    "file": "03_HiFi/phone/light/19_clear.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "theme",
+    "file": "03_HiFi/phone/light/20_theme.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "empty",
+    "file": "03_HiFi/phone/light/21_empty.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "extensions",
+    "file": "03_HiFi/phone/light/22_extensions.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "sync",
+    "file": "03_HiFi/phone/light/23_sync.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "light",
+    "state": "loading",
+    "file": "03_HiFi/phone/light/24_loading.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "home",
+    "file": "03_HiFi/phone/dark/01_home.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "web",
+    "file": "03_HiFi/phone/dark/02_web.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "search",
+    "file": "03_HiFi/phone/dark/03_search.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "tabs",
+    "file": "03_HiFi/phone/dark/04_tabs.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "menu",
+    "file": "03_HiFi/phone/dark/05_menu.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "bookmarks",
+    "file": "03_HiFi/phone/dark/06_bookmarks.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "folder",
+    "file": "03_HiFi/phone/dark/07_folder.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "history",
+    "file": "03_HiFi/phone/dark/08_history.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "downloads",
+    "file": "03_HiFi/phone/dark/09_downloads.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "privacy",
+    "file": "03_HiFi/phone/dark/10_privacy.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "settings",
+    "file": "03_HiFi/phone/dark/11_settings.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "reader",
+    "file": "03_HiFi/phone/dark/12_reader.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "incognito",
+    "file": "03_HiFi/phone/dark/13_incognito.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "network",
+    "file": "03_HiFi/phone/dark/14_network.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "tls",
+    "file": "03_HiFi/phone/dark/15_tls.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "permission",
+    "file": "03_HiFi/phone/dark/16_permission.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "siteinfo",
+    "file": "03_HiFi/phone/dark/17_siteinfo.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "addsite",
+    "file": "03_HiFi/phone/dark/18_addsite.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "clear",
+    "file": "03_HiFi/phone/dark/19_clear.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "theme",
+    "file": "03_HiFi/phone/dark/20_theme.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "empty",
+    "file": "03_HiFi/phone/dark/21_empty.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "extensions",
+    "file": "03_HiFi/phone/dark/22_extensions.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "sync",
+    "file": "03_HiFi/phone/dark/23_sync.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "phone",
+    "theme": "dark",
+    "state": "loading",
+    "file": "03_HiFi/phone/dark/24_loading.png",
+    "size": [
+      1080,
+      2400
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "home",
+    "file": "03_HiFi/tablet/light/01_home.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "web",
+    "file": "03_HiFi/tablet/light/02_web.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "search",
+    "file": "03_HiFi/tablet/light/03_search.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "tabs",
+    "file": "03_HiFi/tablet/light/04_tabs.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "bookmarks",
+    "file": "03_HiFi/tablet/light/05_bookmarks.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "folder",
+    "file": "03_HiFi/tablet/light/06_folder.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "history",
+    "file": "03_HiFi/tablet/light/07_history.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "downloads",
+    "file": "03_HiFi/tablet/light/08_downloads.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "privacy",
+    "file": "03_HiFi/tablet/light/09_privacy.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "settings",
+    "file": "03_HiFi/tablet/light/10_settings.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "reader",
+    "file": "03_HiFi/tablet/light/11_reader.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "incognito",
+    "file": "03_HiFi/tablet/light/12_incognito.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "network",
+    "file": "03_HiFi/tablet/light/13_network.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "tls",
+    "file": "03_HiFi/tablet/light/14_tls.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "permission",
+    "file": "03_HiFi/tablet/light/15_permission.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "split",
+    "file": "03_HiFi/tablet/light/16_split.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "extensions",
+    "file": "03_HiFi/tablet/light/17_extensions.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "sync",
+    "file": "03_HiFi/tablet/light/18_sync.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "clear",
+    "file": "03_HiFi/tablet/light/19_clear.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "light",
+    "state": "menu",
+    "file": "03_HiFi/tablet/light/20_menu.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "home",
+    "file": "03_HiFi/tablet/dark/01_home.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "web",
+    "file": "03_HiFi/tablet/dark/02_web.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "search",
+    "file": "03_HiFi/tablet/dark/03_search.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "tabs",
+    "file": "03_HiFi/tablet/dark/04_tabs.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "bookmarks",
+    "file": "03_HiFi/tablet/dark/05_bookmarks.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "folder",
+    "file": "03_HiFi/tablet/dark/06_folder.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "history",
+    "file": "03_HiFi/tablet/dark/07_history.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "downloads",
+    "file": "03_HiFi/tablet/dark/08_downloads.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "privacy",
+    "file": "03_HiFi/tablet/dark/09_privacy.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "settings",
+    "file": "03_HiFi/tablet/dark/10_settings.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "reader",
+    "file": "03_HiFi/tablet/dark/11_reader.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "incognito",
+    "file": "03_HiFi/tablet/dark/12_incognito.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "network",
+    "file": "03_HiFi/tablet/dark/13_network.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "tls",
+    "file": "03_HiFi/tablet/dark/14_tls.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "permission",
+    "file": "03_HiFi/tablet/dark/15_permission.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "split",
+    "file": "03_HiFi/tablet/dark/16_split.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "extensions",
+    "file": "03_HiFi/tablet/dark/17_extensions.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "sync",
+    "file": "03_HiFi/tablet/dark/18_sync.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "clear",
+    "file": "03_HiFi/tablet/dark/19_clear.png",
+    "size": [
+      2560,
+      1600
+    ]
+  },
+  {
+    "device": "tablet",
+    "theme": "dark",
+    "state": "menu",
+    "file": "03_HiFi/tablet/dark/20_menu.png",
+    "size": [
+      2560,
+      1600
+    ]
+  }
+]

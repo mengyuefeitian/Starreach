@@ -1,0 +1,11 @@
+.DS_Store
+.idea/
+.hvigor/
+**/build/
+**/oh_modules/
+local.properties
+*.p12
+*.p7b
+*.cer
+
+/harmony/build-profile.json5
