@@ -65,7 +65,6 @@ export class AdRuleLibrary {
       try {
         if (fileIo.accessSync(cache)) {
           content = fileIo.readTextSync(cache);
-          readRuleMetadata(content);
         }
       } catch {
         content = '';
@@ -92,6 +91,10 @@ export class AdRuleLibrary {
     return this.context.filesDir + '/starreach-ad-' + id + '.txt';
   }
 
+  private signatureFor(sources: RuleSource[]): string {
+    return 'lists-v2:' + sources.map(source => source.id + '=' + (this.metadata.get(source.id)?.version ?? '')).join(',');
+  }
+
   rows(): AdRuleRow[] {
     return ruleSources.map(source => {
       const info = this.metadata.get(source.id);
@@ -105,14 +108,27 @@ export class AdRuleLibrary {
     if (!enabled.length) {
       return;
     }
+    const combined = this.path('active');
+    const savedSignature = String(this.storage.getSync('active_signature', ''));
+    if (savedSignature) {
+      const knownEnabled = enabled.filter(source => this.metadata.has(source.id));
+      if (knownEnabled.length > 0 && savedSignature === this.signatureFor(knownEnabled)) {
+        try {
+          if (fileIo.accessSync(combined)) {
+            return;
+          }
+        } catch {
+          // Fall through to rebuild combined file.
+        }
+      }
+    }
     this.ensureLoaded();
     const activeEnabled = enabled.filter(source => this.texts.has(source.id));
     if (!activeEnabled.length) {
       return;
     }
-    const signature = 'lists-v2:' + activeEnabled.map(source => source.id + '=' + this.metadata.get(source.id)?.version).join(',');
-    const combined = this.path('active');
-    if (this.storage.getSync('active_signature', '') === signature) {
+    const signature = this.signatureFor(activeEnabled);
+    if (savedSignature === signature) {
       try {
         if (fileIo.accessSync(combined)) {
           return;

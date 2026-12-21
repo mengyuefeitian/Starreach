@@ -2,8 +2,139 @@ import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
-import { util } from '@kit.ArkTS';
-import { matchThreatDomain, parseDomainList, ThreatMatch, ThreatSource, threatSources } from './ThreatPolicy';
+import { taskpool, util } from '@kit.ArkTS';
+import { extractHostname, matchThreatDomain, parseDomainList, ThreatMatch, ThreatSource, threatSources } from './ThreatPolicy';
+
+@Concurrent
+function scanThreatFile(filePath: string, host: string): string {
+  let content = '';
+  try {
+    content = fileIo.readTextSync(filePath);
+  } catch {
+    return '0|';
+  }
+  if (!content) {
+    return '0|';
+  }
+  const candidates = new Set<string>();
+  if (host) {
+    const labels = host.split('.');
+    if (labels.length >= 2) {
+      for (let i = 0; i <= labels.length - 2; i++) {
+        candidates.add(labels.slice(i).join('.'));
+      }
+    }
+  }
+  let count = 0;
+  let matched = '';
+  let pos = 0;
+  const len = content.length;
+  while (pos < len) {
+    let end = content.indexOf('\n', pos);
+    if (end < 0) {
+      end = len;
+    }
+    let lineEnd = end;
+    if (lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13) {
+      lineEnd--;
+    }
+    let start = pos;
+    while (start < lineEnd && content.charCodeAt(start) <= 32) {
+      start++;
+    }
+    while (lineEnd > start && content.charCodeAt(lineEnd - 1) <= 32) {
+      lineEnd--;
+    }
+    pos = end + 1;
+    if (start >= lineEnd) {
+      continue;
+    }
+    const first = content.charCodeAt(start);
+    if (first === 35 || first === 33) {
+      continue;
+    }
+    let value = content.slice(start, lineEnd).toLowerCase();
+    if (value.startsWith('0.0.0.0 ') || value.startsWith('127.0.0.1 ')) {
+      const parts = value.split(/\s+/);
+      value = parts.length >= 2 ? parts[1] : '';
+    }
+    if (value.startsWith('||')) {
+      value = value.slice(2);
+      const caret = value.indexOf('^');
+      if (caret >= 0) {
+        value = value.slice(0, caret);
+      }
+    }
+    if (value.startsWith('*.')) {
+      value = value.slice(2);
+    }
+    value = value.replace(/^\.+|\.+$/g, '');
+    if (!value || value.length > 253 || value === 'localhost' || value.indexOf('.') < 0) {
+      continue;
+    }
+    count++;
+    if (!matched && candidates.size > 0 && candidates.has(value)) {
+      matched = value;
+    }
+  }
+  return count + '|' + matched;
+}
+
+@Concurrent
+function countThreatContent(content: string): number {
+  if (!content) {
+    return 0;
+  }
+  let count = 0;
+  let pos = 0;
+  const len = content.length;
+  while (pos < len) {
+    let end = content.indexOf('\n', pos);
+    if (end < 0) {
+      end = len;
+    }
+    let lineEnd = end;
+    if (lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13) {
+      lineEnd--;
+    }
+    let start = pos;
+    while (start < lineEnd && content.charCodeAt(start) <= 32) {
+      start++;
+    }
+    while (lineEnd > start && content.charCodeAt(lineEnd - 1) <= 32) {
+      lineEnd--;
+    }
+    pos = end + 1;
+    if (start >= lineEnd) {
+      continue;
+    }
+    const first = content.charCodeAt(start);
+    if (first === 35 || first === 33) {
+      continue;
+    }
+    let value = content.slice(start, lineEnd).toLowerCase();
+    if (value.startsWith('0.0.0.0 ') || value.startsWith('127.0.0.1 ')) {
+      const parts = value.split(/\s+/);
+      value = parts.length >= 2 ? parts[1] : '';
+    }
+    if (value.startsWith('||')) {
+      value = value.slice(2);
+      const caret = value.indexOf('^');
+      if (caret >= 0) {
+        value = value.slice(0, caret);
+      }
+    }
+    if (value.startsWith('*.')) {
+      value = value.slice(2);
+    }
+    value = value.replace(/^\.+|\.+$/g, '');
+    if (!value || value.length > 253 || value === 'localhost' || value.indexOf('.') < 0) {
+      continue;
+    }
+    count++;
+  }
+  return count;
+}
 
 export class ThreatRuleRow {
   id: string;
@@ -93,23 +224,7 @@ export class ThreatLibrary {
     }
   }
 
-  private async parseDomainListChunked(content: string): Promise<Set<string>> {
-    const result = new Set<string>();
-    const lines = content.split(/\r?\n/);
-    const chunkSize = 20000;
-    for (let i = 0; i < lines.length; i += chunkSize) {
-      const end = Math.min(lines.length, i + chunkSize);
-      const chunk = lines.slice(i, end).join('\n');
-      const parsed = parseDomainList(chunk);
-      parsed.forEach(domain => result.add(domain));
-      if (end < lines.length) {
-        await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
-      }
-    }
-    return result;
-  }
-
-  // Load cached full threat lists asynchronously after first frame so cold launch stays instant.
+  // Scan cached full threat lists off the UI thread via taskpool so cold launch never stalls uvLoopTask.
   // If priorityUrl is provided (e.g. restored last-opened tab), returns an immediate match if hit.
   async loadCachedAsync(priorityUrl: string = ''): Promise<ThreatMatch | undefined> {
     if (this.fullLoaded) {
@@ -119,31 +234,29 @@ export class ThreatLibrary {
       return this.loadingPromise;
     }
     this.loadingPromise = (async (): Promise<ThreatMatch | undefined> => {
+      const host = priorityUrl ? extractHostname(priorityUrl) : '';
       let priorityMatch: ThreatMatch | undefined = undefined;
       for (const source of threatSources) {
         if (!this.hasFullCache.has(source.id) || !this.selected.has(source.id)) {
           continue;
         }
         try {
-          const content = await fileIo.readText(this.path(source.id));
-          if (!content) {
-            continue;
-          }
-          const parsed = await this.parseDomainListChunked(content);
-          if (parsed.size > 0) {
-            this.domainSets.set(source.id, parsed);
-            this.cachedCounts.set(source.id, parsed.size);
+          const checkHost = host && !this.sessionAllowlist.has(host) ? host : '';
+          const result = await taskpool.execute(scanThreatFile, this.path(source.id), checkHost) as string;
+          const sep = result.indexOf('|');
+          const count = sep >= 0 ? Number(result.slice(0, sep)) : 0;
+          const matchedRule = sep >= 0 ? result.slice(sep + 1) : '';
+          if (count > 0) {
+            this.cachedCounts.set(source.id, count);
             this.seedLoaded.delete(source.id);
-            this.storage.putSync('count_' + source.id, parsed.size);
+            this.storage.putSync('count_' + source.id, count);
             this.flush();
           }
-          if (priorityUrl && !priorityMatch) {
-            const tempMap = new Map<string, Set<string>>();
-            tempMap.set(source.id, parsed);
-            priorityMatch = matchThreatDomain(priorityUrl, tempMap, [source], this.sessionAllowlist);
+          if (matchedRule && !priorityMatch && !this.sessionAllowlist.has(matchedRule)) {
+            priorityMatch = new ThreatMatch(host, source.id, source.title, source.category, matchedRule);
           }
         } catch {
-          // Keep existing seed set if async cache read fails.
+          // Keep existing seed set if worker scan fails.
         }
       }
       this.fullLoaded = true;
@@ -159,7 +272,7 @@ export class ThreatLibrary {
   rows(): ThreatRuleRow[] {
     return threatSources.map(source => {
       const loadedCount = this.domainSets.get(source.id)?.size ?? 0;
-      const count = this.fullLoaded ? loadedCount : Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
+      const count = Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
       const checked = Number(this.storage.getSync('checked_' + source.id, 0));
       return new ThreatRuleRow(
         source.id,
@@ -178,7 +291,7 @@ export class ThreatLibrary {
     for (const source of threatSources) {
       if (this.selected.has(source.id)) {
         const loadedCount = this.domainSets.get(source.id)?.size ?? 0;
-        total += this.fullLoaded ? loadedCount : Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
+        total += Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
       }
     }
     return total;
@@ -210,7 +323,7 @@ export class ThreatLibrary {
     }
     this.storage.putSync('enabled_' + id, enabled);
     this.flush();
-    if (enabled && this.hasFullCache.has(id) && this.seedLoaded.has(id)) {
+    if (enabled && this.hasFullCache.has(id)) {
       this.fullLoaded = false;
       void this.loadCachedAsync();
     }
@@ -244,18 +357,17 @@ export class ThreatLibrary {
       if (response.responseCode !== 200 || typeof response.result !== 'string') {
         throw new Error('Threat list download failed');
       }
-      const parsed = await this.parseDomainListChunked(response.result);
-      if (parsed.size === 0) {
+      const count = await taskpool.execute(countThreatContent, response.result) as number;
+      if (count === 0) {
         throw new Error('Empty threat list');
       }
       this.write(this.path(source.id), response.result);
-      this.domainSets.set(source.id, parsed);
-      this.cachedCounts.set(source.id, parsed.size);
+      this.cachedCounts.set(source.id, count);
       this.hasFullCache.add(source.id);
       this.seedLoaded.delete(source.id);
       this.fullLoaded = true;
       this.storage.putSync('checked_' + source.id, Date.now());
-      this.storage.putSync('count_' + source.id, parsed.size);
+      this.storage.putSync('count_' + source.id, count);
       this.flush();
     } finally {
       request.destroy();

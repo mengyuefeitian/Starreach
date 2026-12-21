@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.4.4 (1000125)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.4.5 (1000126)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.4.5 (1000126)
+
+- 修复冷启动后主线程 `uvLoopTask` 阻塞 6.6 秒导致「我的」「标签页」短时点不动的问题：将威胁情报库文件扫描与计数移至 `taskpool` 后台线程，并在 `AdRuleLibrary.apply()` 前置签名检查跳过重复读取。
 
 ### v1.4.4 (1000125)
 
