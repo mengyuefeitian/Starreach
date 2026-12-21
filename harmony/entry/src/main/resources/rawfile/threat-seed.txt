@@ -1,0 +1,5 @@
+# Title: Starreach Built-in Threat Seed
+# Description: Minimal offline seed for verifying local threat warning interception.
+# Update the full GitHub threat intelligence lists in Privacy & Security -> Malicious Site Protection.
+malware.testing.google.test
+starreach-phishing-test.example

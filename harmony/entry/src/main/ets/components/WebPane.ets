@@ -7,6 +7,7 @@ import { webview } from '@kit.ArkWeb';
 import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
 import { isWebAddress } from '../model/BrowserPolicy';
+import { ThreatMatch } from '../model/ThreatPolicy';
 
 @Component
 export struct WebPane {
@@ -16,6 +17,8 @@ export struct WebPane {
   @State private navigationJavaScript: boolean = true;
   siteAllows: (address: string, kind: string) => boolean = (_, kind) => kind === 'javascript';
   strictHttp: (address: string) => boolean = () => false;
+  checkThreat: (address: string) => ThreatMatch | undefined = () => undefined;
+  onThreatBlocked: (tab: BrowserTab, address: string, match: ThreatMatch) => void = () => {};
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
@@ -29,6 +32,11 @@ export struct WebPane {
       return !(this.tab.pendingWindow && destination === 'about:blank');
     }
     const source = this.committedAddress;
+    const threat = this.checkThreat(destination);
+    if (threat) {
+      this.onThreatBlocked(this.tab, destination, threat);
+      return true;
+    }
     if (/^http:\/\//i.test(destination) && (this.strictHttp(source) || this.strictHttp(destination))) {
       return this.denySiteNavigation();
     }

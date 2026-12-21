@@ -36,6 +36,11 @@ export class BrowserTab {
   adFilterActive: boolean = false;
   canBack: boolean = false;
   canForward: boolean = false;
+  blockedThreatUrl: string = '';
+  blockedThreatDomain: string = '';
+  blockedThreatSource: string = '';
+  blockedThreatCategory: string = '';
+  blockedThreatRule: string = '';
 }
 
 export class PageRecord {

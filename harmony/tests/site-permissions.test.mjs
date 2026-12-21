@@ -57,3 +57,26 @@ test('navigation policy allows HTTP redirects and user gestures, blocks unsolici
   assert.equal(blockSiteNavigation(from, downgrade, false, false, false), true)
   assert.equal(blockSiteNavigation(from, downgrade, false, false, true), false)
 })
+
+test('popup policy blocks threat, ad and repeated cross-site popups while keeping same-site links open', async () => {
+  const { isCrossSitePopup, isLikelyAdPopup, blockSitePopup } = await model()
+  const video = 'https://video.example/watch/1'
+  assert.equal(isCrossSitePopup(video, 'https://cdn.video.example/player'), false)
+  assert.equal(isCrossSitePopup(video, 'https://other.example/ad'), true)
+  assert.equal(isCrossSitePopup(video, 'about:blank'), true)
+  assert.equal(isLikelyAdPopup('https://ads.popads.example/popunder'), true)
+  assert.equal(isLikelyAdPopup('https://other.example/go?clickid=123'), true)
+  assert.equal(isLikelyAdPopup('https://docs.example/guide'), false)
+  // Threat match always blocks even with user gesture or site allowlist
+  assert.equal(blockSitePopup(video, 'https://bad.example/', true, true, true, true, 0), true)
+  // Non-user-triggered popup blocks unless site explicitly allows popups
+  assert.equal(blockSitePopup(video, 'https://other.example/', false, false, false, false, 0), true)
+  assert.equal(blockSitePopup(video, 'https://other.example/', false, true, true, false, 0), false)
+  // Same-site user-triggered new window remains allowed
+  assert.equal(blockSitePopup(video, 'https://cdn.video.example/full', true, false, true, false, 3), false)
+  // Cross-site ad popup blocks immediately on first click when ad blocking is enabled
+  assert.equal(blockSitePopup(video, 'https://other.example/popunder', true, false, true, false, 0), true)
+  // Repeated cross-site popup within burst window blocks on 2nd+ click
+  assert.equal(blockSitePopup(video, 'https://other.example/landing', true, false, true, false, 0), false)
+  assert.equal(blockSitePopup(video, 'https://other.example/landing', true, false, true, false, 1), true)
+})
