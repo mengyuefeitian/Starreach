@@ -33,7 +33,7 @@ class Editor {
 
 @Component
 export struct PasswordLayer {
-  @Prop mode: string = 'local';
+  @Prop @Watch('modeChanged') mode: string = 'local';
   // 当前正在显示网页的标签；不在网页或全屏时为 0
   @Prop visibleTab: number = 0;
   @Prop fieldVisible: boolean = false;
@@ -65,7 +65,10 @@ export struct PasswordLayer {
   private appState: ApplicationStateChangeCallback = {
     onApplicationForeground: () => {},
     onApplicationBackground: () => {
-      this.editor = undefined;
+      // 正在新增的条目保留：用户可能切出去复制密码
+      if (this.editor?.id) {
+        this.editor = undefined;
+      }
       this.fillOpen = false;
     }
   };
@@ -87,6 +90,19 @@ export struct PasswordLayer {
   aboutToDisappear(): void {
     this.applicationContext()?.off('applicationStateChange', this.appState);
     this.dismiss();
+  }
+
+  private modeChanged(): void {
+    this.dismiss();
+  }
+
+  // 返回是否通过；取消不提示
+  private async verified(): Promise<boolean> {
+    const result = await verifyOwner();
+    if (result !== 'ok' && result !== 'canceled') {
+      this.toast(result === 'pin' ? '请先在系统设置中设置锁屏密码' : '未通过身份验证');
+    }
+    return result === 'ok';
   }
 
   private toast(message: string): void {
@@ -176,8 +192,11 @@ export struct PasswordLayer {
 
   private async openFill(): Promise<void> {
     const target = this.page();
-    if (!target.origin || !(await verifyOwner())) {
-      this.toast(target.origin ? '未通过身份验证，请确认已设置锁屏密码' : '此页面不支持填充');
+    if (!target.origin) {
+      this.toast('此页面不支持填充');
+      return;
+    }
+    if (!(await this.verified())) {
       return;
     }
     try {
@@ -227,8 +246,7 @@ export struct PasswordLayer {
   }
 
   private async edit(item: CredentialMeta): Promise<void> {
-    if (!(await verifyOwner())) {
-      this.toast('未通过身份验证，请确认已设置锁屏密码');
+    if (!(await this.verified())) {
       return;
     }
     try {

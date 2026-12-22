@@ -93,3 +93,33 @@ test('legal text does not promise that clearing app data removes passwords', () 
     assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /清除应用数据后无法找回/, file)
   }
 })
+
+test('a device without usable biometrics falls back to the lock password, a cancel does not', async () => {
+  const { authNext } = await load('PasswordPolicy.ets')
+  assert.equal(authNext(12500000), 'ok')
+  for (const code of [12500005, 12500006, 12500010]) assert.equal(authNext(code), 'pin', String(code))
+  for (const code of [12500003, 12500011]) assert.equal(authNext(code), 'canceled', String(code))
+  assert.equal(authNext(12500001), 'failed')
+  assert.match(read('model/PasswordAuth.ets'), /authNext\(/)
+})
+
+test('the upgrade notice runs after startup and is only marked once answered', () => {
+  const browser = read('components/Browser.ets')
+  assert.match(browser, /setTimeout\(\(\) => this\.showModeNotice\(\)/)
+  const notice = browser.slice(browser.indexOf('private showModeNotice'), browser.indexOf('private setPasswordMode'))
+  assert.match(notice, /try \{/)
+  assert.equal(notice.match(/answer\(/g).length, 3)
+})
+
+test('background keeps a half-typed new entry and a mode switch drops the pending prompt', () => {
+  const layer = read('components/PasswordLayer.ets')
+  assert.match(layer, /if \(this\.editor\?\.id\)/)
+  assert.match(layer, /@Prop @Watch\('modeChanged'\) mode/)
+})
+
+test('the privacy policy says clearing app data is not how to remove saved passwords', () => {
+  const root = new URL('../../', import.meta.url)
+  for (const file of ['harmony/entry/src/main/resources/rawfile/privacy-policy.md', 'docs/privacy-policy.md', 'docs/privacy-policy.html']) {
+    assert.match(readFileSync(new URL(file, root), 'utf8'), /本机保存的密码请在设置中删除/, file)
+  }
+})

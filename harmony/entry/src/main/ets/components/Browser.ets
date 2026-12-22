@@ -306,6 +306,7 @@ export struct Browser {
       this.loadPasswordMode();
       this.applyTheme(this.theme);
       this.openPendingBrowserLink();
+      setTimeout(() => this.showModeNotice(), 500);
       this.refreshDefaultBrowser();
       this.deferredRuleTimer = setTimeout(() => {
         this.deferredRuleTimer = -1;
@@ -404,21 +405,34 @@ export struct Browser {
   }
 
   private loadPasswordMode(): void {
-    const saved = this.data?.read('password_save_mode', '') ?? '';
-    this.passwordMode = parseSaveMode(saved);
-    const hasOldData = this.history.length + this.bookmarks.length > 0;
-    if (!needsModeNotice(saved, this.data?.read('password_mode_notice', '') ?? '', hasOldData)) {
-      this.save('password_mode_notice', 'shown');
-      return;
+    this.passwordMode = parseSaveMode(this.data?.read('password_save_mode', '') ?? '');
+  }
+
+  // 启动完成后再提示；出错也不能影响启动
+  private showModeNotice(): void {
+    try {
+      const saved = this.data?.read('password_save_mode', '') ?? '';
+      const answer = (mode: string) => {
+        if (mode) {
+          this.setPasswordMode(mode);
+        }
+        this.save('password_mode_notice', 'shown');
+      };
+      const hasOldData = this.history.length + this.bookmarks.length > 0;
+      if (!needsModeNotice(saved, this.data?.read('password_mode_notice', '') ?? '', hasOldData)) {
+        answer('');
+        return;
+      }
+      this.getUIContext().showAlertDialog({
+        title: '密码改为本地保存',
+        message: '星域现在默认把网站密码加密保存在本机。之前保存在系统密码保险箱里的密码不会迁移，如需继续使用请改选系统密码保险箱。',
+        autoCancel: false,
+        primaryButton: { value: '使用系统密码保险箱', action: () => answer('system') },
+        secondaryButton: { value: '知道了', action: () => answer('local') }
+      });
+    } catch (error) {
+      console.error('password notice failed');
     }
-    this.getUIContext().showAlertDialog({
-      title: '密码改为本地保存',
-      message: '星域现在默认把网站密码加密保存在本机。之前保存在系统密码保险箱里的密码不会迁移，如需继续使用请改选系统密码保险箱。',
-      autoCancel: false,
-      primaryButton: { value: '使用系统密码保险箱', action: () => { this.setPasswordMode('system'); } },
-      secondaryButton: { value: '知道了', action: () => {} }
-    });
-    this.save('password_mode_notice', 'shown');
   }
 
   private setPasswordMode(mode: string): void {

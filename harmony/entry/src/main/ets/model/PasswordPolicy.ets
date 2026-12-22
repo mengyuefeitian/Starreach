@@ -32,6 +32,15 @@ export function samePage(a: PageRef, b: PageRef): boolean {
   return a.tabId === b.tabId && a.origin === b.origin && a.version === b.version
 }
 
+export type AuthNext = 'ok' | 'pin' | 'canceled' | 'failed'
+
+// userAuth 结果码：人脸或指纹用不了（类型不支持、信任级别不够、未录入）时改用锁屏密码
+export function authNext(code: number): AuthNext {
+  if (code === 12500000) return 'ok'
+  if (code === 12500005 || code === 12500006 || code === 12500010) return 'pin'
+  return code === 12500003 || code === 12500011 ? 'canceled' : 'failed'
+}
+
 export interface CredentialMeta {
   id: string
   origin: string

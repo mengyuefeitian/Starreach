@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.5.1 (1000137)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.5.1 (1000138)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -74,7 +74,7 @@ node --test harmony/tests/*.test.mjs
 
 ## 版本记录
 
-### v1.5.1 (1000136)
+### v1.5.1 (1000138)
 
 - 在本机加密保存网站密码：登录时提示保存或更新，验证身份后一键填充，可在“设置 → 密码与自动填充”管理。
 - 新增保存位置选项：默认“仅本地保存”，也可改用系统密码保险箱（两者之间不自动迁移）。
