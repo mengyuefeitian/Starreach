@@ -284,14 +284,17 @@ test('bookmarks are saved from editable name, URL and folder values and remember
   assert.match(browser, /this\.bookmarkFolderPicker\(\)/)
 })
 
-test('native ad block reports back current page counts and session-only site totals', () => {
+test('native ad block reports persist lifetime totals across all categories including incognito', () => {
   const pane = source('components/WebPane.ets')
   const browser = source('components/Browser.ets')
+  const data = source('model/BrowserData.ets')
   assert.match(pane, /\.onAdsBlocked\(/)
+  assert.match(pane, /shouldAcceptAdBlockReport\(/)
   assert.match(browser, /details\.adsBlocked\.length/)
-  assert.match(browser, /if \(!tab\.privateMode\)/)
   assert.match(browser, /this\.choose\('adReport'\)/)
-  assert.match(browser, /本次启动/)
+  assert.match(browser, /累计已拦截次数/)
+  assert.match(browser, /ad_block_stats/)
+  assert.match(data, /ad_block_stats/)
 })
 
 test('site information opens from the address bar and bypasses the bottom sheet', () => {

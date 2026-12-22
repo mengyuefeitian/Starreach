@@ -33,6 +33,7 @@ import { ThreatLibrary, ThreatRuleRow } from '../model/ThreatLibrary';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { ThreatWarningPage } from './ThreatWarningPage';
 import { UserBlockRule, UserBlocklistStore, normalizeBlockDomain } from '../model/UserBlocklist';
+import { AdBlockKind, AdBlockStatsSnapshot, AdBlockTotals, AdSiteCount, parseAdBlockStats, recordAdBlockEvent, serializeAdBlockStats, siteAdBlockTotal, totalAdBlocks } from '../model/AdBlockStats';
 
 let webEngineReady: boolean = false;
 let nativeUserAgent: string = '';
@@ -59,18 +60,6 @@ const destinations: Destination[] = [
 const sitePermissionKinds: string[] = ['location', 'camera', 'microphone', 'sensor', 'upload'];
 const siteContentKinds: string[] = ['javascript', 'popup', 'ads', 'insecure'];
 const sitePermissionFilters: string[] = ['all', 'allow', 'block', 'ask'];
-
-class AdSiteCount {
-  host: string;
-  requests: number;
-  slots: number;
-
-  constructor(host: string, requests: number, slots: number) {
-    this.host = host;
-    this.requests = requests;
-    this.slots = slots;
-  }
-}
 
 class BrowserDownload {
   id: string;
@@ -204,7 +193,10 @@ export struct Browser {
   @State private newUserBlockDomain: string = '';
   private userBlocklistStore?: UserBlocklistStore;
   private readonly popupBurstTimestamps: Map<string, number[]> = new Map();
+  @State private adStatsTotals: AdBlockTotals = new AdBlockTotals();
   @State private adSiteCounts: AdSiteCount[] = [];
+  private adStatsUpdatedAt: number = 0;
+  private adStatsSaveTimer: number = -1;
   @State private floatingToolbar: boolean = true;
   private readonly toolbarScroll: ToolbarScroll = new ToolbarScroll(10);
   private ignoreChromeScrollUntil: number = 0;
@@ -269,6 +261,16 @@ export struct Browser {
       }
       this.adBlocking = this.data.read('ad_blocking', 'true') === 'true';
       try {
+        const restoredStats = parseAdBlockStats(this.data.read('ad_block_stats', ''));
+        this.adStatsTotals = restoredStats.totals;
+        this.adSiteCounts = restoredStats.sites;
+        this.adStatsUpdatedAt = restoredStats.updatedAt;
+      } catch {
+        this.adStatsTotals = new AdBlockTotals();
+        this.adSiteCounts = [];
+        this.adStatsUpdatedAt = 0;
+      }
+      try {
         this.adRuleLibrary = new AdRuleLibrary(context);
         this.adRules = this.adRuleLibrary.rows();
         // Applied asynchronously right after first frame to avoid blocking cold launch.
@@ -330,6 +332,7 @@ export struct Browser {
     clearInterval(this.expiryTimer);
     clearTimeout(this.previewTimer);
     clearTimeout(this.deferredRuleTimer);
+    this.flushAdStatsSave();
     this.previewRequests.clear();
   }
 
@@ -521,6 +524,8 @@ export struct Browser {
       if (crossSite) {
         this.recordCrossSitePopup(sourceKey, now);
       }
+      const kind: AdBlockKind = userBlocked ? 'custom' : threatBlocked ? 'threats' : 'popups';
+      this.recordBlockStat(source, committed || target, kind, 1);
       event.handler.setWebController(null);
       this.toast(userBlocked ? '已拦截自定义屏蔽域名' : threatBlocked ? '已拦截恶意弹窗' : '已拦截弹出广告窗口');
       return;
@@ -1258,6 +1263,7 @@ export struct Browser {
     }
     const userBlockedDomain = this.userBlocklistStore?.matchedDomain(address) ?? '';
     if (userBlockedDomain) {
+      this.recordBlockStat(tab, address, 'custom', 1);
       this.toast('已拦截自定义屏蔽域名：' + userBlockedDomain);
       return;
     }
@@ -2968,7 +2974,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.6',
+              detail: '1.4.7',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3219,7 +3225,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.6',
+              detail: '1.4.7',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3268,22 +3274,57 @@ export struct Browser {
 
   private recordBlockedAds(tab: BrowserTab, details: AdsBlockedDetails): void {
     const count = details.adsBlocked.length;
-    if (!count || !isWebAddress(details.url)) {
+    if (!count) {
       return;
     }
+    const reportUrl = isWebAddress(details.url) ? details.url : tab.address;
     tab.adsBlocked += count;
-    this.accumulateAdSite(tab, details.url, count, 0);
+    this.recordBlockStat(tab, reportUrl, 'requests', count);
   }
 
   private accumulateAdSite(tab: BrowserTab, address: string, requests: number, slots: number): void {
-    if (!tab.privateMode) {
-      const host = url.URL.parseURL(address).hostname;
-      const previous = this.adSiteCounts.find(item => item.host === host);
-      this.adSiteCounts = this.adSiteCounts.filter(item => item.host !== host)
-        .concat([new AdSiteCount(host, (previous?.requests ?? 0) + requests, (previous?.slots ?? 0) + slots)])
-        .sort((a, b) => (b.requests + b.slots) - (a.requests + a.slots) || a.host.localeCompare(b.host));
+    if (requests > 0) {
+      this.recordBlockStat(tab, address, 'requests', requests);
     }
+    if (slots > 0) {
+      this.recordBlockStat(tab, address, 'slots', slots);
+    }
+  }
+
+  private recordBlockStat(tab: BrowserTab, address: string, kind: AdBlockKind, count: number): void {
+    if (count <= 0) {
+      return;
+    }
+    const current = new AdBlockStatsSnapshot(1, this.adStatsUpdatedAt, this.adStatsTotals, this.adSiteCounts);
+    const next = recordAdBlockEvent(current, kind, address, count, tab.privateMode, Date.now());
+    this.adStatsTotals = next.totals;
+    this.adSiteCounts = next.sites;
+    this.adStatsUpdatedAt = next.updatedAt;
+    this.scheduleAdStatsSave();
     this.changed();
+  }
+
+  private scheduleAdStatsSave(): void {
+    if (this.adStatsSaveTimer !== -1) {
+      return;
+    }
+    this.adStatsSaveTimer = setTimeout(() => {
+      this.adStatsSaveTimer = -1;
+      this.persistAdStats();
+    }, 500);
+  }
+
+  private flushAdStatsSave(): void {
+    if (this.adStatsSaveTimer !== -1) {
+      clearTimeout(this.adStatsSaveTimer);
+      this.adStatsSaveTimer = -1;
+      this.persistAdStats();
+    }
+  }
+
+  private persistAdStats(): void {
+    const snapshot = new AdBlockStatsSnapshot(1, this.adStatsUpdatedAt, this.adStatsTotals, this.adSiteCounts);
+    this.save('ad_block_stats', serializeAdBlockStats(snapshot));
   }
 
   private hasAdRule(id: string): boolean {
@@ -3334,12 +3375,16 @@ export struct Browser {
   }
 
   private applyThreatBlock(tab: BrowserTab, address: string, match: ThreatMatch): void {
+    const isNewBlock = tab.blockedThreatUrl !== address;
     tab.blockedThreatUrl = address;
     tab.blockedThreatDomain = match.domain;
     tab.blockedThreatSource = match.sourceTitle;
     tab.blockedThreatCategory = match.category;
     tab.blockedThreatRule = match.matchedRule;
     tab.progress = 100;
+    if (isNewBlock) {
+      this.recordBlockStat(tab, address, 'threats', 1);
+    }
   }
 
   private goBackFromThreat(): void {
@@ -3738,11 +3783,40 @@ export struct Browser {
   }
 
   private totalAdRequests(): number {
-    return this.adSiteCounts.reduce((sum, item) => sum + item.requests, 0);
+    return this.adStatsTotals.requests;
   }
 
   private totalAdSlots(): number {
-    return this.adSiteCounts.reduce((sum, item) => sum + item.slots, 0);
+    return this.adStatsTotals.slots;
+  }
+
+  private totalAdBlockCount(): number {
+    return totalAdBlocks(this.adStatsTotals);
+  }
+
+  private siteBreakdownText(item: AdSiteCount): string {
+    const parts: string[] = [];
+    if (item.requests > 0) { parts.push('资源 ' + item.requests); }
+    if (item.slots > 0) { parts.push('广告位 ' + item.slots); }
+    if (item.popups > 0) { parts.push('弹窗 ' + item.popups); }
+    if (item.threats > 0) { parts.push('恶意 ' + item.threats); }
+    if (item.custom > 0) { parts.push('自定义 ' + item.custom); }
+    return parts.join(' · ');
+  }
+
+  @Builder
+  adStatTile(label: string, value: number, tint: ResourceColor) {
+    Column({ space: 4 }) {
+      Text(value.toString())
+        .fontSize(20).fontWeight(FontWeight.Bold)
+        .fontColor(tint);
+      Text(label).fontSize(12).fontColor(this.palette().secondary);
+    }
+    .layoutWeight(1)
+    .padding({ left: 10, right: 10, top: 12, bottom: 12 })
+    .borderRadius(16)
+    .backgroundColor(this.palette().surface)
+    .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
   }
 
   @Builder
@@ -3751,37 +3825,37 @@ export struct Browser {
       this.titleBar('广告拦截统计');
       Scroll() {
         Column({ space: 14 }) {
-          Row({ space: 12 }) {
-            Column({ space: 4 }) {
-              Text(this.totalAdRequests().toString())
-                .fontSize(26).fontWeight(FontWeight.Bold)
-                .fontColor(this.palette() === dark ? '#A5B4FC' : '#376BF0');
-              Text('已拦截资源').fontSize(12).fontColor(this.palette().secondary);
-            }
-            .layoutWeight(1)
-            .padding(16)
-            .borderRadius(20)
-            .backgroundColor(this.palette().surface)
-            .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
-            Column({ space: 4 }) {
-              Text(this.totalAdSlots().toString())
-                .fontSize(26).fontWeight(FontWeight.Bold)
-                .fontColor(this.palette() === dark ? '#C4B5FD' : '#7C3AED');
-              Text('已隐藏广告位').fontSize(12).fontColor(this.palette().secondary);
-            }
-            .layoutWeight(1)
-            .padding(16)
-            .borderRadius(20)
-            .backgroundColor(this.palette().surface)
-            .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+          Column({ space: 6 }) {
+            Text(this.totalAdBlockCount().toString())
+              .fontSize(36).fontWeight(FontWeight.Bold)
+              .fontColor(this.palette() === dark ? '#A5B4FC' : '#376BF0');
+            Text('累计已拦截次数').fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
+            Text('永久保留（卸载重装除外）· 含普通与无痕浏览')
+              .fontSize(12).fontColor(this.palette().secondary);
+          }
+          .width('100%')
+          .padding({ left: 16, right: 16, top: 20, bottom: 18 })
+          .borderRadius(20)
+          .backgroundColor(this.palette().surface)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+          Row({ space: 8 }) {
+            this.adStatTile('广告资源', this.adStatsTotals.requests, this.palette() === dark ? '#A5B4FC' : '#376BF0');
+            this.adStatTile('广告位', this.adStatsTotals.slots, this.palette() === dark ? '#C4B5FD' : '#7C3AED');
+            this.adStatTile('弹窗拦截', this.adStatsTotals.popups, this.palette() === dark ? '#FCD34D' : '#D97706');
           }.width('100%');
 
-          Text('本次启动 · 普通浏览 · 按网站统计')
+          Row({ space: 8 }) {
+            this.adStatTile('恶意网站', this.adStatsTotals.threats, this.palette() === dark ? '#FDA4AF' : '#E11D48');
+            this.adStatTile('自定义列表', this.adStatsTotals.custom, this.palette() === dark ? '#6EE7B7' : '#059669');
+          }.width('100%');
+
+          Text('按网站统计 · 无痕模式仅计入上方总数，不记录域名')
             .fontSize(12).fontWeight(FontWeight.Medium).fontColor(this.palette().secondary)
             .width('100%').padding({ left: 6 });
 
           if (!this.adSiteCounts.length) {
-            this.empty('shield', '暂无广告拦截记录', '浏览普通网页时，已拦截的资源与广告位将在此统计');
+            this.empty('shield', '暂无网站明细', '浏览网页时的广告资源、广告位、弹窗、恶意网站与自定义拦截将永久累计');
           } else {
             Column() {
               ForEach(this.adSiteCounts, (item: AdSiteCount, index: number) => {
@@ -3791,15 +3865,17 @@ export struct Browser {
                       .margin({ left: 16, right: 16 });
                   }
                   Row({ space: 12 }) {
-                    Text(item.host).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
-                      .layoutWeight(1).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-                    Column({ space: 2 }) {
-                      Text(item.requests + ' 条资源').fontSize(12).fontColor(this.palette().secondary);
-                      Text(item.slots + ' 个广告位').fontSize(12).fontColor(this.palette().secondary);
-                    }.alignItems(HorizontalAlign.End);
-                  }.width('100%').constraintSize({ minHeight: 56 }).padding({ left: 16, right: 16, top: 8, bottom: 8 });
+                    Column({ space: 3 }) {
+                      Text(item.host).fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text)
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                      Text(this.siteBreakdownText(item)).fontSize(12).fontColor(this.palette().secondary)
+                        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                    }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+                    Text(siteAdBlockTotal(item) + ' 次').fontSize(14).fontWeight(FontWeight.Medium)
+                      .fontColor(this.palette() === dark ? '#A5B4FC' : '#376BF0');
+                  }.width('100%').constraintSize({ minHeight: 58 }).padding({ left: 16, right: 16, top: 8, bottom: 8 });
                 }
-              }, (item: AdSiteCount) => item.host + ':' + item.requests + ':' + item.slots);
+              }, (item: AdSiteCount) => item.host + ':' + siteAdBlockTotal(item));
             }
             .width('100%')
             .backgroundColor(this.palette().surface)
@@ -3982,8 +4058,8 @@ export struct Browser {
         ListItem() {
           PreferenceChoice({
             label: '广告拦截统计',
-            subtitle: '本次启动的拦截汇总',
-            detail: this.totalAdRequests() + this.totalAdSlots() > 0 ? (this.totalAdRequests() + this.totalAdSlots()) + ' 次' : '',
+            subtitle: '累计拦截汇总（含普通与无痕）',
+            detail: this.totalAdBlockCount() > 0 ? this.totalAdBlockCount() + ' 次' : '',
             grouped: true,
             dark: this.palette() === dark,
             icon: $r('sys.symbol.puzzle'),
@@ -4132,7 +4208,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.4.6')
+            Text('版本 1.4.7')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5046,7 +5122,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.4.6',
+          detail: '1.4.7',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5330,12 +5406,14 @@ export struct Browser {
                   this.changed();
                 },
                 checkUserBlock: address => this.userBlocklistStore?.matchedDomain(address) ?? '',
-                onUserBlocked: (item, _address, domain) => {
+                onUserBlocked: (item, address, domain) => {
+                  this.recordBlockStat(item, address, 'custom', 1);
                   this.toast('已拦截自定义屏蔽域名：' + domain);
                   if (item.pendingWindow) {
                     this.closeTab(item);
                   }
                 },
+                onPopupBlocked: (item, address) => this.recordBlockStat(item, address, 'popups', 1),
                 onNewWindow: (item, event, committed) => this.openSiteWindow(item, event, committed),
                 onWindowExit: item => this.closeTab(item),
                 genericAdSlots: this.hasAdRule('easylist') && !this.hasAdRule('acceptable'),

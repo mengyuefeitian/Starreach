@@ -1,5 +1,6 @@
 import { blockSiteNavigation } from '../model/SitePermissions';
 import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
+import { shouldAcceptAdBlockReport } from '../model/AdBlockStats';
 import { shouldDisplayHttpError, transientErrorDelayMs } from '../model/BrowserCompatibility';
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
@@ -21,6 +22,7 @@ export struct WebPane {
   onThreatBlocked: (tab: BrowserTab, address: string, match: ThreatMatch) => void = () => {};
   checkUserBlock: (address: string) => string = () => '';
   onUserBlocked: (tab: BrowserTab, address: string, domain: string) => void = () => {};
+  onPopupBlocked: (tab: BrowserTab, address: string) => void = () => {};
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
@@ -49,6 +51,7 @@ export struct WebPane {
     }
     if (request.getRequestMethod() === 'GET' && blockSiteNavigation(source, destination,
       request.isRequestGesture(), request.isRedirect(), this.siteAllows(source, 'popup'))) {
+      this.onPopupBlocked(this.tab, source || destination);
       return this.denySiteNavigation();
     }
     this.navigationJavaScript = this.siteAllows(destination, 'javascript');
@@ -212,7 +215,7 @@ export struct WebPane {
   private readonly blockedResources: Set<string> = new Set();
 
   private reportAdsBlocked(details: AdsBlockedDetails): void {
-    if (!this.adBlocking || details.url.split('#')[0] !== this.tab.address.split('#')[0]) {
+    if (!shouldAcceptAdBlockReport(this.adBlocking, details.url, this.tab.address, this.tab.progress < 100)) {
       return;
     }
     const firstSeen = details.adsBlocked.filter(address => {
@@ -223,7 +226,8 @@ export struct WebPane {
       return true;
     });
     if (firstSeen.length) {
-      this.onAdsBlocked(this.tab, { url: details.url, adsBlocked: firstSeen });
+      const reportUrl = isWebAddress(details.url) ? details.url : this.tab.address;
+      this.onAdsBlocked(this.tab, { url: reportUrl, adsBlocked: firstSeen });
     }
   }
 

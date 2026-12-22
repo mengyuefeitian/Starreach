@@ -93,7 +93,7 @@ export class BrowserData {
   }
 
   private recordPath(key: string): string {
-    return key === 'tab_session' || key === 'history' || key === 'private_history' ?
+    return key === 'tab_session' || key === 'history' || key === 'private_history' || key === 'ad_block_stats' ?
       this.filesDir + '/starreach-' + key + '.json' : '';
   }
 

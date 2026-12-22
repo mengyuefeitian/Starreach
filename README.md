@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.4.6 (1000127)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.4.7 (1000128)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,11 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.4.7 (1000128)
+
+- 升级内容拦截统计：将弹窗拦截、恶意网站拦截、自定义拦截列表全部纳入统一统计，放宽 `reportAdsBlocked` 的 URL 匹配避免漏记。
+- 无痕模式的拦截次数计入全局累计总数（不落盘无痕网站域名），并在 `starreach-ad_block_stats.json` 中持久化保存，仅卸载重装会清零，数据结构已预留账号云同步字段。
 
 ### v1.4.6 (1000127)
 
