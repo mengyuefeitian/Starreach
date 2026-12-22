@@ -67,8 +67,17 @@ export async function readSecret(id: string): Promise<Submitted> {
   return JSON.parse(text(found[0].get(asset.Tag.SECRET))) as Submitted
 }
 
-// 账号改名、新增都走这里；id 为空表示新条目。
-export async function putCredential(id: string, origin: string, submitted: Submitted): Promise<void> {
+// 写操作排成一队：先查后写的两步之间不能插进另一次写入
+let tail: Promise<void> = Promise.resolve()
+
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const result: Promise<T> = tail.then(task)
+  tail = result.then(() => {}, () => {})
+  return result
+}
+
+// id 为空表示新条目
+async function putCredential(id: string, origin: string, submitted: Submitted): Promise<void> {
   const attributes: asset.AssetMap = new Map()
   attributes.set(asset.Tag.SECRET, bytes(JSON.stringify(submitted)))
   attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, bytes(submitted.username))
@@ -84,10 +93,26 @@ export async function putCredential(id: string, origin: string, submitted: Submi
 }
 
 // 同一来源同一账号只保留一条
-export async function saveCredential(origin: string, submitted: Submitted): Promise<void> {
-  const existing: CredentialMeta | undefined = (await listCredentials())
-    .find((item: CredentialMeta) => item.origin === origin && item.username === submitted.username)
-  await putCredential(existing ? existing.id : '', origin, submitted)
+async function findAccount(origin: string, username: string): Promise<CredentialMeta | undefined> {
+  return (await listCredentials())
+    .find((item: CredentialMeta) => item.origin === origin && item.username === username)
+}
+
+export function saveCredential(origin: string, submitted: Submitted): Promise<void> {
+  return enqueue<void>(async (): Promise<void> => {
+    const existing: CredentialMeta | undefined = await findAccount(origin, submitted.username)
+    await putCredential(existing ? existing.id : '', origin, submitted)
+  })
+}
+
+// 编辑已有条目；账号改成同网址下另一条时返回 false，不写入
+export function updateCredential(id: string, origin: string, submitted: Submitted): Promise<boolean> {
+  return enqueue<boolean>(async (): Promise<boolean> => {
+    const existing: CredentialMeta | undefined = await findAccount(origin, submitted.username)
+    if (existing && existing.id !== id) return false
+    await putCredential(id, origin, submitted)
+    return true
+  })
 }
 
 export async function removeCredential(id: string): Promise<void> {

@@ -3,7 +3,7 @@ import { common, ApplicationStateChangeCallback } from '@kit.AbilityKit';
 import { CredentialMeta, matchCredentials, Matches, originOf, PageRef, samePage } from '../model/PasswordPolicy';
 import { decidePrompt, fitsSecret, PromptKind, Submitted } from '../model/PasswordPrompt';
 import { fillScript } from '../model/PasswordScripts';
-import { listCredentials, putCredential, readSecret, removeCredential, saveCredential } from '../model/PasswordVault';
+import { listCredentials, readSecret, removeCredential, saveCredential, updateCredential } from '../model/PasswordVault';
 import { verifyOwner } from '../model/PasswordAuth';
 
 const PROMPT_TIMEOUT_MS: number = 120_000;
@@ -60,6 +60,8 @@ export struct PasswordLayer {
   @State private relatedChoices: CredentialMeta[] = [];
   @State private fillOpen: boolean = false;
   private promptTimer: number = -1;
+  // 写入还没结束时忽略重复点按
+  private saving: boolean = false;
   private fillTarget: PageRef = { tabId: 0, origin: '', version: 0 };
   // 切到后台就收起明文密码和账号选择
   private appState: ApplicationStateChangeCallback = {
@@ -147,7 +149,7 @@ export struct PasswordLayer {
 
   private async confirmSave(): Promise<void> {
     const current = this.prompt;
-    if (!current) {
+    if (!current || this.saving) {
       return;
     }
     const submitted: Submitted = { username: current.username.trim(), password: current.password };
@@ -155,12 +157,18 @@ export struct PasswordLayer {
       this.toast(submitted.username ? '账号或密码过长' : '请填写账号');
       return;
     }
+    this.saving = true;
     try {
       await saveCredential(current.origin, submitted);
-      this.dismiss();
+      // 写入期间可能已经换成了另一个网站的提示
+      if (this.prompt === current) {
+        this.dismiss();
+      }
       this.toast(current.update ? '密码已更新' : '密码已保存');
     } catch {
       this.toast('保存失败，请重试');
+    } finally {
+      this.saving = false;
     }
   }
 
@@ -270,7 +278,7 @@ export struct PasswordLayer {
 
   private async commitEditor(): Promise<void> {
     const current = this.editor;
-    if (!current) {
+    if (!current || this.saving) {
       return;
     }
     const origin = originOf(current.site.includes('://') ? current.site.trim() : 'https://' + current.site.trim());
@@ -279,16 +287,22 @@ export struct PasswordLayer {
       this.toast(!origin ? '请填写 https 网址' : '账号和密码都要填写，且不能过长');
       return;
     }
+    this.saving = true;
     try {
-      if (current.id) {
-        await putCredential(current.id, origin, submitted);
-      } else {
+      if (!current.id) {
         await saveCredential(origin, submitted);
+      } else if (!(await updateCredential(current.id, origin, submitted))) {
+        this.toast('该网址已有同名账号');
+        return;
       }
-      this.editor = undefined;
+      if (this.editor === current) {
+        this.editor = undefined;
+      }
       await this.reload();
     } catch {
       this.toast('保存失败，请重试');
+    } finally {
+      this.saving = false;
     }
   }
 
