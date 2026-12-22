@@ -1,0 +1,95 @@
+// 本地密码库：系统关键资产存储（Asset Store）。敏感数据与属性均由系统加密，卸载应用即清除。
+// 任何读取失败都抛错，调用方不得当作“没有密码”。
+import { asset } from '@kit.AssetStoreKit'
+import { util } from '@kit.ArkTS'
+import { BusinessError } from '@kit.BasicServicesKit'
+import { CredentialMeta } from './PasswordPolicy'
+import { Submitted } from './PasswordPrompt'
+
+// 带敏感数据的批量查询与属性加密查询单次最多 40 条
+const PAGE: number = 40
+
+function bytes(text: string): Uint8Array {
+  return new util.TextEncoder().encodeInto(text)
+}
+
+function text(value: asset.Value | undefined): string {
+  return value instanceof Uint8Array ?
+    util.TextDecoder.create('utf-8', { fatal: true }).decodeToString(value) : ''
+}
+
+function baseQuery(): asset.AssetMap {
+  const query: asset.AssetMap = new Map()
+  query.set(asset.Tag.REQUIRE_ATTR_ENCRYPTED, true)
+  return query
+}
+
+function byId(id: string): asset.AssetMap {
+  const query: asset.AssetMap = baseQuery()
+  query.set(asset.Tag.ALIAS, bytes(id))
+  return query
+}
+
+async function queryOrEmpty(query: asset.AssetMap): Promise<asset.AssetMap[]> {
+  try {
+    return await asset.query(query)
+  } catch (error) {
+    if ((error as BusinessError).code === asset.ErrorCode.NOT_FOUND) return []
+    throw error as Error
+  }
+}
+
+export async function listCredentials(): Promise<CredentialMeta[]> {
+  const found: CredentialMeta[] = []
+  while (true) {
+    const query: asset.AssetMap = baseQuery()
+    query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES)
+    query.set(asset.Tag.RETURN_LIMIT, PAGE)
+    query.set(asset.Tag.RETURN_OFFSET, found.length)
+    query.set(asset.Tag.RETURN_ORDERED_BY, asset.Tag.DATA_LABEL_NORMAL_1)
+    const page: asset.AssetMap[] = await queryOrEmpty(query)
+    page.forEach((item: asset.AssetMap) => {
+      found.push({
+        id: text(item.get(asset.Tag.ALIAS)),
+        origin: text(item.get(asset.Tag.DATA_LABEL_NORMAL_1)),
+        username: text(item.get(asset.Tag.DATA_LABEL_NORMAL_2)),
+        updatedAt: Number(text(item.get(asset.Tag.DATA_LABEL_NORMAL_3)))
+      })
+    })
+    if (page.length < PAGE) return found
+  }
+}
+
+export async function readSecret(id: string): Promise<Submitted> {
+  const query: asset.AssetMap = byId(id)
+  query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ALL)
+  const found: asset.AssetMap[] = await asset.query(query)
+  return JSON.parse(text(found[0].get(asset.Tag.SECRET))) as Submitted
+}
+
+// 账号改名、新增都走这里；id 为空表示新条目。
+export async function putCredential(id: string, origin: string, submitted: Submitted): Promise<void> {
+  const attributes: asset.AssetMap = new Map()
+  attributes.set(asset.Tag.SECRET, bytes(JSON.stringify(submitted)))
+  attributes.set(asset.Tag.DATA_LABEL_NORMAL_2, bytes(submitted.username))
+  attributes.set(asset.Tag.DATA_LABEL_NORMAL_3, bytes(`${Date.now()}`))
+  if (id.length > 0) {
+    await asset.update(byId(id), attributes)
+    return
+  }
+  attributes.set(asset.Tag.ALIAS, bytes(util.generateRandomUUID()))
+  attributes.set(asset.Tag.DATA_LABEL_NORMAL_1, bytes(origin))
+  attributes.set(asset.Tag.REQUIRE_ATTR_ENCRYPTED, true)
+  await asset.add(attributes)
+}
+
+// 同一来源同一账号只保留一条
+export async function saveCredential(origin: string, submitted: Submitted): Promise<void> {
+  const existing: CredentialMeta | undefined = (await listCredentials())
+    .find((item: CredentialMeta) => item.origin === origin && item.username === submitted.username)
+  await putCredential(existing ? existing.id : '', origin, submitted)
+}
+
+export async function removeCredential(id: string): Promise<void> {
+  await asset.remove(byId(id))
+}
