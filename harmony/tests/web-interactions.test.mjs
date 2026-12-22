@@ -356,3 +356,14 @@ test('default browser registration receives external web links through cold and 
   assert.match(browser, /@Watch\('openPendingBrowserLink'\)/)
   assert.match(browser, /isDefaultApplication\(defaultAppManager.ApplicationType.BROWSER\)/)
 })
+
+test('pages opened from a blank home tab keep Back enabled and return to home at stack start', () => {
+  const data = source('model/BrowserData.ets')
+  const browser = source('components/Browser.ets')
+  assert.match(data, /openedFromHome: boolean = false;/)
+  assert.match(browser, /if \(openingBlank\) \{\s*tab\.openedFromHome = true;\s*this\.webCanGoBack = true;/)
+  assert.match(browser, /this\.webCanGoBack = tab\.canBack \|\| \(tab\.openedFromHome && !!tab\.address\);/)
+  assert.match(browser, /this\.webCanGoBack = canBack \|\| \(current\.openedFromHome && !!current\.source\);/)
+  assert.match(browser, /private returnTabToHome\(tab: BrowserTab\): void \{[\s\S]*?tab\.source = '';[\s\S]*?tab\.openedFromHome = false;[\s\S]*?this\.screen = 'home';/)
+  assert.match(browser, /if \(command === 'back' && tab\.openedFromHome\) \{\s*this\.returnTabToHome\(tab\);\s*return true;/)
+})

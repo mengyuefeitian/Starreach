@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.4.5 (1000126)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.4.6 (1000127)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.4.6 (1000127)
+
+- 修复从新标签页首页（地址栏、快捷网站等）打开网页后无法点击返回按钮回到首页的问题：记录 `openedFromHome` 状态，在后退栈到达起点时重置当前标签页并返回首页。
 
 ### v1.4.5 (1000126)
 

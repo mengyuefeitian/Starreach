@@ -1129,7 +1129,7 @@ export struct Browser {
     this.tabSearchVisible = false;
     this.resetChrome();
     this.active = tab.id;
-    this.webCanGoBack = tab.canBack;
+    this.webCanGoBack = tab.canBack || (tab.openedFromHome && !!tab.address);
     this.webCanGoForward = tab.canForward;
     this.privateList = tab.privateMode;
     if (tab.address && !tab.source) {
@@ -1275,6 +1275,8 @@ export struct Browser {
     tab.connectionSignal = ConnectionSignal.Unconfirmed;
     tab.address = address;
     if (openingBlank) {
+      tab.openedFromHome = true;
+      this.webCanGoBack = true;
       this.trimTabs(this.tabs, tab.id);
     }
     tab.error = '';
@@ -1379,9 +1381,39 @@ export struct Browser {
     return this.cachedFavicon(address, this.selected().privateMode, revision);
   }
 
+  private returnTabToHome(tab: BrowserTab): void {
+    tab.address = '';
+    tab.source = '';
+    tab.title = '新标签页';
+    tab.error = '';
+    tab.networkError = 0;
+    tab.progress = 100;
+    tab.loadStopped = false;
+    tab.canBack = false;
+    tab.canForward = false;
+    tab.openedFromHome = false;
+    tab.attached = false;
+    tab.pendingWindow = false;
+    tab.connectionSignal = ConnectionSignal.Unconfirmed;
+    this.clearThreatBlock(tab);
+    tab.controller = new webview.WebviewController();
+    tab.rendererVersion++;
+    this.webCanGoBack = false;
+    this.webCanGoForward = false;
+    this.screen = 'home';
+    this.panel = '';
+    this.resetChrome();
+    this.changed();
+    void this.persistSession();
+  }
+
   private navigate(command: string): boolean {
     const tab = this.selected();
     if (!tab.attached) {
+      if (command === 'back' && tab.openedFromHome) {
+        this.returnTabToHome(tab);
+        return true;
+      }
       return false;
     }
     const previousProgress = tab.progress;
@@ -1394,6 +1426,10 @@ export struct Browser {
           const entries = tab.controller.getBackForwardEntries();
           const target = entries.currentIndex + step;
           if (entries.currentIndex < 0 || target < 0 || target >= entries.size) {
+            if (command === 'back' && tab.openedFromHome) {
+              this.returnTabToHome(tab);
+              return true;
+            }
             return false;
           }
         }
@@ -2932,7 +2968,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.5',
+              detail: '1.4.6',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3183,7 +3219,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.4.5',
+              detail: '1.4.6',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4096,7 +4132,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.4.5')
+            Text('版本 1.4.6')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5010,7 +5046,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.4.5',
+          detail: '1.4.6',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5311,7 +5347,8 @@ export struct Browser {
                 onFavicon: (item, address, pixels) => this.saveFavicon(item, address, pixels),
                 onHistoryChanged: (id, canBack, canForward) => {
                   if (id === this.active) {
-                    this.webCanGoBack = canBack;
+                    const current = this.selected();
+                    this.webCanGoBack = canBack || (current.openedFromHome && !!current.source);
                     this.webCanGoForward = canForward;
                   }
                 },

@@ -469,7 +469,7 @@
       <br />
       <div class="badge">
         <span class="dot"></span>
-        <span>HarmonyOS 原生 · v1.4.5 (1000126)</span>
+        <span>HarmonyOS 原生 · v1.4.6 (1000127)</span>
       </div>
       <h1>轻盈浏览，光感随行</h1>
       <p>
@@ -477,7 +477,7 @@
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#features">探索核心特性</a>
-        <a class="btn btn-secondary" href="#release">查看 v1.4.5 更新</a>
+        <a class="btn btn-secondary" href="#release">查看 v1.4.6 更新</a>
       </div>
 
       <div class="dock-preview" aria-label="底部悬浮导航交互示意">
@@ -549,7 +549,7 @@
             </tr>
             <tr>
               <th>当前版本</th>
-              <td><code>1.4.5 (1000126)</code></td>
+              <td><code>1.4.6 (1000127)</code></td>
             </tr>
             <tr>
               <th>目标平台</th>
@@ -579,10 +579,14 @@
     <section id="release">
       <div class="section-head">
         <h2>版本动态</h2>
-        <p>最新发布的 v1.4.5 核心改进</p>
+        <p>最新发布的 v1.4.6 核心改进</p>
       </div>
       <div class="release-box">
-        <h3>v1.4.5 (1000126)</h3>
+        <h3>v1.4.6 (1000127)</h3>
+        <ul>
+          <li>修复从新标签页首页（地址栏、快捷网站等）打开网页后无法点击返回按钮回到首页的问题：记录 <code>openedFromHome</code> 状态，在后退栈到达起点时重置当前标签页并返回首页。</li>
+        </ul>
+        <h3 style="margin-top: 18px;">v1.4.5 (1000126)</h3>
         <ul>
           <li>修复冷启动后主线程 <code>uvLoopTask</code> 阻塞导致「我的」「标签页」短时无响应的问题：将威胁情报库扫描与计数移至 <code>taskpool</code> 后台线程，并在 <code>AdRuleLibrary.apply()</code> 前置签名检查跳过重复读取。</li>
         </ul>

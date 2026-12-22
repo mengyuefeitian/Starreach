@@ -9,3 +9,7 @@ local.properties
 *.cer
 
 /harmony/build-profile.json5
+
+# local signing config and build-profile backups
+/harmony/.sign/
+/harmony/build-profile.json5.*

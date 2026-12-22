@@ -36,6 +36,7 @@ export class BrowserTab {
   adFilterActive: boolean = false;
   canBack: boolean = false;
   canForward: boolean = false;
+  openedFromHome: boolean = false;
   blockedThreatUrl: string = '';
   blockedThreatDomain: string = '';
   blockedThreatSource: string = '';
