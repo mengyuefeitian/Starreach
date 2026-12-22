@@ -8,7 +8,7 @@ const read = name => readFileSync(new URL(name, root), 'utf8')
 
 // 用内存版资产库跑真实的 PasswordVault；每次调用都让出一轮事件循环，好暴露先查后写的竞态
 const FAKE = `
-const records = []
+export const records = []
 const tick = () => new Promise(resolve => setTimeout(resolve, 0))
 const str = value => new TextDecoder().decode(value)
 const asset = {
@@ -86,4 +86,14 @@ test('every copy of the privacy policy and user agreement carries the effective 
       assert.match(read(path), /生效日期：2026年12月21日/, path)
     }
   }
+})
+
+test('a record that already has a same-named twin can still have its password changed', async () => {
+  const vault = await loadVault()
+  const record = id => new Map([['ALIAS', id], ['DATA_LABEL_NORMAL_1', 'https://x.example'], ['DATA_LABEL_NORMAL_2', 'a'],
+    ['DATA_LABEL_NORMAL_3', '1'], ['SECRET', JSON.stringify({ username: 'a', password: 'old' })]]
+    .map(([key, value]) => [key, new TextEncoder().encode(value)]))
+  vault.records.push(record('first'), record('second'))
+  assert.equal(await vault.updateCredential('second', 'https://x.example', { username: 'a', password: 'new' }), true)
+  assert.equal((await vault.readSecret('second')).password, 'new')
 })

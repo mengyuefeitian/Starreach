@@ -108,8 +108,10 @@ export function saveCredential(origin: string, submitted: Submitted): Promise<vo
 // 编辑已有条目；账号改成同网址下另一条时返回 false，不写入
 export function updateCredential(id: string, origin: string, submitted: Submitted): Promise<boolean> {
   return enqueue<boolean>(async (): Promise<boolean> => {
-    const existing: CredentialMeta | undefined = await findAccount(origin, submitted.username)
-    if (existing && existing.id !== id) return false
+    const same: CredentialMeta[] = (await listCredentials())
+      .filter((item: CredentialMeta) => item.origin === origin && item.username === submitted.username)
+    // 只拦“改成别人的账号名”；原本就重名的条目仍可改密码
+    if (same.length > 0 && !same.some((item: CredentialMeta) => item.id === id)) return false
     await putCredential(id, origin, submitted)
     return true
   })
