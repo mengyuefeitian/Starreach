@@ -55,3 +55,41 @@ test('every copy of the legal text describes the local password store and keeps 
     assert.match(text, /WEB_NATIVE_MESSAGING/, file)
   }
 })
+
+test('a fill is only valid on the page it was requested from', async () => {
+  const { samePage } = await load('PasswordPolicy.ets')
+  const at = { tabId: 1, origin: 'https://bank.com', version: 3 }
+  assert.equal(samePage(at, { ...at }), true)
+  assert.equal(samePage(at, { ...at, origin: 'https://evil.com' }), false)
+  assert.equal(samePage(at, { ...at, version: 4 }), false)
+  assert.equal(samePage(at, { ...at, tabId: 2 }), false)
+  const layer = read('components/PasswordLayer.ets')
+  assert.match(layer, /fillScript\(target\.origin,/)
+  assert.doesNotMatch(layer, /const origin = this\.pageOrigin/)
+})
+
+test('a password-only step does not offer to save a password already stored', async () => {
+  const { decidePrompt } = await load('PasswordPrompt.ets')
+  const known = [{ username: 'me', password: 's3' }]
+  const ask = password => decidePrompt('local', false, 'https://e.com', { username: '', password }, known, [])
+  assert.equal(ask('s3'), 'none')
+  assert.equal(ask('other'), 'save')
+})
+
+test('the save card belongs to its tab and entries can be deleted without viewing them', () => {
+  const layer = read('components/PasswordLayer.ets')
+  const browser = read('components/Browser.ets')
+  assert.match(layer, /this\.prompt && this\.prompt\.tabId === this\.visibleTab/)
+  assert.match(layer, /\.type\(secret \? InputType\.Password : InputType\.Normal\)/)
+  assert.match(layer, /onApplicationBackground/)
+  assert.match(layer, /this\.confirmDelete\(item\.id\)/)
+  assert.match(browser, /passwordFieldTabs/)
+  assert.doesNotMatch(browser, /passwordFieldTab:/)
+})
+
+test('legal text does not promise that clearing app data removes passwords', () => {
+  const root = new URL('../../', import.meta.url)
+  for (const file of ['harmony/entry/src/main/resources/rawfile/user-agreement.md', 'docs/user-agreement.md', 'docs/user-agreement.html']) {
+    assert.doesNotMatch(readFileSync(new URL(file, root), 'utf8'), /清除应用数据后无法找回/, file)
+  }
+})

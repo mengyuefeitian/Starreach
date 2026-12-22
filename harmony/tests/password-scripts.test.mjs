@@ -91,3 +91,17 @@ test('the detection script does nothing if the page changed origin before it ran
   assert.equal(p.listeners.submit, undefined)
   assert.deepEqual(p.presence, [])
 })
+
+const button = (label, type = 'button') => ({
+  target: { closest: () => ({ type, textContent: label, value: '', form: null, getAttribute: () => null }) }
+})
+
+test('only login-like buttons count as a submission, not a show-password toggle', async () => {
+  const { detectionScript } = await load('PasswordScripts.ets')
+  const p = page([['text', 'me'], ['password', 'part']])
+  p.run(detectionScript('bridge', 'tok', 'https://e.com'))
+  for (const label of ['显示密码', 'Show', '', '获取验证码']) p.listeners.click(button(label))
+  assert.equal(p.sent.length, 0)
+  for (const label of ['登录', ' Log in ', 'Sign Up', '下一步']) p.listeners.click(button(label))
+  assert.equal(p.sent.length, 4)
+})

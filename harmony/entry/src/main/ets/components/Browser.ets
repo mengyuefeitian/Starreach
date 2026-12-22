@@ -1,6 +1,6 @@
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
 import { PasswordEvents, PasswordLayer } from './PasswordLayer';
-import { needsModeNotice, originOf, parseSaveMode } from '../model/PasswordPolicy';
+import { needsModeNotice, originOf, PageRef, parseSaveMode } from '../model/PasswordPolicy';
 import { PermissionFilterChip } from './PermissionFilterChip';
 import { AdRuleLibrary, AdRuleRow } from '../model/AdRuleLibrary';
 import { SitePermission, blockSitePopup, filterSitePermissions, findSiteDecision, isCrossSitePopup, siteContentAllowed, upsertSitePermission } from '../model/SitePermissions';
@@ -119,7 +119,8 @@ export struct Browser {
   @State private wide: boolean = false;
   @State private screen: string = 'home';
   @State private passwordMode: string = 'local';
-  @State private passwordFieldTab: number = 0;
+  // 页面上有密码框的标签
+  @State private passwordFieldTabs: number[] = [];
   @State private passwordsOpen: boolean = false;
   private passwordEvents: PasswordEvents = new PasswordEvents();
   @State private panel: string = '';
@@ -433,9 +434,24 @@ export struct Browser {
     }
   }
 
-  private async fillPassword(script: string): Promise<string> {
+  private setPasswordField(tabId: number, present: boolean): void {
+    if (this.passwordFieldTabs.includes(tabId) !== present) {
+      this.passwordFieldTabs = present ? this.passwordFieldTabs.concat(tabId) :
+        this.passwordFieldTabs.filter(id => id !== tabId);
+    }
+  }
+
+  private passwordPage(): PageRef {
+    if (this.screen !== 'web') {
+      return { tabId: 0, origin: '', version: 0 };
+    }
     const tab = this.selected();
-    return tab.attached ? tab.controller.runJavaScript(script) : 'no_field';
+    return { tabId: tab.id, origin: originOf(tab.address), version: tab.navigationVersion };
+  }
+
+  private async fillPassword(tabId: number, script: string): Promise<string> {
+    const tab = this.tabs.find(item => item.id === tabId);
+    return tab?.attached ? tab.controller.runJavaScript(script) : 'no_field';
   }
 
   private save(key: string, value: string): void {
@@ -781,6 +797,9 @@ export struct Browser {
   }
 
   private releaseTabPreview(id: number): void {
+    // 所有移除标签的路径都会经过这里
+    this.passwordEvents.tabClosed(id);
+    this.setPasswordField(id, false);
     this.previewRequests.delete(id);
     this.images?.remove(this.tabs.find(tab => tab.id === id)?.preview ?? '');
   }
@@ -1211,7 +1230,6 @@ export struct Browser {
   }
 
   private closeTab(tab: BrowserTab): void {
-    this.passwordEvents.tabClosed(tab.id);
     this.releaseTabPreview(tab.id);
     this.tabs = this.tabs.filter(item => item.id !== tab.id);
     if (!this.tabs.some(item => !item.privateMode)) {
@@ -5455,11 +5473,7 @@ export struct Browser {
                 passwordMode: this.passwordMode,
                 onPasswordSubmit: (item, origin, submitted) => this.passwordEvents.submit(item.id, origin, submitted),
                 onPasswordField: (tabId, present) => {
-                  if (present) {
-                    this.passwordFieldTab = tabId;
-                  } else if (this.passwordFieldTab === tabId) {
-                    this.passwordFieldTab = 0;
-                  }
+                  this.setPasswordField(tabId, present);
                 },
                 javaScriptEnabled: this.allowSiteContent(tab.address, 'javascript'),
                 adRulesEnabled: this.adBlocking && this.adRules.some(rule => rule.enabled),
@@ -5567,7 +5581,8 @@ export struct Browser {
       }
       PasswordLayer({
         mode: this.passwordMode,
-        fieldVisible: this.screen === 'web' && this.fullscreenTab === 0 && this.passwordFieldTab === this.active && !this.panel,
+        fieldVisible: this.screen === 'web' && this.fullscreenTab === 0 && this.passwordFieldTabs.includes(this.active) && !this.panel,
+        visibleTab: this.screen === 'web' && this.fullscreenTab === 0 ? this.active : 0,
         pageOrigin: this.screen === 'web' ? originOf(this.selected().address) : '',
         textColor: this.palette() === dark ? '#F1F5F9' : '#111827',
         secondaryColor: this.palette() === dark ? '#94A3B8' : '#64748B',
@@ -5577,7 +5592,8 @@ export struct Browser {
         neverList: () => this.passwordNeverList(),
         saveNeverList: origins => this.save('password_never', JSON.stringify(origins)),
         onModeChange: mode => this.setPasswordMode(mode),
-        fill: script => this.fillPassword(script)
+        page: () => this.passwordPage(),
+        fill: (tabId, script) => this.fillPassword(tabId, script)
       });
       if (this.bookmarkPickerTarget) {
         Stack() {

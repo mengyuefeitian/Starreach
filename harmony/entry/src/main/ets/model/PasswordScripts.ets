@@ -48,7 +48,12 @@ export function detectionScript(bridge: string, token: string, origin: string): 
   document.addEventListener('click', function (event) {
     var target = event.target && event.target.closest &&
       event.target.closest('button, input[type=submit], input[type=button], [role=button]')
-    if (target && target.type !== 'reset') report(target.form || null)
+    if (!target) return
+    // 只认像登录的按钮，否则“显示密码”之类会把半截密码当成提交
+    var label = (target.textContent || target.value || target.getAttribute('aria-label') || '').trim()
+    if (/登录|登入|登陆|注册|提交|下一步|确定|确认|继续|log\\s?-?in|sign\\s?-?(in|up)|submit|continue|next/i.test(label)) {
+      report(target.form || null)
+    }
   }, true)
   var queued = false
   new MutationObserver(function () {

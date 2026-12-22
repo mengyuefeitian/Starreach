@@ -58,6 +58,8 @@ export function parseBridgeMessage(raw: string, expectedToken: string): Submitte
 export function decidePrompt(mode: string, isPrivate: boolean, origin: string, submitted: Submitted,
   known: Submitted[], never: string[]): PromptKind {
   if (mode !== 'local' || isPrivate || origin.length === 0 || never.indexOf(origin) >= 0) return 'none'
+  // 两步登录的密码页没有账号：密码已经存过就不再问
+  if (submitted.username.length === 0 && known.some((item: Submitted) => item.password === submitted.password)) return 'none'
   const same = known.find((item: Submitted) => item.username === submitted.username)
   if (!same) return 'save'
   return same.password === submitted.password ? 'none' : 'update'

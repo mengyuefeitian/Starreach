@@ -21,6 +21,17 @@ export function needsModeNotice(savedMode: string, notice: string, hasOldData: b
   return savedMode === '' && notice === '' && hasOldData
 }
 
+// 发起填充时所在的页面；认证和选账号期间页面变了就作废。
+export interface PageRef {
+  tabId: number
+  origin: string
+  version: number
+}
+
+export function samePage(a: PageRef, b: PageRef): boolean {
+  return a.tabId === b.tabId && a.origin === b.origin && a.version === b.version
+}
+
 export interface CredentialMeta {
   id: string
   origin: string

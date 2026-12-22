@@ -1,5 +1,6 @@
 // 本地密码的全部界面：保存提示、填充入口和管理面板。浏览器主界面只传入页面状态。
-import { CredentialMeta, matchCredentials, Matches, originOf } from '../model/PasswordPolicy';
+import { common, ApplicationStateChangeCallback } from '@kit.AbilityKit';
+import { CredentialMeta, matchCredentials, Matches, originOf, PageRef, samePage } from '../model/PasswordPolicy';
 import { decidePrompt, fitsSecret, PromptKind, Submitted } from '../model/PasswordPrompt';
 import { fillScript } from '../model/PasswordScripts';
 import { listCredentials, putCredential, readSecret, removeCredential, saveCredential } from '../model/PasswordVault';
@@ -19,6 +20,8 @@ class Prompt {
   username: string = '';
   password: string = '';
   update: boolean = false;
+  // 该网址下已保存的账号，用户改账号时据此区分保存和更新
+  usernames: string[] = [];
 }
 
 class Editor {
@@ -31,6 +34,8 @@ class Editor {
 @Component
 export struct PasswordLayer {
   @Prop mode: string = 'local';
+  // 当前正在显示网页的标签；不在网页或全屏时为 0
+  @Prop visibleTab: number = 0;
   @Prop fieldVisible: boolean = false;
   @Prop pageOrigin: string = '';
   @Prop textColor: string = '#111827';
@@ -42,8 +47,9 @@ export struct PasswordLayer {
   neverList: () => string[] = () => [];
   saveNeverList: (origins: string[]) => void = () => {};
   onModeChange: (mode: string) => void = () => {};
-  // 填入当前页面；返回脚本结果
-  fill: (script: string) => Promise<string> = async () => 'no_field';
+  page: () => PageRef = () => ({ tabId: 0, origin: '', version: 0 });
+  // 填入指定标签；返回脚本结果
+  fill: (tabId: number, script: string) => Promise<string> = async () => 'no_field';
 
   @State private prompt: Prompt | undefined = undefined;
   @State private items: CredentialMeta[] = [];
@@ -54,6 +60,15 @@ export struct PasswordLayer {
   @State private relatedChoices: CredentialMeta[] = [];
   @State private fillOpen: boolean = false;
   private promptTimer: number = -1;
+  private fillTarget: PageRef = { tabId: 0, origin: '', version: 0 };
+  // 切到后台就收起明文密码和账号选择
+  private appState: ApplicationStateChangeCallback = {
+    onApplicationForeground: () => {},
+    onApplicationBackground: () => {
+      this.editor = undefined;
+      this.fillOpen = false;
+    }
+  };
 
   aboutToAppear(): void {
     this.events.submit = (tabId, origin, submitted) => { void this.consider(tabId, origin, submitted); };
@@ -62,9 +77,15 @@ export struct PasswordLayer {
         this.dismiss();
       }
     };
+    this.applicationContext()?.on('applicationStateChange', this.appState);
+  }
+
+  private applicationContext(): common.ApplicationContext | undefined {
+    return (this.getUIContext().getHostContext() as common.UIAbilityContext | undefined)?.getApplicationContext();
   }
 
   aboutToDisappear(): void {
+    this.applicationContext()?.off('applicationStateChange', this.appState);
     this.dismiss();
   }
 
@@ -78,15 +99,19 @@ export struct PasswordLayer {
   }
 
   private async consider(tabId: number, origin: string, submitted: Submitted): Promise<void> {
+    // 后台标签不弹提示，免得盖住当前页面或顶掉正在等待的提示
+    if (this.page().tabId !== tabId || this.neverList().includes(origin)) {
+      return;
+    }
     try {
-      const same = (await listCredentials())
-        .filter(item => item.origin === origin && item.username === submitted.username);
+      const stored = (await listCredentials()).filter(item => item.origin === origin);
+      const same = stored.filter(item => submitted.username === '' || item.username === submitted.username);
       const known: Submitted[] = [];
       for (const item of same) {
         known.push(await readSecret(item.id));
       }
       const kind: PromptKind = decidePrompt(this.mode, false, origin, submitted, known, this.neverList());
-      if (kind === 'none') {
+      if (kind === 'none' || this.page().tabId !== tabId) {
         return;
       }
       this.dismiss();
@@ -96,6 +121,7 @@ export struct PasswordLayer {
       next.username = submitted.username;
       next.password = submitted.password;
       next.update = kind === 'update';
+      next.usernames = stored.map(item => item.username);
       this.prompt = next;
       this.promptTimer = setTimeout(() => this.dismiss(), PROMPT_TIMEOUT_MS);
     } catch {
@@ -149,13 +175,18 @@ export struct PasswordLayer {
   }
 
   private async openFill(): Promise<void> {
-    const origin = this.pageOrigin;
-    if (!origin || !(await verifyOwner())) {
-      this.toast(origin ? '未通过身份验证，请确认已设置锁屏密码' : '此页面不支持填充');
+    const target = this.page();
+    if (!target.origin || !(await verifyOwner())) {
+      this.toast(target.origin ? '未通过身份验证，请确认已设置锁屏密码' : '此页面不支持填充');
       return;
     }
     try {
-      const found: Matches = matchCredentials(await listCredentials(), origin);
+      const found: Matches = matchCredentials(await listCredentials(), target.origin);
+      if (!samePage(target, this.page())) {
+        this.toast('页面已跳转，未填充');
+        return;
+      }
+      this.fillTarget = target;
       if (found.exact.length + found.related.length === 0) {
         this.toast('没有保存此网站的账号');
         return;
@@ -169,11 +200,15 @@ export struct PasswordLayer {
   }
 
   private async fillWith(item: CredentialMeta): Promise<void> {
-    const origin = this.pageOrigin;
+    const target = this.fillTarget;
     this.fillOpen = false;
     try {
       const secret = await readSecret(item.id);
-      const result = await this.fill(fillScript(origin, secret.username, secret.password));
+      if (!samePage(target, this.page())) {
+        this.toast('页面已跳转，未填充');
+        return;
+      }
+      const result = await this.fill(target.tabId, fillScript(target.origin, secret.username, secret.password));
       if (!result.includes('filled')) {
         this.toast(result.includes('origin_mismatch') ? '页面已跳转，未填充' : '没有找到密码输入框');
       }
@@ -185,7 +220,7 @@ export struct PasswordLayer {
   private confirmRelated(item: CredentialMeta): void {
     this.getUIContext().showAlertDialog({
       title: '填充到不同的网址？',
-      message: `这条密码保存于 ${item.origin}，当前页面是 ${this.pageOrigin}。`,
+      message: `这条密码保存于 ${item.origin}，当前页面是 ${this.fillTarget.origin}。`,
       primaryButton: { value: '取消', action: () => {} },
       secondaryButton: { value: '仍要填充', action: () => { void this.fillWith(item); } }
     });
@@ -256,11 +291,12 @@ export struct PasswordLayer {
   }
 
   @Builder
-  private field(label: string, value: string, enabled: boolean, onChange: (value: string) => void) {
+  private field(label: string, value: string, enabled: boolean, onChange: (value: string) => void,
+    secret: boolean) {
     Column({ space: 4 }) {
       Text(label).fontSize(12).fontColor(this.secondaryColor);
       TextInput({ text: value }).fontColor(this.textColor).enabled(enabled).enableAutoFill(false)
-        .onChange(onChange);
+        .type(secret ? InputType.Password : InputType.Normal).onChange(onChange);
     }.alignItems(HorizontalAlign.Start).width('100%');
   }
 
@@ -286,9 +322,9 @@ export struct PasswordLayer {
     Scroll() {
       Column({ space: 8 }) {
         if (this.editor) {
-          this.field('网址', this.editor.site, this.editor.id === '', value => { this.editor!.site = value; });
-          this.field('账号', this.editor.username, true, value => { this.editor!.username = value; });
-          this.field('密码', this.editor.password, true, value => { this.editor!.password = value; });
+          this.field('网址', this.editor.site, this.editor.id === '', value => { this.editor!.site = value; }, false);
+          this.field('账号', this.editor.username, true, value => { this.editor!.username = value; }, false);
+          this.field('密码', this.editor.password, true, value => { this.editor!.password = value; }, true);
           Button('保存').width('100%').onClick(() => { void this.commitEditor(); });
           if (this.editor.id) {
             Button('删除').width('100%').backgroundColor('#E5484D')
@@ -309,11 +345,15 @@ export struct PasswordLayer {
             Text('还没有保存的密码').fontSize(14).fontColor(this.secondaryColor).padding(16);
           }
           ForEach(this.items, (item: CredentialMeta) => {
-            Column({ space: 2 }) {
-              Text(item.origin.replace('https://', '')).fontSize(15).fontColor(this.textColor);
-              Text(item.username).fontSize(12).fontColor(this.secondaryColor);
-            }.alignItems(HorizontalAlign.Start).width('100%').padding({ top: 8, bottom: 8 })
-            .onClick(() => { void this.edit(item); });
+            Row() {
+              Column({ space: 2 }) {
+                Text(item.origin.replace('https://', '')).fontSize(15).fontColor(this.textColor);
+                Text(item.username).fontSize(12).fontColor(this.secondaryColor);
+              }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 8, bottom: 8 })
+              .onClick(() => { void this.edit(item); });
+              // 删除不需要验证身份：没设锁屏密码的人也要能清掉
+              Button('删除').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => this.confirmDelete(item.id));
+            }.width('100%');
           }, (item: CredentialMeta) => item.id + ':' + item.updatedAt);
           if (this.never.length > 0) {
             Text('不再询问的网站').fontSize(13).fontColor(this.secondaryColor).width('100%').margin({ top: 12 });
@@ -362,13 +402,16 @@ export struct PasswordLayer {
           title: { title: '选择账号' }, height: SheetSize.MEDIUM, backgroundColor: this.surface,
           onDisappear: () => { this.fillOpen = false; }
         });
-      if (this.prompt) {
+      if (this.prompt && this.prompt.tabId === this.visibleTab) {
         Column({ space: 8 }) {
           Text(this.prompt.update ? '更新已保存的密码？' : '保存密码？').fontSize(16).fontWeight(FontWeight.Bold)
             .fontColor(this.textColor);
           Text(this.prompt.origin.replace('https://', '')).fontSize(12).fontColor(this.secondaryColor);
           TextInput({ text: this.prompt.username, placeholder: '账号' }).fontColor(this.textColor)
-            .enableAutoFill(false).onChange(value => { this.prompt!.username = value; });
+            .enableAutoFill(false).onChange(value => {
+            this.prompt!.username = value;
+            this.prompt!.update = this.prompt!.usernames.includes(value.trim());
+          });
           Row({ space: 8 }) {
             Button('此网站不再询问').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => this.neverForSite());
             Blank();
