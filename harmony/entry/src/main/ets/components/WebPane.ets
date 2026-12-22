@@ -212,22 +212,14 @@ export struct WebPane {
   onDownloadChange: (item: webview.WebDownloadItem, status: string) => void = () => {};
   private readonly downloadDelegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
 
-  private readonly blockedResources: Set<string> = new Set();
-
   private reportAdsBlocked(details: AdsBlockedDetails): void {
     if (!shouldAcceptAdBlockReport(this.adBlocking, details.url, this.tab.address, this.tab.progress < 100)) {
       return;
     }
-    const firstSeen = details.adsBlocked.filter(address => {
-      if (!address || this.blockedResources.has(address)) {
-        return false;
-      }
-      this.blockedResources.add(address);
-      return true;
-    });
-    if (firstSeen.length) {
+    const batch = Array.from(new Set(details.adsBlocked.filter(address => !!address)));
+    if (batch.length) {
       const reportUrl = isWebAddress(details.url) ? details.url : this.tab.address;
-      this.onAdsBlocked(this.tab, { url: reportUrl, adsBlocked: firstSeen });
+      this.onAdsBlocked(this.tab, { url: reportUrl, adsBlocked: batch });
     }
   }
 
@@ -364,7 +356,6 @@ export struct WebPane {
         this.tab.navigationVersion++;
         this.tab.adsBlocked = 0;
         this.tab.adsHidden = 0;
-        this.blockedResources.clear();
         if (isWebAddress(event.url)) {
           this.tab.address = event.url;
           this.tab.title = event.url;
@@ -468,7 +459,6 @@ export struct WebPane {
         this.tab.adFilterActive = false;
         this.tab.adsBlocked = 0;
         this.tab.adsHidden = 0;
-        this.blockedResources.clear();
         this.onFullscreenExit(this.tab);
         this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
         this.tab.rendererExited = true;

@@ -290,6 +290,7 @@ test('native ad block reports persist lifetime totals across all categories incl
   const data = source('model/BrowserData.ets')
   assert.match(pane, /\.onAdsBlocked\(/)
   assert.match(pane, /shouldAcceptAdBlockReport\(/)
+  assert.doesNotMatch(pane, /blockedResources/)
   assert.match(browser, /details\.adsBlocked\.length/)
   assert.match(browser, /this\.choose\('adReport'\)/)
   assert.match(browser, /累计已拦截次数/)
