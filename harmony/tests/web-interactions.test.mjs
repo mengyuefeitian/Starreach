@@ -212,10 +212,10 @@ test('WebPane permits pinch zoom even when the page restricts viewport scaling',
   assert.match(pane, /\.forceEnableZoom\(true\)/)
 })
 
-test('WebPane uses native autofill and content protection with persisted browser preferences', () => {
+test('WebPane gates native autofill and applies content protection with persisted browser preferences', () => {
   const pane = source('components/WebPane.ets')
   const browser = source('components/Browser.ets')
-  assert.match(pane, /\.enableAutoFill\(!this\.tab\.privateMode\)/)
+  assert.match(pane, /\.enableAutoFill\(this\.passwordMode === 'system' && !this\.tab\.privateMode\)/)
   assert.match(pane, /\.enableIntelligentTrackingPrevention\(this\.trackingProtection\)/)
   assert.match(pane, /\.enableAdsBlock\(this\.adBlocking\)/)
   assert.match(browser, /read\('tracking_protection', 'true'\)/)

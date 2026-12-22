@@ -26,6 +26,21 @@ function chosenPassword(passwords: string[]): string {
   return ''
 }
 
+function encodes(submitted: Submitted): boolean {
+  try {
+    // 孤立代理项无法编码保存，utf8Length 会抛错
+    return utf8Length(JSON.stringify(submitted)) <= MAX_SECRET_BYTES &&
+      utf8Length(submitted.username) + utf8Length(submitted.password) <= MAX_SECRET_BYTES
+  } catch (error) {
+    return false
+  }
+}
+
+// 能否作为一条记录保存：账号和密码都非空且不超过单条上限
+export function fitsSecret(submitted: Submitted): boolean {
+  return submitted.username.length > 0 && submitted.password.length > 0 && encodes(submitted)
+}
+
 export function parseBridgeMessage(raw: string, expectedToken: string): Submitted | null {
   try {
     const message = JSON.parse(raw) as BridgeMessage
@@ -34,11 +49,7 @@ export function parseBridgeMessage(raw: string, expectedToken: string): Submitte
       !message.passwords.every((item: string) => typeof item === 'string')) return null
     const password: string = chosenPassword(message.passwords)
     const result: Submitted = { username: message.username.trim(), password: password }
-    if (password.length === 0 || utf8Length(JSON.stringify(result)) > MAX_SECRET_BYTES ||
-      utf8Length(result.username) + utf8Length(password) > MAX_SECRET_BYTES) return null
-    // 孤立代理项无法编码保存
-    encodeURIComponent(result.username + password)
-    return result
+    return password.length > 0 && encodes(result) ? result : null
   } catch (error) {
     return null
   }

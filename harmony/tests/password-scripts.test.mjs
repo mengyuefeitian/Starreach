@@ -63,8 +63,8 @@ test('a submit produces a message the native side accepts', async () => {
   const { detectionScript } = await load('PasswordScripts.ets')
   const { parseBridgeMessage } = await load('PasswordPrompt.ets')
   const p = page([['search', 'q'], ['text', 'me'], ['password', 's3cret']])
-  p.run(detectionScript('bridge', 'tok'))
-  p.run(detectionScript('bridge', 'tok'))
+  p.run(detectionScript('bridge', 'tok', 'https://e.com'))
+  p.run(detectionScript('bridge', 'tok', 'https://e.com'))
   assert.deepEqual(p.presence, [true])
   p.listeners.submit({ target: null })
   assert.equal(p.sent.length, 1)
@@ -74,7 +74,7 @@ test('a submit produces a message the native side accepts', async () => {
 test('enter in a password field reports, other keys and empty fields do not', async () => {
   const { detectionScript } = await load('PasswordScripts.ets')
   const p = page([['text', 'me'], ['password', '']])
-  p.run(detectionScript('bridge', 'tok'))
+  p.run(detectionScript('bridge', 'tok', 'https://e.com'))
   p.listeners.keydown({ key: 'Enter', target: p.inputs[1] })
   assert.equal(p.sent.length, 0)
   p.inputs[1].value = 'x'
@@ -82,4 +82,12 @@ test('enter in a password field reports, other keys and empty fields do not', as
   assert.equal(p.sent.length, 0)
   p.listeners.keydown({ key: 'Enter', target: p.inputs[1] })
   assert.equal(p.sent.length, 1)
+})
+
+test('the detection script does nothing if the page changed origin before it ran', async () => {
+  const { detectionScript } = await load('PasswordScripts.ets')
+  const p = page([['text', 'me'], ['password', 'x']], 'https://evil.test')
+  p.run(detectionScript('bridge', 'tok', 'https://e.com'))
+  assert.equal(p.listeners.submit, undefined)
+  assert.deepEqual(p.presence, [])
 })

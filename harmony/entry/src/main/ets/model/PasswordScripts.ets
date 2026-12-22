@@ -13,8 +13,10 @@ const HELPERS: string = `
   }
 `
 
-export function detectionScript(bridge: string, token: string): string {
+// origin 是签发令牌时的页面来源：脚本真正执行时页面若已换走，什么都不做。
+export function detectionScript(bridge: string, token: string, origin: string): string {
   return `(function () {
+  if (location.origin !== ${JSON.stringify(origin)}) return
   var key = '__starreachPasswords'
   if (window[key]) return
   window[key] = true

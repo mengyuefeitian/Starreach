@@ -9,6 +9,31 @@ import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
+import { originOf } from '../model/PasswordPolicy';
+import { parseBridgeMessage, Submitted } from '../model/PasswordPrompt';
+import { detectionScript } from '../model/PasswordScripts';
+import { util } from '@kit.ArkTS';
+
+const PASSWORD_BRIDGE: string = 'starreachPasswordBridge';
+
+// 网页只能调用这两个方法；没有本页令牌的调用一律丢弃。
+class PasswordBridge {
+  private onSubmit: (raw: string) => void;
+  private onPresence: (token: string, present: boolean) => void;
+
+  constructor(onSubmit: (raw: string) => void, onPresence: (token: string, present: boolean) => void) {
+    this.onSubmit = onSubmit;
+    this.onPresence = onPresence;
+  }
+
+  submit(raw: string): void {
+    this.onSubmit(raw);
+  }
+
+  hasPassword(token: string, present: boolean): void {
+    this.onPresence(token, present);
+  }
+}
 
 @Component
 export struct WebPane {
@@ -26,6 +51,43 @@ export struct WebPane {
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
+  @Prop passwordMode: string = 'local';
+  onPasswordSubmit: (tab: BrowserTab, origin: string, submitted: Submitted) => void = () => {};
+  onPasswordField: (tabId: number, present: boolean) => void = () => {};
+  // 令牌 -> 签发时的页面来源
+  private passwordTokens: Map<string, string> = new Map();
+  private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
+
+  aboutToAppear(): void {
+    this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, present) => {
+      if (this.passwordTokens.has(token)) {
+        this.onPasswordField(this.tab.id, present === true);
+      }
+    });
+  }
+
+  private receivePassword(raw: string): void {
+    this.passwordTokens.forEach((origin: string, token: string) => {
+      const submitted = parseBridgeMessage(raw, token);
+      if (submitted) {
+        this.onPasswordSubmit(this.tab, origin, submitted);
+      }
+    });
+  }
+
+  private injectPasswordScript(address: string): void {
+    const origin = originOf(address);
+    if (this.passwordMode !== 'local' || this.tab.privateMode || !origin) {
+      return;
+    }
+    const token = util.generateRandomUUID();
+    this.passwordTokens.set(token, origin);
+    // 单页应用重复触发时旧令牌仍在用，只保留最近几个
+    if (this.passwordTokens.size > 8) {
+      this.passwordTokens.delete(this.passwordTokens.keys().next().value);
+    }
+    void this.tab.controller.runJavaScript(detectionScript(PASSWORD_BRIDGE, token, origin)).catch(() => {});
+  }
 
   private interceptNavigation(request: WebResourceRequest): boolean {
     if (!request.isMainFrame()) {
@@ -314,7 +376,8 @@ export struct WebPane {
       .forceDarkAccess(this.pageDark && this.forceDark)
       .zoomAccess(true)
       .forceEnableZoom(true)
-      .enableAutoFill(!this.tab.privateMode)
+      .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
+      .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'hasPassword'], controller: this.tab.controller })
       .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
       .domStorageAccess(true)
       .geolocationAccess(true)
@@ -366,6 +429,7 @@ export struct WebPane {
         this.tab.rendererExited = false;
         this.tab.loadStopped = false;
         this.tab.progress = 0;
+        this.onPasswordField(this.tab.id, false);
         this.onNavigating(this.tab);
         this.updateNavigation();
       })
@@ -396,6 +460,7 @@ export struct WebPane {
           }
           this.updateConnection();
           this.onLoaded(this.tab);
+          this.injectPasswordScript(event.url);
           if (this.adBlocking && this.activePage) {
             this.countAdSlots();
           }

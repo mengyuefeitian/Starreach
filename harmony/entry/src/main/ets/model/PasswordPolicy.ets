@@ -16,6 +16,11 @@ export function originOf(url: string): string {
   return `https://${parts[1]}${port}`
 }
 
+// 只提示升级上来、且从未选过保存位置的用户
+export function needsModeNotice(savedMode: string, notice: string, hasOldData: boolean): boolean {
+  return savedMode === '' && notice === '' && hasOldData
+}
+
 export interface CredentialMeta {
   id: string
   origin: string

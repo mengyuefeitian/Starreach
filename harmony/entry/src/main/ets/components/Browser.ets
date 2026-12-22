@@ -1,4 +1,6 @@
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
+import { PasswordEvents, PasswordLayer } from './PasswordLayer';
+import { needsModeNotice, originOf, parseSaveMode } from '../model/PasswordPolicy';
 import { PermissionFilterChip } from './PermissionFilterChip';
 import { AdRuleLibrary, AdRuleRow } from '../model/AdRuleLibrary';
 import { SitePermission, blockSitePopup, filterSitePermissions, findSiteDecision, isCrossSitePopup, siteContentAllowed, upsertSitePermission } from '../model/SitePermissions';
@@ -116,6 +118,10 @@ export struct Browser {
   @State private forceDarkWeb: boolean = false;
   @State private wide: boolean = false;
   @State private screen: string = 'home';
+  @State private passwordMode: string = 'local';
+  @State private passwordFieldTab: number = 0;
+  @State private passwordsOpen: boolean = false;
+  private passwordEvents: PasswordEvents = new PasswordEvents();
   @State private panel: string = '';
   @State private tabs: BrowserTab[] = [new BrowserTab(1, false)];
   @State private active: number = 1;
@@ -296,6 +302,7 @@ export struct Browser {
       this.bookmarks = JSON.parse(this.data.read('bookmarks', '[]')) as PageRecord[];
       this.lastBookmarkFolder = this.data.read('last_bookmark_folder', '');
       this.sites = JSON.parse(this.data.read('sites', JSON.stringify(shortcuts))) as Shortcut[];
+      this.loadPasswordMode();
       this.applyTheme(this.theme);
       this.openPendingBrowserLink();
       this.refreshDefaultBrowser();
@@ -393,6 +400,42 @@ export struct Browser {
 
   private toast(message: string): void {
     this.getUIContext().getPromptAction().showToast({ message });
+  }
+
+  private loadPasswordMode(): void {
+    const saved = this.data?.read('password_save_mode', '') ?? '';
+    this.passwordMode = parseSaveMode(saved);
+    const hasOldData = this.history.length + this.bookmarks.length > 0;
+    if (!needsModeNotice(saved, this.data?.read('password_mode_notice', '') ?? '', hasOldData)) {
+      this.save('password_mode_notice', 'shown');
+      return;
+    }
+    this.getUIContext().showAlertDialog({
+      title: '密码改为本地保存',
+      message: '星域现在默认把网站密码加密保存在本机。之前保存在系统密码保险箱里的密码不会迁移，如需继续使用请改选系统密码保险箱。',
+      autoCancel: false,
+      primaryButton: { value: '使用系统密码保险箱', action: () => { this.setPasswordMode('system'); } },
+      secondaryButton: { value: '知道了', action: () => {} }
+    });
+    this.save('password_mode_notice', 'shown');
+  }
+
+  private setPasswordMode(mode: string): void {
+    this.passwordMode = parseSaveMode(mode);
+    this.save('password_save_mode', this.passwordMode);
+  }
+
+  private passwordNeverList(): string[] {
+    try {
+      return JSON.parse(this.data?.read('password_never', '[]') ?? '[]') as string[];
+    } catch {
+      return [];
+    }
+  }
+
+  private async fillPassword(script: string): Promise<string> {
+    const tab = this.selected();
+    return tab.attached ? tab.controller.runJavaScript(script) : 'no_field';
   }
 
   private save(key: string, value: string): void {
@@ -1168,6 +1211,7 @@ export struct Browser {
   }
 
   private closeTab(tab: BrowserTab): void {
+    this.passwordEvents.tabClosed(tab.id);
     this.releaseTabPreview(tab.id);
     this.tabs = this.tabs.filter(item => item.id !== tab.id);
     if (!this.tabs.some(item => !item.privateMode)) {
@@ -3208,6 +3252,20 @@ export struct Browser {
         .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 60, endMargin: 14 });
 
         ListItemGroup({ header: this.settingsHeading('账号与应用') }) {
+          ListItem() {
+            PreferenceChoice({
+              label: '密码与自动填充',
+              detail: this.passwordMode === 'system' ? '系统密码保险箱' : '仅本地保存',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.key'),
+              iconBg: this.palette() === dark ? '#29F59E0B' : '#18F59E0B',
+              iconColor: this.palette() === dark ? '#FCD34D' : '#B45309',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.passwordsOpen = true; }
+            });
+          }
           ListItem() {
             PreferenceChoice({
               label: '多设备同步',
@@ -5394,6 +5452,15 @@ export struct Browser {
             ForEach(this.tabs.filter(tab => tab.source), (tab: BrowserTab) => {
               WebPane({ tab: tab, fullscreen: this.fullscreenTab === tab.id, pageDark: this.palette() === dark, forceDark: this.forceDarkWeb && this.palette() === dark,
                 trackingProtection: this.trackingProtection,
+                passwordMode: this.passwordMode,
+                onPasswordSubmit: (item, origin, submitted) => this.passwordEvents.submit(item.id, origin, submitted),
+                onPasswordField: (tabId, present) => {
+                  if (present) {
+                    this.passwordFieldTab = tabId;
+                  } else if (this.passwordFieldTab === tabId) {
+                    this.passwordFieldTab = 0;
+                  }
+                },
                 javaScriptEnabled: this.allowSiteContent(tab.address, 'javascript'),
                 adRulesEnabled: this.adBlocking && this.adRules.some(rule => rule.enabled),
                 adBlocking: this.adBlocking && this.adRules.some(rule => rule.enabled) &&
@@ -5498,6 +5565,20 @@ export struct Browser {
           .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
           .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
       }
+      PasswordLayer({
+        mode: this.passwordMode,
+        fieldVisible: this.screen === 'web' && this.fullscreenTab === 0 && this.passwordFieldTab === this.active && !this.panel,
+        pageOrigin: this.screen === 'web' ? originOf(this.selected().address) : '',
+        textColor: this.palette() === dark ? '#F1F5F9' : '#111827',
+        secondaryColor: this.palette() === dark ? '#94A3B8' : '#64748B',
+        surface: this.palette() === dark ? '#161F38' : '#FFFFFF',
+        open: $passwordsOpen,
+        events: this.passwordEvents,
+        neverList: () => this.passwordNeverList(),
+        saveNeverList: origins => this.save('password_never', JSON.stringify(origins)),
+        onModeChange: mode => this.setPasswordMode(mode),
+        fill: script => this.fillPassword(script)
+      });
       if (this.bookmarkPickerTarget) {
         Stack() {
           Stack().width('100%').height('100%').backgroundColor(this.palette().background)
