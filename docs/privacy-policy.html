@@ -274,7 +274,7 @@
 <li><strong>使用浏览功能前需要通过华为账号授权登录。</strong> 本应用在设备上保存登录记录。你可以选择是否授权昵称和头像。</li>
 <li><strong>浏览历史、书签、标签和网页预览主要保存在本机。</strong> 无痕标签使用独立的网站会话，但本应用仍会在本机保留无痕浏览历史、标签及其预览。你可以通过标签管理和清除浏览数据分别处理这些记录。</li>
 <li><strong>访问网页和搜索会向相应网站发送请求。</strong> 你直接提交给网站的信息，以及网站自身的 Cookie 和其他数据处理，适用相应服务提供方的规则。</li>
-<li><strong>网站请求摄像头、麦克风或定位时</strong>，本应用根据你设置的权限规则处理，并在允许访问前取得相应授权。网页密码的保存和填充由鸿蒙系统密码保险箱处理。</li>
+<li><strong>网站请求摄像头、麦克风或定位时</strong>，本应用根据你设置的权限规则处理，并在允许访问前取得相应授权。网页密码默认加密保存在本机，你也可以在设置中改用鸿蒙系统密码保险箱。</li>
 </ul>
 <h2>1. 我们如何处理个人信息</h2>
 <h3>1.1 华为账号登录和个人资料</h3>
@@ -293,7 +293,7 @@
 </tbody></table></div>
 <h3>1.3 无痕浏览和网站密码</h3>
 <p>无痕标签使用与普通标签分开的 ArkWeb 网站会话。<strong>星域自身仍会在本机保存无痕浏览历史、已打开的无痕标签和页面预览。</strong> 网站仍可收到你访问该网站时的网络请求。</p>
-<p>当前版本在普通标签中使用系统密码保险箱支持的网站密码保存与填充。系统按网页及设备条件提示你确认保存或进行身份验证。本应用没有单独的网站密码库，无痕标签关闭本应用启用的自动填充。管理系统保险箱内的密码请使用鸿蒙系统提供的入口。 <a href="https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/arkweb-access-password-safe/" target="_blank" rel="noopener noreferrer">ArkWeb 接入密码保险箱</a> 此外，本应用申请 Web 本地通信权限（<code>ohos.permission.WEB_NATIVE_MESSAGING</code>），用于与「星枢令」应用进行本地通信，以支持自动填充密码和将密码保存至星枢令。</p>
+<p>你可以在“设置 → 密码与自动填充”选择保存位置。默认“仅本地保存”：在普通标签提交登录表单时，本应用询问你是否保存；经你确认后，网址、账号和密码加密保存在本机（使用系统通用密钥库与关键资产存储），不上传给开发者。为实现该功能，本应用会在网页中读取登录表单的账号和密码输入框。填充和查看已保存的密码前需要通过人脸、指纹或锁屏密码验证。选择“系统密码保险箱”时，保存和填充由系统按其规则处理。无痕标签不保存也不填充密码。 <a href="https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/arkweb-access-password-safe/" target="_blank" rel="noopener noreferrer">ArkWeb 接入密码保险箱</a> 此外，本应用申请 Web 本地通信权限（<code>ohos.permission.WEB_NATIVE_MESSAGING</code>），用于与「星枢令」应用进行本地通信，以支持自动填充密码和将密码保存至星枢令。</p>
 <h2>2. 设备权限和文件授权</h2>
 <div class="table-wrap"><table>
 <thead><tr><th>权限或授权</th><th>用途与控制方式</th></tr></thead>
@@ -303,6 +303,7 @@
 <tr><td data-label="权限或授权">摄像头（<code>ohos.permission.CAMERA</code>）</td><td data-label="用途与控制方式">支持网站发起的摄像头请求。只有符合应用权限策略并经你确认及系统授权后，才会交由请求网站使用。</td></tr>
 <tr><td data-label="权限或授权">麦克风（<code>ohos.permission.MICROPHONE</code>）</td><td data-label="用途与控制方式">支持网站发起的麦克风请求。授权条件与摄像头相同。</td></tr>
 <tr><td data-label="权限或授权">位置（<code>ohos.permission.LOCATION</code>、<code>ohos.permission.APPROXIMATELY_LOCATION</code>）</td><td data-label="用途与控制方式">支持网站请求你的位置。根据系统授权，可能涉及精确位置或大致位置。位置仅用于符合你已授权规则的网站请求，拒绝后网站的位置相关功能可能无法使用。</td></tr>
+<tr><td data-label="权限或授权">生物识别（<code>ohos.permission.ACCESS_BIOMETRIC</code>）</td><td data-label="用途与控制方式">在填充或查看已保存的密码前验证是你本人。验证由系统完成，本应用不获取人脸或指纹信息。</td></tr>
 <tr><td data-label="权限或授权">Web 本地通信（<code>ohos.permission.WEB_NATIVE_MESSAGING</code>）</td><td data-label="用途与控制方式">允许应用使用 Web 本地通信能力，用于与「星枢令」应用互相通信，实现自动填充密码和保存密码到星枢令。</td></tr>
 <tr><td data-label="权限或授权">文件选择器</td><td data-label="用途与控制方式">你使用“保存到文件”时，由系统授予所选位置的文件访问权限，用于写入该下载文件。</td></tr>
 </tbody></table></div>
@@ -321,7 +322,7 @@
 <ul>
 <li><strong>登录和资料</strong>：可在星域设置中退出登录，移除本机登录记录及账号资料缓存。退出星域不会注销你的华为账号，也不会清空本机浏览数据。你可以通过华为账号提供的授权管理方式撤回相关授权。</li>
 <li><strong>本机浏览数据</strong>：可在书签、历史及标签管理中查看或移除相应记录。可在“隐私与安全 → 清除浏览数据”分别选择浏览历史、缓存、Cookie 或网站本地存储。关闭标签或清除浏览记录各有其作用，清除历史不会自动关闭标签。</li>
-<li><strong>网站权限和系统密码</strong>：可按第 2 节调整设备权限，通过鸿蒙系统密码保险箱管理已保存的密码。</li>
+<li><strong>网站权限和系统密码</strong>：可按第 2 节调整设备权限，在“设置 → 密码与自动填充”查看、修改或删除本机保存的密码；系统保险箱内的密码请通过鸿蒙系统管理。</li>
 <li><strong>清除应用数据</strong>：可通过系统清除应用数据或卸载应用移除应用沙箱内的数据。已保存到你选定位置的文件、系统保险箱记录及网站侧保存的信息需要在对应位置另行管理。</li>
 <li><strong>其他权利</strong>：可以通过第 8 节联系方式提出查阅、复制、更正、删除或撤回同意等请求。为保护你的信息，我们可能先核实身份，并在法定期限内处理。网站自身保留的信息，请向相应网站提出请求。</li>
 </ul>

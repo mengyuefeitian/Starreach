@@ -39,3 +39,19 @@ test('taps on the save card and fill button do not fall through to the page', ()
   // Block 会让卡片里的按钮收不到点击
   assert.doesNotMatch(layer, /HitTestMode\.Block/)
 })
+
+test('every copy of the legal text describes the local password store and keeps the messaging permission', () => {
+  const root = new URL('../../', import.meta.url)
+  for (const file of ['harmony/entry/src/main/resources/rawfile/privacy-policy.md', 'docs/privacy-policy.md', 'docs/privacy-policy.html']) {
+    const text = readFileSync(new URL(file, root), 'utf8')
+    assert.doesNotMatch(text, /本应用没有单独的网站密码库/, file)
+    assert.match(text, /加密保存在本机/, file)
+    assert.match(text, /ACCESS_BIOMETRIC/, file)
+    assert.match(text, /WEB_NATIVE_MESSAGING/, file)
+  }
+  for (const file of ['harmony/entry/src/main/resources/rawfile/user-agreement.md', 'docs/user-agreement.md', 'docs/user-agreement.html']) {
+    const text = readFileSync(new URL(file, root), 'utf8')
+    assert.match(text, /加密保存在本机/, file)
+    assert.match(text, /WEB_NATIVE_MESSAGING/, file)
+  }
+})
