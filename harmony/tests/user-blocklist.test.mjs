@@ -57,3 +57,14 @@ test('applies short debounce only to transient HTTP 503 and recoverable network 
   assert.equal(transientErrorDelayMs(false, -7), 250)
   assert.equal(transientErrorDelayMs(false, -105), 0)
 })
+
+test('suppresses native error overlay for Cloudflare challenge HTTP responses', async () => {
+  const { isChallengeHttpError } = await loadCompat()
+  assert.equal(isChallengeHttpError(403, [{ headerKey: 'cf-mitigated', headerValue: 'challenge' }], 'text/html'), true)
+  assert.equal(isChallengeHttpError(429, [{ headerKey: 'CF-Mitigated', headerValue: 'challenge' }], 'text/html'), true)
+  assert.equal(isChallengeHttpError(503, [{ headerKey: 'server', headerValue: 'cloudflare' }], 'text/html; charset=UTF-8'), true)
+  assert.equal(isChallengeHttpError(403, [{ headerKey: 'cf-ray', headerValue: 'abc123-PDX' }], 'text/html'), true)
+  assert.equal(isChallengeHttpError(403, [{ headerKey: 'server', headerValue: 'cloudflare' }], 'application/json'), false)
+  assert.equal(isChallengeHttpError(403, [{ headerKey: 'server', headerValue: 'nginx' }], 'text/html'), false)
+  assert.equal(isChallengeHttpError(404, [{ headerKey: 'server', headerValue: 'cloudflare' }], 'text/html'), false)
+})

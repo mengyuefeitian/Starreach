@@ -39,6 +39,28 @@ export function shouldDisplayHttpError(mainFrame: boolean, requestUrl: string, p
   });
 }
 
+export function isChallengeHttpError(status: number, headers: HttpRequestHeader[] = [], mimeType: string = ''): boolean {
+  if (status !== 403 && status !== 429 && status !== 503) {
+    return false;
+  }
+  const hasMitigatedChallenge = headers.some(header =>
+    header.headerKey.toLowerCase() === 'cf-mitigated' && /challenge/i.test(header.headerValue));
+  if (hasMitigatedChallenge) {
+    return true;
+  }
+  if (status === 403 || status === 503) {
+    const isHtml = !mimeType || /text\/html|application\/xhtml\+xml/i.test(mimeType);
+    const isCloudflare = headers.some(header => {
+      const name = header.headerKey.toLowerCase();
+      return (name === 'server' && /cloudflare/i.test(header.headerValue)) || name === 'cf-ray';
+    });
+    if (isHtml && isCloudflare) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function transientErrorDelayMs(isHttpError: boolean, code: number): number {
   if (isHttpError && code === 503) {
     return 450;

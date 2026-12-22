@@ -1,7 +1,7 @@
 import { blockSiteNavigation } from '../model/SitePermissions';
 import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
 import { shouldAcceptAdBlockReport } from '../model/AdBlockStats';
-import { shouldDisplayHttpError, transientErrorDelayMs } from '../model/BrowserCompatibility';
+import { isChallengeHttpError, shouldDisplayHttpError, transientErrorDelayMs } from '../model/BrowserCompatibility';
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
@@ -440,6 +440,10 @@ export struct WebPane {
         if (event.request.isMainFrame() && !this.tab.error &&
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
           const status = event.response.getResponseCode();
+          if (isChallengeHttpError(status, event.response.getResponseHeader(), event.response.getResponseMimeType())) {
+            this.clearPendingError();
+            return;
+          }
           this.schedulePageError('网站返回错误 ' + status, 0, false, transientErrorDelayMs(true, status));
         }
       })
