@@ -1,6 +1,8 @@
 // 本地密码的全部界面：保存提示、填充入口和管理面板。浏览器主界面只传入页面状态。
 import { common, ApplicationStateChangeCallback } from '@kit.AbilityKit';
-import { CredentialMeta, matchCredentials, Matches, originOf, PageRef, samePage } from '../model/PasswordPolicy';
+import {
+  anchorButton, Area, CredentialMeta, Field, matchCredentials, Matches, originOf, PageRef, Point, samePage, Size
+} from '../model/PasswordPolicy';
 import { decidePrompt, fitsSecret, PromptKind, Submitted } from '../model/PasswordPrompt';
 import { fillScript } from '../model/PasswordScripts';
 import { listCredentials, readSecret, removeCredential, saveCredential, updateCredential } from '../model/PasswordVault';
@@ -15,8 +17,22 @@ import {
 } from '../model/SharedVault';
 
 const PROMPT_TIMEOUT_MS: number = 120_000;
+const FILL_WIDTH: number = 96;
+const FILL_HEIGHT: number = 36;
+const LAYER_ID: string = 'passwordLayer';
 const UNREADABLE: string = '无法读取已保存的密码';
 const NOT_SHARED: string = '请打开星枢令，开启安全验证和“与星域共享密码”';
+
+// 某个标签里正聚焦的可填充输入框
+export class FieldAnchor {
+  tabId: number;
+  field: Field;
+
+  constructor(tabId: number, field: Field) {
+    this.tabId = tabId;
+    this.field = field;
+  }
+}
 
 export class PasswordEvents {
   submit: (tabId: number, origin: string, submitted: Submitted) => void = () => {};
@@ -45,7 +61,8 @@ export struct PasswordLayer {
   @Prop @Watch('modeChanged') mode: string = 'local';
   // 当前正在显示网页的标签；不在网页或全屏时为 0
   @Prop visibleTab: number = 0;
-  @Prop fieldVisible: boolean = false;
+  @Prop @Watch('placeFill') anchor: FieldAnchor | undefined = undefined;
+  @State private fillAt: Point | undefined = undefined;
   @Prop pageOrigin: string = '';
   @Prop textColor: string = '#111827';
   @Prop secondaryColor: string = '#64748B';
@@ -254,7 +271,7 @@ export struct PasswordLayer {
       if (this.prompt === current) {
         this.dismiss();
       }
-      this.toast(outcome === 'same' ? '密码没有变化' : '已保存，请在星枢令中确认收录');
+      this.toast(outcome === 'same' ? '密码没有变化' : '已保存，打开星枢令后收录');
       await this.remember(current.origin, submitted.username, submitted.password, saved.alias, saved.base);
     } catch {
       this.toast('保存失败，请重试');
@@ -335,6 +352,25 @@ export struct PasswordLayer {
     if (this.open) {
       void this.reload();
     }
+  }
+
+  // 网页控件和本层都按窗口坐标量，键盘顶起页面时两者一起移动
+  private placeFill(): void {
+    if (!this.anchor) {
+      this.fillAt = undefined;
+      return;
+    }
+    const context: UIContext = this.getUIContext();
+    const web = context.getComponentUtils().getRectangleById('web_' + this.anchor.tabId);
+    const layer = context.getComponentUtils().getRectangleById(LAYER_ID);
+    const area: Area = {
+      x: context.px2vp(web.windowOffset.x - layer.windowOffset.x),
+      y: context.px2vp(web.windowOffset.y - layer.windowOffset.y),
+      width: context.px2vp(web.size.width),
+      height: context.px2vp(web.size.height)
+    };
+    const size: Size = { width: FILL_WIDTH, height: FILL_HEIGHT };
+    this.fillAt = anchorButton(this.anchor.field, area, size);
   }
 
   private async openFill(): Promise<void> {
@@ -714,11 +750,13 @@ export struct PasswordLayer {
         }.alignItems(HorizontalAlign.Start).padding(16).borderRadius(20).backgroundColor(this.surface)
         .shadow({ radius: 16, color: '#33000000' }).width('94%').constraintSize({ maxWidth: 460 })
         .margin({ bottom: this.bottomInset });
-      } else if (this.fieldVisible && this.mode !== 'system') {
-        Button('填充密码').height(36).shadow({ radius: 8, color: '#33000000' })
-          .margin({ bottom: this.bottomInset })
+      } else if (this.fillAt && !this.fillOpen && this.mode !== 'system') {
+        // 不抢焦点：抢走的话网页输入框失焦，按钮会在点击生效前消失
+        Button('自动填充').width(FILL_WIDTH).height(FILL_HEIGHT).shadow({ radius: 8, color: '#33000000' })
+          .focusable(false)
+          .position({ x: this.fillAt.x, y: this.fillAt.y })
           .onClick(() => { void this.openFill(); });
       }
-    }.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
+    }.id(LAYER_ID).width('100%').height('100%').hitTestBehavior(HitTestMode.None);
   }
 }

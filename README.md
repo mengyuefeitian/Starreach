@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.5.29 (1000144)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.6.1 (1000145)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,11 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.6.1 (1000145)
+
+- 点击网页的账号或密码输入框时，在框上方显示“自动填充”，点它再选账号；不再在页面底部常驻按钮。
+- 星枢令新增“自动收录”开关（默认关闭），隐私政策和用户协议同步说明。
 
 ### v1.5.29 (1000144)
 

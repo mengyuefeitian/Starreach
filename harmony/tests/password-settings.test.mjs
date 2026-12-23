@@ -83,8 +83,7 @@ test('the save card belongs to its tab and entries can be deleted without viewin
   assert.match(layer, /\.type\(secret \? InputType\.Password : InputType\.Normal\)/)
   assert.match(layer, /onApplicationBackground/)
   assert.match(layer, /this\.confirmDelete\(item\.id\)/)
-  assert.match(browser, /passwordFieldTabs/)
-  assert.doesNotMatch(browser, /passwordFieldTab:/)
+  assert.match(browser, /passwordField\?\.tabId === this\.active/)
 })
 
 test('legal text does not promise that clearing app data removes passwords', () => {
@@ -121,5 +120,33 @@ test('the privacy policy says clearing app data is not how to remove saved passw
   const root = new URL('../../', import.meta.url)
   for (const file of ['harmony/entry/src/main/resources/rawfile/privacy-policy.md', 'docs/privacy-policy.md', 'docs/privacy-policy.html']) {
     assert.match(readFileSync(new URL(file, root), 'utf8'), /本机保存的密码请在设置中删除/, file)
+  }
+})
+
+test('the fill button sits above the field, or below when there is no room', async () => {
+  const policy = await import('data:text/javascript,' + encodeURIComponent(
+    stripTypeScriptTypes(read('model/PasswordPolicy.ets'))))
+  const area = { x: 0, y: 100, width: 400, height: 600 }
+  const button = { width: 100, height: 36 }
+  const field = policy.parseField(0.05, 0.5, 0.9, 0.1)
+  assert.deepEqual(policy.anchorButton(field, area, button), { x: 280, y: 260 })
+  assert.deepEqual(policy.anchorButton(policy.parseField(0.05, 0.02, 0.9, 0.1), area, button), { x: 280, y: 152 })
+  assert.equal(policy.anchorButton(policy.parseField(0.05, 2, 0.9, 0.1), area, button), undefined)
+  assert.equal(policy.parseField(0, 0, 0, 0), undefined)
+  assert.equal(policy.parseField(NaN, 0, 1, 1), undefined)
+})
+
+test('the bottom button is gone and the anchored one does not take focus from the page', () => {
+  const layer = read('components/PasswordLayer.ets')
+  assert.doesNotMatch(layer, /填充密码/)
+  assert.match(layer, /Button\('自动填充'\)[\s\S]{0,300}\.focusable\(false\)/)
+})
+
+test('legal texts say auto-collection is optional and off by default', () => {
+  const root = new URL('../../', import.meta.url)
+  for (const file of ['harmony/entry/src/main/resources/rawfile/', 'docs/'].flatMap(dir =>
+    [dir + 'privacy-policy.md', dir + 'user-agreement.md'])
+    .concat('docs/privacy-policy.html', 'docs/user-agreement.html')) {
+    assert.match(readFileSync(new URL(file, root), 'utf8'), /自动收录”（默认关闭）/, file)
   }
 })

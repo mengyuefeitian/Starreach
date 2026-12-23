@@ -36,16 +36,55 @@ export function detectionScript(bridge: string, token: string, origin: string): 
       passwords: filled.map(function (input) { return input.value })
     }))
   }
-  var last = false
-  var announce = function () {
-    var present = passwordInputs(null).some(visible)
-    if (present !== last && window[name]) { last = present; window[name].hasPassword(token, present) }
+  // 自动填充只会写这两个框（与 fillScript 一致），按钮也只跟着它们
+  var fillable = function (element) {
+    var password = passwordInputs(null).filter(visible)[0]
+    return !!password && !!element && (element === password || element === usernameFor(inputs(), password))
+  }
+  var anchor = null, shown = false, queued = false
+  var hide = function () {
+    anchor = null
+    if (shown && window[name]) { shown = false; window[name].field(token, 0, 0, 0, 0) }
+  }
+  // 坐标以可视区域宽度为单位：原生侧乘网页控件宽度即可，缩放和平移都已计入
+  var place = function () {
+    if (!anchor || !window[name]) return
+    if (!fillable(anchor)) { hide(); return }
+    var rect = anchor.getBoundingClientRect(), view = window.visualViewport
+    var width = view ? view.width : window.innerWidth
+    shown = true
+    window[name].field(token, (rect.left - (view ? view.offsetLeft : 0)) / width,
+      (rect.top - (view ? view.offsetTop : 0)) / width, rect.width / width, rect.height / width)
+  }
+  var show = function (element) {
+    if (!fillable(element)) return
+    anchor = element
+    place()
+    // 键盘弹出会挪动网页，稍后再报一次
+    setTimeout(place, 350)
+  }
+  var replace = function () {
+    if (!anchor || queued) return
+    queued = true
+    setTimeout(function () { queued = false; place() }, 50)
+  }
+  document.addEventListener('focusin', function (event) { show(event.target) }, true)
+  document.addEventListener('focusout', function () {
+    setTimeout(function () { if (document.activeElement !== anchor) hide() }, 200)
+  }, true)
+  document.addEventListener('scroll', replace, true)
+  window.addEventListener('resize', replace)
+  window.addEventListener('starreach:filled', hide)
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', replace)
+    window.visualViewport.addEventListener('scroll', replace)
   }
   document.addEventListener('submit', function (event) { report(event.target) }, true)
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Enter' && event.target && event.target.type === 'password') report(event.target.form)
   }, true)
   document.addEventListener('click', function (event) {
+    show(event.target)
     var target = event.target && event.target.closest &&
       event.target.closest('button, input[type=submit], input[type=button], [role=button]')
     if (!target) return
@@ -55,13 +94,8 @@ export function detectionScript(bridge: string, token: string, origin: string): 
       report(target.form || null)
     }
   }, true)
-  var queued = false
-  new MutationObserver(function () {
-    if (queued) return
-    queued = true
-    setTimeout(function () { queued = false; announce() }, 300)
-  }).observe(document.documentElement, { childList: true, subtree: true, attributes: true })
-  announce()
+  new MutationObserver(replace).observe(document.documentElement, { childList: true, subtree: true, attributes: true })
+  show(document.activeElement)
 })()`
 }
 
@@ -81,6 +115,10 @@ export function fillScript(origin: string, username: string, password: string): 
   var user = usernameFor(all, target)
   if (user && ${JSON.stringify(username)}) write(user, ${JSON.stringify(username)})
   write(target, ${JSON.stringify(password)})
+  // 填完让输入框失焦：收起键盘和自动填充按钮
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur()
+  // 网页此时没有原生焦点，blur() 不派发 focusout，要另外通知
+  window.dispatchEvent(new Event('starreach:filled'))
   return 'filled'
 })()`
 }

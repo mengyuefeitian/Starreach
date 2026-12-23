@@ -9,7 +9,7 @@ import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
-import { originOf } from '../model/PasswordPolicy';
+import { Field, originOf, parseField } from '../model/PasswordPolicy';
 import { parseBridgeMessage, Submitted } from '../model/PasswordPrompt';
 import { detectionScript } from '../model/PasswordScripts';
 import { util } from '@kit.ArkTS';
@@ -19,19 +19,20 @@ const PASSWORD_BRIDGE: string = 'starreachPasswordBridge';
 // 网页只能调用这两个方法；没有本页令牌的调用一律丢弃。
 class PasswordBridge {
   private onSubmit: (raw: string) => void;
-  private onPresence: (token: string, present: boolean) => void;
+  private onField: (token: string, field: Field | undefined) => void;
 
-  constructor(onSubmit: (raw: string) => void, onPresence: (token: string, present: boolean) => void) {
+  constructor(onSubmit: (raw: string) => void, onField: (token: string, field: Field | undefined) => void) {
     this.onSubmit = onSubmit;
-    this.onPresence = onPresence;
+    this.onField = onField;
   }
 
   submit(raw: string): void {
     this.onSubmit(raw);
   }
 
-  hasPassword(token: string, present: boolean): void {
-    this.onPresence(token, present);
+  // 全零表示当前没有聚焦可填充的输入框
+  field(token: string, left: number, top: number, width: number, height: number): void {
+    this.onField(token, parseField(left, top, width, height));
   }
 }
 
@@ -53,15 +54,15 @@ export struct WebPane {
   onWindowExit: (tab: BrowserTab) => void = () => {};
   @Prop passwordMode: string = 'local';
   onPasswordSubmit: (tab: BrowserTab, origin: string, submitted: Submitted) => void = () => {};
-  onPasswordField: (tabId: number, present: boolean) => void = () => {};
+  onPasswordField: (tabId: number, field: Field | undefined) => void = () => {};
   // 令牌 -> 签发时的页面来源
   private passwordTokens: Map<string, string> = new Map();
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
   aboutToAppear(): void {
-    this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, present) => {
+    this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
       if (this.passwordTokens.has(token)) {
-        this.onPasswordField(this.tab.id, present === true);
+        this.onPasswordField(this.tab.id, field);
       }
     });
   }
@@ -368,6 +369,8 @@ export struct WebPane {
 
   build() {
     Web({ src: this.tab.pendingWindow ? '' : this.tab.source, controller: this.tab.controller, incognitoMode: this.tab.privateMode, renderMode: RenderMode.ASYNC_RENDER })
+      // 自动填充按钮按这个控件的位置换算
+      .id('web_' + this.tab.id)
       .width('100%')
       .height('100%')
       .expandSafeArea([SafeAreaType.SYSTEM], this.fullscreen ?
@@ -377,7 +380,7 @@ export struct WebPane {
       .zoomAccess(true)
       .forceEnableZoom(true)
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
-      .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'hasPassword'], controller: this.tab.controller })
+      .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
       .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
       .domStorageAccess(true)
       .geolocationAccess(true)
@@ -429,7 +432,7 @@ export struct WebPane {
         this.tab.rendererExited = false;
         this.tab.loadStopped = false;
         this.tab.progress = 0;
-        this.onPasswordField(this.tab.id, false);
+        this.onPasswordField(this.tab.id, undefined);
         this.onNavigating(this.tab);
         this.updateNavigation();
       })

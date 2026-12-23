@@ -95,3 +95,52 @@ export function matchCredentials(list: CredentialMeta[], pageOrigin: string): Ma
       item.origin !== pageOrigin && site.length > 0 && siteOf(item.origin) === site)
   }
 }
+
+// 网页里登录框的位置，以可视区域宽度为单位
+export interface Field {
+  left: number
+  top: number
+  width: number
+  height: number
+}
+
+export interface Area {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface Size {
+  width: number
+  height: number
+}
+
+export interface Point {
+  x: number
+  y: number
+}
+
+const BUTTON_GAP: number = 4
+
+export function parseField(left: number, top: number, width: number, height: number): Field | undefined {
+  if (![left, top, width, height].every((value: number): boolean => Number.isFinite(value)) || width <= 0 || height <= 0) {
+    return undefined
+  }
+  const field: Field = { left: left, top: top, width: width, height: height }
+  return field
+}
+
+// 按钮靠输入框右侧放在上方，上方放不下就放下方；输入框滚出网页区域时不显示
+export function anchorButton(field: Field, area: Area, button: Size): Point | undefined {
+  const top: number = area.y + field.top * area.width
+  const height: number = field.height * area.width
+  if (top + height < area.y || top > area.y + area.height) {
+    return undefined
+  }
+  const right: number = area.x + (field.left + field.width) * area.width
+  const x: number = Math.max(area.x, Math.min(right - button.width, area.x + area.width - button.width))
+  const above: number = top - button.height - BUTTON_GAP
+  const point: Point = { x: Math.round(x), y: Math.round(above >= area.y ? above : top + height + BUTTON_GAP) }
+  return point
+}

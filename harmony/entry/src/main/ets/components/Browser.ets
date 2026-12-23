@@ -1,6 +1,6 @@
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
-import { PasswordEvents, PasswordLayer } from './PasswordLayer';
-import { needsModeNotice, originOf, PageRef, parseSaveMode } from '../model/PasswordPolicy';
+import { PasswordEvents, PasswordLayer, FieldAnchor } from './PasswordLayer';
+import { needsModeNotice, originOf, PageRef, parseSaveMode, Field } from '../model/PasswordPolicy';
 import { PermissionFilterChip } from './PermissionFilterChip';
 import { AdRuleLibrary, AdRuleRow } from '../model/AdRuleLibrary';
 import { SitePermission, blockSitePopup, filterSitePermissions, findSiteDecision, isCrossSitePopup, siteContentAllowed, upsertSitePermission } from '../model/SitePermissions';
@@ -119,8 +119,8 @@ export struct Browser {
   @State private wide: boolean = false;
   @State private screen: string = 'home';
   @State private passwordMode: string = 'local';
-  // 页面上有密码框的标签
-  @State private passwordFieldTabs: number[] = [];
+  // 网页里正聚焦的可填充输入框
+  @State private passwordField: FieldAnchor | undefined = undefined;
   @State private passwordsOpen: boolean = false;
   private passwordEvents: PasswordEvents = new PasswordEvents();
   @State private panel: string = '';
@@ -448,10 +448,11 @@ export struct Browser {
     }
   }
 
-  private setPasswordField(tabId: number, present: boolean): void {
-    if (this.passwordFieldTabs.includes(tabId) !== present) {
-      this.passwordFieldTabs = present ? this.passwordFieldTabs.concat(tabId) :
-        this.passwordFieldTabs.filter(id => id !== tabId);
+  private setPasswordField(tabId: number, field: Field | undefined): void {
+    if (field) {
+      this.passwordField = new FieldAnchor(tabId, field);
+    } else if (this.passwordField?.tabId === tabId) {
+      this.passwordField = undefined;
     }
   }
 
@@ -813,7 +814,7 @@ export struct Browser {
   private releaseTabPreview(id: number): void {
     // 所有移除标签的路径都会经过这里
     this.passwordEvents.tabClosed(id);
-    this.setPasswordField(id, false);
+    this.setPasswordField(id, undefined);
     this.previewRequests.delete(id);
     this.images?.remove(this.tabs.find(tab => tab.id === id)?.preview ?? '');
   }
@@ -3050,7 +3051,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.5.29',
+              detail: '1.6.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3315,7 +3316,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.5.29',
+              detail: '1.6.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4298,7 +4299,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.5.29')
+            Text('版本 1.6.1')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5212,7 +5213,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.5.29',
+          detail: '1.6.1',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5486,8 +5487,8 @@ export struct Browser {
                 trackingProtection: this.trackingProtection,
                 passwordMode: this.passwordMode,
                 onPasswordSubmit: (item, origin, submitted) => this.passwordEvents.submit(item.id, origin, submitted),
-                onPasswordField: (tabId, present) => {
-                  this.setPasswordField(tabId, present);
+                onPasswordField: (tabId, field) => {
+                  this.setPasswordField(tabId, field);
                 },
                 javaScriptEnabled: this.allowSiteContent(tab.address, 'javascript'),
                 adRulesEnabled: this.adBlocking && this.adRules.some(rule => rule.enabled),
@@ -5595,7 +5596,8 @@ export struct Browser {
       }
       PasswordLayer({
         mode: this.passwordMode,
-        fieldVisible: this.screen === 'web' && this.fullscreenTab === 0 && this.passwordFieldTabs.includes(this.active) && !this.panel,
+        anchor: this.screen === 'web' && this.fullscreenTab === 0 && !this.panel &&
+          this.passwordField?.tabId === this.active ? this.passwordField : undefined,
         visibleTab: this.screen === 'web' && this.fullscreenTab === 0 ? this.active : 0,
         pageOrigin: this.selected().privateMode ? '' : originOf(this.selected().address),
         textColor: this.palette() === dark ? '#F1F5F9' : '#111827',
