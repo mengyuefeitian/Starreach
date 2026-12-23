@@ -1,8 +1,8 @@
 // 本地密码库的来源与匹配规则。不写任何 import（node 测试直接加载）。
-export type PasswordSaveMode = 'local' | 'system'
+export type PasswordSaveMode = 'local' | 'system' | 'arcanekey'
 
 export function parseSaveMode(raw: string): PasswordSaveMode {
-  return raw === 'system' ? 'system' : 'local'
+  return raw === 'system' || raw === 'arcanekey' ? raw : 'local'
 }
 
 // https://主机[:端口]；其他协议或无法可靠解析的地址返回空串。

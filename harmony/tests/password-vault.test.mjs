@@ -72,7 +72,7 @@ test('save buttons ignore a second tap and never close a newer prompt', () => {
   const layer = read('entry/src/main/ets/components/PasswordLayer.ets')
   assert.match(layer, /if \(!current \|\| this\.saving\)/)
   assert.match(layer, /if \(this\.prompt === current\) \{\s*this\.dismiss\(\);/)
-  assert.equal(layer.match(/this\.saving = false;/g).length, 2)
+  assert.equal(layer.match(/this\.saving = false;/g).length, 3)
 })
 
 test('manual add is prefilled from the current ordinary tab even though settings is on screen', () => {

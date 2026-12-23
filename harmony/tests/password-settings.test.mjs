@@ -12,7 +12,7 @@ test('system autofill is only enabled when the user picked the system vault', ()
 })
 
 test('page scripts are never injected into private tabs or in system mode', () => {
-  assert.match(read('components/WebPane.ets'), /this\.passwordMode !== 'local' \|\| this\.tab\.privateMode/)
+  assert.match(read('components/WebPane.ets'), /this\.passwordMode === 'system' \|\| this\.tab\.privateMode/)
 })
 
 test('only upgrading users who never chose see the storage notice', async () => {

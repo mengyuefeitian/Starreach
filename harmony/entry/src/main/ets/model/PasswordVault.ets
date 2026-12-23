@@ -6,6 +6,9 @@ import { BusinessError } from '@kit.BasicServicesKit'
 import { CredentialMeta } from './PasswordPolicy'
 import { Submitted } from './PasswordPrompt'
 
+// 共享密码的本机摘要与本地密码存在同一处，列密码时要跳过（前缀同 SharedVault.DIGEST_PREFIX）
+const DIGEST_PREFIX: string = 'digest_'
+
 // 带敏感数据的批量查询与属性加密查询单次最多 40 条
 const PAGE: number = 40
 
@@ -41,14 +44,18 @@ async function queryOrEmpty(query: asset.AssetMap): Promise<asset.AssetMap[]> {
 
 export async function listCredentials(): Promise<CredentialMeta[]> {
   const found: CredentialMeta[] = []
+  // 分页按原始条数计算，过滤掉的也占位置
+  let offset: number = 0
   while (true) {
     const query: asset.AssetMap = baseQuery()
     query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES)
     query.set(asset.Tag.RETURN_LIMIT, PAGE)
-    query.set(asset.Tag.RETURN_OFFSET, found.length)
+    query.set(asset.Tag.RETURN_OFFSET, offset)
     query.set(asset.Tag.RETURN_ORDERED_BY, asset.Tag.DATA_LABEL_NORMAL_1)
     const page: asset.AssetMap[] = await queryOrEmpty(query)
-    page.forEach((item: asset.AssetMap) => {
+    offset += page.length
+    page.filter((item: asset.AssetMap) => !text(item.get(asset.Tag.ALIAS)).startsWith(DIGEST_PREFIX))
+      .forEach((item: asset.AssetMap) => {
       found.push({
         id: text(item.get(asset.Tag.ALIAS)),
         origin: text(item.get(asset.Tag.DATA_LABEL_NORMAL_1)),

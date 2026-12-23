@@ -77,7 +77,7 @@ export struct WebPane {
 
   private injectPasswordScript(address: string): void {
     const origin = originOf(address);
-    if (this.passwordMode !== 'local' || this.tab.privateMode || !origin) {
+    if (this.passwordMode === 'system' || this.tab.privateMode || !origin) {
       return;
     }
     const token = util.generateRandomUUID();
