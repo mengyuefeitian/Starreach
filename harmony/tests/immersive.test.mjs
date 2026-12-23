@@ -47,6 +47,13 @@ test('bottom sheets paint down to the screen edge', () => {
     /'#140F172A' \}\)\s*(\/\/[^\n]*\n\s*)?\.expandSafeArea\(\[SafeAreaType\.SYSTEM\], \[SafeAreaEdge\.BOTTOM\]\)/)
 })
 
+test('opening a sheet over the home wallpaper keeps the status bar ink white', () => {
+  const tone = source('components/Browser.ets').split('private lightStatusContent(): boolean {')[1].split('\n  }')[0]
+  // 只有铺满浅色底的搜索页和书签目录才换成深色文字
+  assert.match(tone, /this\.panel !== 'search' && !this\.bookmarkPickerTarget/)
+  assert.doesNotMatch(tone, /!this\.panel\b/)
+})
+
 const luminance = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255)
   .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
   .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0)
