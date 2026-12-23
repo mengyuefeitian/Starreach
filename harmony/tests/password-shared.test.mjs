@@ -138,3 +138,19 @@ test('the legal text says accepted passwords follow the authenticator cloud sync
     }
   }
 })
+
+test('a digest taken from a pending record stays tied to it', async () => {
+  const { pendingBinding, copyStamp } = await shared()
+  const metas = [meta('ak_1', 'https://a.com', 'u'), meta('sr_x', 'https://a.com', 'u', '2026-02-01T00:00:00.000Z')]
+  assert.deepEqual(pendingBinding('sr_x', metas, 'https://a.com', 'u'),
+    { alias: 'sr_x', base: copyStamp(metas, 'https://a.com', 'u') })
+  assert.deepEqual(pendingBinding('ak_1', metas, 'https://a.com', 'u'), { alias: '', base: '' })
+})
+
+test('digests can still be cleared after the shared copies are gone, and pending rows are labelled', () => {
+  const layer = readFileSync(new URL('components/PasswordLayer.ets', ets), 'utf8')
+  assert.match(layer, /if \(this\.sharedCopies\.length > 0 \|\| this\.digestCount > 0\)/)
+  assert.match(layer, /startsWith\('sr_'\) \? '（待收录）' : ''/)
+  const vault = readFileSync(new URL('model/SharedVault.ets', ets), 'utf8')
+  assert.match(vault, /pendingBinding\(existing\.id, metas/)
+})

@@ -147,6 +147,18 @@ export function baseIdFor(metas: SharedMeta[], origin: string, username: string)
   return copy ? copy.alias.substring(COPY_PREFIX.length) : ''
 }
 
+export interface Binding {
+  alias: string
+  base: string
+}
+
+// 比对的是待收录时，摘要要绑定它，之后被丢弃才能作废
+export function pendingBinding(id: string, metas: SharedMeta[], origin: string, username: string): Binding {
+  const pending: boolean = id.startsWith(PENDING_PREFIX)
+  const binding: Binding = { alias: pending ? id : '', base: pending ? copyStamp(metas, origin, username) : '' }
+  return binding
+}
+
 export function stalePendings(metas: SharedMeta[], origin: string, username: string, keep: string): string[] {
   return metas.filter((m: SharedMeta) => m.alias !== keep && m.alias.startsWith(PENDING_PREFIX) &&
     m.origin === origin && m.username === username).map((m: SharedMeta) => m.alias)

@@ -71,6 +71,7 @@ export struct PasswordLayer {
   // 共享区里的待收录和副本数量，用于管理面板
   @State private pendingShared: SharedEntry[] = [];
   @State private sharedCopies: string[] = [];
+  @State private digestCount: number = 0;
   private filling: boolean = false;
   @State private modeEpoch: number = 0;
   private modeChoice: number = 0;
@@ -287,6 +288,12 @@ export struct PasswordLayer {
   }
 
   private async reloadShared(): Promise<void> {
+    // 单独读：共享区读不了时也要能清掉本机摘要
+    try {
+      this.digestCount = (await listDigests()).length;
+    } catch {
+      this.digestCount = 0;
+    }
     try {
       const metas: SharedMeta[] = await listShared();
       this.pendingShared = sharedEntries(metas).filter(item => item.pending);
@@ -615,7 +622,7 @@ export struct PasswordLayer {
                 this.confirmClear('撤销这条密码？', '它还没有存入星枢令，撤销后无法找回。', [item.id], false));
             }.width('100%');
           }, (item: SharedEntry) => item.id);
-          if (this.sharedCopies.length > 0) {
+          if (this.sharedCopies.length > 0 || this.digestCount > 0) {
             Button('清除来自星枢令的共享数据').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() =>
               this.confirmClear('清除星枢令的共享副本？',
                 '清除供星域填充的副本和本机的密码摘要，星枢令里的密码不受影响；星枢令仍开启共享时会重新提供。',
@@ -663,7 +670,7 @@ export struct PasswordLayer {
     Scroll() {
       Column({ space: 4 }) {
         ForEach(this.choices, (item: CredentialMeta) => {
-          Button((item.username || '（无账号）')).width('100%').onClick(() => { void this.fillWith(item); });
+          Button((item.username || '（无账号）') + (item.id.startsWith('sr_') ? '（待收录）' : '')).width('100%').onClick(() => { void this.fillWith(item); });
         }, (item: CredentialMeta) => item.id);
         if (this.relatedChoices.length > 0) {
           Text('其他相关网址').fontSize(13).fontColor(this.secondaryColor).width('100%').margin({ top: 12 });

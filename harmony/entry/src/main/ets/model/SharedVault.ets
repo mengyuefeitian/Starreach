@@ -5,7 +5,7 @@ import { util } from '@kit.ArkTS'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import {
-  baseIdFor, configOf, copyStamp, DigestRef, PENDING_PREFIX, SharedConfig, SharedEntry, sharedEntries,
+  baseIdFor, Binding, configOf, copyStamp, DigestRef, PENDING_PREFIX, pendingBinding, SharedConfig, SharedEntry, sharedEntries,
   SharedMeta, stalePendings
 } from './SharedPolicy'
 import { Submitted } from './PasswordPrompt'
@@ -139,7 +139,13 @@ export async function savePending(config: SharedConfig, origin: string, submitte
   if (existing) {
     const read: SharedRead = await readShared(existing.id, config)
     if (read.status !== 'ok') return saveResult(read.status === 'canceled' ? 'canceled' : 'failed')
-    if (read.secret?.password === submitted.password) return saveResult('same')
+    if (read.secret?.password === submitted.password) {
+      const same: SaveResult = saveResult('same')
+      const binding: Binding = pendingBinding(existing.id, metas, origin, submitted.username)
+      same.alias = binding.alias
+      same.base = binding.base
+      return same
+    }
   } else {
     const auth: SharedAuth = await authorizeShared(cryptoFramework.createRandom().generateRandomSync(32).data, config)
     if (auth.status !== 'ok') return saveResult(auth.status === 'canceled' ? 'canceled' : 'failed')

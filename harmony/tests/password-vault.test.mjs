@@ -24,7 +24,7 @@ const asset = {
   async query(query) {
     await tick()
     const alias = query.get('ALIAS')
-    const found = alias ? records.filter(r => str(r.get('ALIAS')) === str(alias)) : records.slice(query.get('RETURN_OFFSET'))
+    const found = alias ? records.filter(r => str(r.get('ALIAS')) === str(alias)) : records.slice(query.get('RETURN_OFFSET'), query.get('RETURN_OFFSET') + query.get('RETURN_LIMIT'))
     return found.map(r => new Map(r))
   },
   async remove() {}
@@ -96,4 +96,16 @@ test('a record that already has a same-named twin can still have its password ch
   vault.records.push(record('first'), record('second'))
   assert.equal(await vault.updateCredential('second', 'https://x.example', { username: 'a', password: 'new' }), true)
   assert.equal((await vault.readSecret('second')).password, 'new')
+})
+
+test('listing pages past digest entries and leaves them out', async () => {
+  const vault = await loadVault()
+  const bytes = value => new TextEncoder().encode(value)
+  for (let i = 0; i < 90; i++) {
+    vault.records.push(new Map([['ALIAS', bytes(i % 2 ? `digest_${i}` : `id_${i}`)],
+      ['DATA_LABEL_NORMAL_1', bytes('https://a.com')], ['DATA_LABEL_NORMAL_2', bytes(`u${i}`)]]))
+  }
+  const found = await vault.listCredentials()
+  assert.equal(found.length, 45)
+  assert.ok(found.every(item => item.id.startsWith('id_')))
 })
