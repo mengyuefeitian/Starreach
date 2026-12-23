@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.6.5 (1000146)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.6.9 (1000147)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,13 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.6.9 (1000147)
+
+- 星枢令非会员额度已满时不再写入新账号，提示可切换为本地保存并存下当前账号。
+- “密码与自动填充”和账号选择改为与设置页一致的卡片样式；保存位置依次为本地保存、星枢令、系统密码保险箱。
+- 切换本地保存时，密码存成功后才切换；失败会再次询问。
+- 删掉首条记录后，列表顶部不再残留分隔线。
 
 ### v1.6.5 (1000146)
 

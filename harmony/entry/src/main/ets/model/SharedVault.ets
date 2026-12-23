@@ -5,8 +5,8 @@ import { util } from '@kit.ArkTS'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { cryptoFramework } from '@kit.CryptoArchitectureKit'
 import {
-  baseIdFor, Binding, configOf, copyStamp, DigestRef, PENDING_PREFIX, pendingBinding, SharedConfig, SharedEntry, sharedEntries,
-  SharedMeta, stalePendings
+  baseIdFor, Binding, configOf, copyStamp, DigestRef, PENDING_PREFIX, pendingBinding, quotaFull, SharedConfig, SharedEntry,
+  sharedEntries, SharedMeta, stalePendings
 } from './SharedPolicy'
 import { Submitted } from './PasswordPrompt'
 import { authorizeShared, SharedAuth } from './PasswordAuth'
@@ -18,7 +18,7 @@ const PAGE: number = 40
 export const DIGEST_PREFIX: string = 'digest_'
 
 export class SaveResult {
-  outcome: string = 'failed' // 'saved' | 'same' | 'canceled' | 'failed'
+  outcome: string = 'failed' // 'saved' | 'same' | 'full' | 'canceled' | 'failed'
   alias: string = '' // 新写的待收录
   base: string = '' // 写入时副本的时间
 }
@@ -133,6 +133,8 @@ export async function removeShared(alias: string): Promise<void> {
 // 写一条待收录。系统不对写入做验证，这里先确认是机主；已有相同密码时不写。
 export async function savePending(config: SharedConfig, origin: string, submitted: Submitted): Promise<SaveResult> {
   const metas: SharedMeta[] = await listShared()
+  // 额度已满时不必让用户先验证身份
+  if (quotaFull(metas, origin, submitted.username)) return saveResult('full')
   const existing: SharedEntry | undefined = sharedEntries(metas)
     .filter((e: SharedEntry) => e.origin === origin && e.username === submitted.username)
     .sort((a: SharedEntry, b: SharedEntry) => b.updatedAt - a.updatedAt)[0]

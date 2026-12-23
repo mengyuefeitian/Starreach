@@ -15,13 +15,16 @@ import {
   listDigests, listShared, matchingAccounts, readShared, readSharedConfig, rememberDigest, removeDigests,
   removeShared, SaveResult, savePending, serialized, SharedRead
 } from '../model/SharedVault';
+import { dark, light, Palette } from '../model/Theme';
+import { VaultRow } from './VaultRow';
 
 const PROMPT_TIMEOUT_MS: number = 120_000;
 const FILL_WIDTH: number = 96;
 const FILL_HEIGHT: number = 36;
 const LAYER_ID: string = 'passwordLayer';
 const UNREADABLE: string = '无法读取已保存的密码';
-const NOT_SHARED: string = '请打开星枢令，开启安全验证和“与星域共享密码”';
+const NOT_SHARED: string = '请打开星枢令，开启安全验证和“星域安全联动”';
+const QUOTA_FULL: string = '星枢令非会员最多保存 5 条密码，这个账号无法保存到星枢令。切换为“本地保存”后会存到本机，之后的保存和填充也使用本机。';
 
 // 某个标签里正聚焦的可填充输入框
 export class FieldAnchor {
@@ -64,9 +67,7 @@ export struct PasswordLayer {
   @Prop @Watch('placeFill') anchor: FieldAnchor | undefined = undefined;
   @State private fillAt: Point | undefined = undefined;
   @Prop pageOrigin: string = '';
-  @Prop textColor: string = '#111827';
-  @Prop secondaryColor: string = '#64748B';
-  @Prop surface: string = '#FFFFFF';
+  @Prop dark: boolean = false;
   @Prop bottomInset: number = 96;
   @Link @Watch('managerChanged') open: boolean;
   events: PasswordEvents = new PasswordEvents();
@@ -90,7 +91,6 @@ export struct PasswordLayer {
   @State private sharedCopies: string[] = [];
   @State private digestCount: number = 0;
   private filling: boolean = false;
-  @State private modeEpoch: number = 0;
   private modeChoice: number = 0;
   private promptTimer: number = -1;
   // 写入还没结束时忽略重复点按
@@ -262,6 +262,13 @@ export struct PasswordLayer {
       }
       const saved: SaveResult = await savePending(config, current.origin, submitted);
       const outcome: string = saved.outcome;
+      if (outcome === 'full') {
+        this.offerLocalSave(current.origin, submitted);
+        if (this.prompt === current) {
+          this.dismiss();
+        }
+        return;
+      }
       if (outcome === 'canceled' || outcome === 'failed') {
         if (outcome === 'failed') {
           this.toast('未通过身份验证');
@@ -281,6 +288,28 @@ export struct PasswordLayer {
         this.promptTimer = setTimeout(() => this.dismiss(), PROMPT_TIMEOUT_MS);
       }
     }
+  }
+
+  // 默认切回本地保存；用户不选就什么都不存
+  private offerLocalSave(origin: string, submitted: Submitted): void {
+    this.getUIContext().showAlertDialog({
+      title: '额度已满',
+      message: QUOTA_FULL,
+      autoCancel: false,
+      primaryButton: { value: '暂不保存', action: () => {} },
+      secondaryButton: {
+        value: '切换并保存', defaultFocus: true, style: DialogButtonStyle.HIGHLIGHT, action: () => {
+          // 存下来了才切换；没存下来就再问一次，密码不能丢
+          void saveCredential(origin, submitted).then(() => {
+            this.onModeChange('local');
+            this.toast('已切换为本地保存，密码已保存');
+          }).catch(() => {
+            this.toast('保存失败，请重试');
+            this.offerLocalSave(origin, submitted);
+          });
+        }
+      }
+    });
   }
 
   private neverForSite(): void {
@@ -578,12 +607,27 @@ export struct PasswordLayer {
     });
   }
 
+  private palette(): Palette {
+    return this.dark ? dark : light;
+  }
+
+  private cardBorder(): string {
+    return this.dark ? '#1EFFFFFF' : '#10172A5E';
+  }
+
+  @Builder
+  private heading(title: string) {
+    Text(title).fontSize(13).fontColor(this.palette().secondary).width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 4 });
+  }
+
   @Builder
   private field(label: string, value: string, enabled: boolean, onChange: (value: string) => void,
     secret: boolean) {
-    Column({ space: 4 }) {
-      Text(label).fontSize(12).fontColor(this.secondaryColor);
-      TextInput({ text: value }).fontColor(this.textColor).enabled(enabled).enableAutoFill(false)
+    Column({ space: 6 }) {
+      Text(label).fontSize(12).fontColor(this.palette().secondary);
+      TextInput({ text: value }).fontColor(this.palette().text).backgroundColor(this.palette().background)
+        .borderRadius(12).enabled(enabled).enableAutoFill(false)
         .type(secret ? InputType.Password : InputType.Normal).onChange(onChange);
     }.alignItems(HorizontalAlign.Start).width('100%');
   }
@@ -606,8 +650,6 @@ export struct PasswordLayer {
       }
       if (!ready) {
         this.toast(NOT_SHARED);
-        // 单选框已经点上，重建列表让它回到原来的选择
-        this.modeEpoch++;
         return;
       }
     }
@@ -616,111 +658,170 @@ export struct PasswordLayer {
   }
 
   @Builder
-  private modeRow(mode: string, title: string, detail: string) {
-    Row({ space: 10 }) {
-      Radio({ value: mode, group: 'passwordMode' }).checked(this.mode === mode).hitTestBehavior(HitTestMode.None);
-      Column({ space: 2 }) {
-        Text(title).fontSize(15).fontColor(this.textColor);
-        Text(detail).fontSize(12).fontColor(this.secondaryColor);
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-    }.width('100%').padding({ top: 8, bottom: 8 })
-    .onClick(() => { void this.chooseMode(mode); });
+  private editorView() {
+    Column({ space: 12 }) {
+      Column({ space: 14 }) {
+        this.field('网址', this.editor!.site, this.editor!.id === '', value => { this.editor!.site = value; }, false);
+        this.field('账号', this.editor!.username, true, value => { this.editor!.username = value; }, false);
+        this.field('密码', this.editor!.password, true, value => { this.editor!.password = value; }, true);
+      }.width('100%').padding(16).borderRadius(20).backgroundColor(this.palette().surface)
+      .border({ width: 0.5, color: this.cardBorder() });
+      Button('保存').width('100%').height(44).backgroundColor(this.palette().accent)
+        .fontColor(this.dark ? '#111A32' : '#FFFFFF').onClick(() => { void this.commitEditor(); });
+      if (this.editor!.id) {
+        Button('删除').width('100%').height(44).backgroundColor(this.palette().surface)
+          .fontColor(this.dark ? '#FF8FA3' : '#D93055').onClick(() => this.confirmDelete(this.editor!.id));
+      }
+      Button('返回').width('100%').buttonStyle(ButtonStyleMode.TEXTUAL).fontColor(this.palette().secondary)
+        .onClick(() => { this.editor = undefined; });
+    }.width('100%');
+  }
+
+  @Builder
+  private locationCard() {
+    Column() {
+      this.heading('保存位置');
+      VaultRow({
+        title: '本地保存', detail: '加密保存在本机，卸载应用后清除', dark: this.dark, palette: this.palette(),
+        symbol: $r('sys.symbol.lock'), tint: this.dark ? '#9BB8FF' : '#2E5AD1',
+        trailing: this.mode === 'local' ? 'on' : 'off', onTap: () => { void this.chooseMode('local'); }
+      });
+      VaultRow({
+        title: '星枢令', detail: '填充和保存到星枢令，需开启“星域安全联动”', dark: this.dark, palette: this.palette(),
+        image: $r('app.media.arcanekey_logo'), divided: true,
+        trailing: this.mode === 'arcanekey' ? 'on' : 'off', onTap: () => { void this.chooseMode('arcanekey'); }
+      });
+      VaultRow({
+        title: '系统密码保险箱', detail: '由系统提示保存和填充', dark: this.dark, palette: this.palette(),
+        symbol: $r('sys.symbol.key'), tint: this.dark ? '#FCD34D' : '#B45309', divided: true,
+        trailing: this.mode === 'system' ? 'on' : 'off', onTap: () => { void this.chooseMode('system'); }
+      });
+    }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+    .border({ width: 0.5, color: this.cardBorder() });
+  }
+
+  @Builder
+  private savedCard() {
+    Column() {
+      Row({ space: 8 }) {
+        Column({ space: 2 }) {
+          Text('本机已保存').fontSize(13).fontColor(this.palette().secondary);
+          if (this.mode === 'arcanekey') {
+            Text('“添加”的密码只存本机').fontSize(11).fontColor(this.palette().secondary).opacity(0.8);
+          }
+        }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        Button('添加').height(30).fontSize(13).fontColor(this.palette().accent)
+          .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').padding({ left: 14, right: 14 })
+          .onClick(() => this.add());
+      }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 4 });
+      if (this.loadFailed) {
+        Text(UNREADABLE).fontSize(14).fontColor('#E5484D').padding(20);
+      } else if (this.items.length === 0) {
+        Text('还没有保存的密码').fontSize(13).fontColor(this.palette().secondary).padding(20);
+      }
+      ForEach(this.items, (item: CredentialMeta, index: number) => {
+        VaultRow({
+          title: item.origin.replace('https://', ''), detail: item.username, dark: this.dark, palette: this.palette(),
+          symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#CBD5E1' : '#475569', divided: index > 0,
+          trailing: 'delete', onTap: () => { void this.edit(item); },
+          // 删除不需要验证身份：没设锁屏密码的人也要能清掉
+          onTrailing: () => this.confirmDelete(item.id)
+        });
+      }, (item: CredentialMeta, index: number) => item.id + ':' + item.updatedAt + ':' + this.dark + ':' + (index === 0));
+    }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+    .border({ width: 0.5, color: this.cardBorder() });
   }
 
   @Builder
   private managerSheet() {
     Scroll() {
-      Column({ space: 8 }) {
+      Column({ space: 12 }) {
         if (this.editor) {
-          this.field('网址', this.editor.site, this.editor.id === '', value => { this.editor!.site = value; }, false);
-          this.field('账号', this.editor.username, true, value => { this.editor!.username = value; }, false);
-          this.field('密码', this.editor.password, true, value => { this.editor!.password = value; }, true);
-          Button('保存').width('100%').onClick(() => { void this.commitEditor(); });
-          if (this.editor.id) {
-            Button('删除').width('100%').backgroundColor('#E5484D')
-              .onClick(() => this.confirmDelete(this.editor!.id));
-          }
-          Button('返回').width('100%').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => { this.editor = undefined; });
+          this.editorView();
         } else {
-          Text('保存位置').fontSize(13).fontColor(this.secondaryColor).width('100%');
-          ForEach([this.modeEpoch], (_epoch: number) => {
-            Column() {
-              this.modeRow('local', '仅本地保存', '加密保存在本机，卸载应用后清除');
-              this.modeRow('system', '系统密码保险箱', '由系统提示保存和填充');
-              this.modeRow('arcanekey', '星枢令', '填充和保存到星枢令，需先在星枢令开启共享');
-            }.width('100%');
-          }, (epoch: number) => epoch.toString());
+          this.locationCard();
           if (this.pendingShared.length > 0) {
-            Text('等待星枢令收录').fontSize(13).fontColor(this.secondaryColor).width('100%').margin({ top: 12 });
+            Column() {
+              this.heading('等待星枢令收录');
+              ForEach(this.pendingShared, (item: SharedEntry, index: number) => {
+                VaultRow({
+                  title: item.origin.replace('https://', ''), detail: item.username || '（无账号）', dark: this.dark,
+                  palette: this.palette(), image: $r('app.media.arcanekey_logo'), divided: index > 0,
+                  trailing: 'action', actionLabel: '撤销',
+                  onTrailing: () => this.confirmClear('撤销这条密码？', '它还没有存入星枢令，撤销后无法找回。', [item.id], false)
+                });
+              }, (item: SharedEntry, index: number) => item.id + ':' + this.dark + ':' + (index === 0));
+            }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+            .border({ width: 0.5, color: this.cardBorder() });
           }
-          ForEach(this.pendingShared, (item: SharedEntry) => {
-            Row() {
-              Column({ space: 2 }) {
-                Text(item.origin.replace('https://', '')).fontSize(15).fontColor(this.textColor);
-                Text(item.username || '（无账号）').fontSize(12).fontColor(this.secondaryColor);
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 8, bottom: 8 });
-              Button('撤销').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() =>
-                this.confirmClear('撤销这条密码？', '它还没有存入星枢令，撤销后无法找回。', [item.id], false));
-            }.width('100%');
-          }, (item: SharedEntry) => item.id);
-          if (this.sharedCopies.length > 0 || this.digestCount > 0) {
-            Button('清除来自星枢令的共享数据').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() =>
-              this.confirmClear('清除星枢令的共享副本？',
-                '清除供星域填充的副本和本机的密码摘要，星枢令里的密码不受影响；星枢令仍开启共享时会重新提供。',
-                this.sharedCopies, true));
-          }
-          Row() {
-            Text(this.mode === 'arcanekey' ? '本机已保存（“添加”只存本机）' : '本机已保存').fontSize(13).fontColor(this.secondaryColor).layoutWeight(1);
-            Button('添加').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => this.add());
-          }.width('100%');
-          if (this.loadFailed) {
-            Text(UNREADABLE).fontSize(14).fontColor('#E5484D');
-          } else if (this.items.length === 0) {
-            Text('还没有保存的密码').fontSize(14).fontColor(this.secondaryColor).padding(16);
-          }
-          ForEach(this.items, (item: CredentialMeta) => {
-            Row() {
-              Column({ space: 2 }) {
-                Text(item.origin.replace('https://', '')).fontSize(15).fontColor(this.textColor);
-                Text(item.username).fontSize(12).fontColor(this.secondaryColor);
-              }.alignItems(HorizontalAlign.Start).layoutWeight(1).padding({ top: 8, bottom: 8 })
-              .onClick(() => { void this.edit(item); });
-              // 删除不需要验证身份：没设锁屏密码的人也要能清掉
-              Button('删除').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => this.confirmDelete(item.id));
-            }.width('100%');
-          }, (item: CredentialMeta) => item.id + ':' + item.updatedAt);
+          this.savedCard();
           if (this.never.length > 0) {
-            Text('不再询问的网站').fontSize(13).fontColor(this.secondaryColor).width('100%').margin({ top: 12 });
+            Column() {
+              this.heading('不再询问的网站');
+              ForEach(this.never, (origin: string, index: number) => {
+                VaultRow({
+                  title: origin.replace('https://', ''), dark: this.dark, palette: this.palette(), divided: index > 0,
+                  symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#CBD5E1' : '#475569',
+                  trailing: 'action', actionLabel: '恢复',
+                  onTrailing: () => {
+                    this.saveNeverList(this.neverList().filter(item => item !== origin));
+                    this.never = this.neverList();
+                  }
+                });
+              }, (origin: string, index: number) => origin + ':' + this.dark + ':' + (index === 0));
+            }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+            .border({ width: 0.5, color: this.cardBorder() });
           }
-          ForEach(this.never, (origin: string) => {
-            Row() {
-              Text(origin.replace('https://', '')).fontSize(14).fontColor(this.textColor).layoutWeight(1);
-              Button('恢复').buttonStyle(ButtonStyleMode.TEXTUAL).onClick(() => {
-                this.saveNeverList(this.neverList().filter(item => item !== origin));
-                this.never = this.neverList();
+          if (this.sharedCopies.length > 0 || this.digestCount > 0) {
+            Column() {
+              VaultRow({
+                title: '清除来自星枢令的共享数据', detail: '清除共享副本和本机密码摘要', dark: this.dark,
+                palette: this.palette(), symbol: $r('sys.symbol.trash'), tint: this.dark ? '#FF8FA3' : '#D93055',
+                danger: true,
+                onTap: () => this.confirmClear('清除星枢令的共享副本？',
+                  '清除供星域填充的副本和本机的密码摘要，星枢令里的密码不受影响；星枢令仍开启共享时会重新提供。',
+                  this.sharedCopies, true)
               });
-            }.width('100%');
-          }, (origin: string) => origin);
+            }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+            .border({ width: 0.5, color: this.cardBorder() });
+          }
         }
-      }.padding({ left: 20, right: 20, bottom: 32 });
+      }.padding({ left: 16, right: 16, top: 4, bottom: 32 });
     }.width('100%').height('100%').align(Alignment.Top);
   }
 
   @Builder
   private fillSheet() {
     Scroll() {
-      Column({ space: 4 }) {
-        ForEach(this.choices, (item: CredentialMeta) => {
-          Button((item.username || '（无账号）') + (item.id.startsWith('sr_') ? '（待收录）' : '')).width('100%').onClick(() => { void this.fillWith(item); });
-        }, (item: CredentialMeta) => item.id);
-        if (this.relatedChoices.length > 0) {
-          Text('其他相关网址').fontSize(13).fontColor(this.secondaryColor).width('100%').margin({ top: 12 });
+      Column({ space: 12 }) {
+        if (this.choices.length > 0) {
+          Column() {
+            ForEach(this.choices, (item: CredentialMeta, index: number) => {
+              VaultRow({
+                title: (item.username || '（无账号）') + (item.id.startsWith('sr_') ? '（待收录）' : ''),
+                detail: item.origin.replace('https://', ''), dark: this.dark, palette: this.palette(), divided: index > 0,
+                symbol: $r('sys.symbol.key'), tint: this.dark ? '#9BB8FF' : '#2E5AD1',
+                onTap: () => { void this.fillWith(item); }
+              });
+            }, (item: CredentialMeta, index: number) => item.id + ':' + this.dark + ':' + (index === 0));
+          }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+          .border({ width: 0.5, color: this.cardBorder() });
         }
-        ForEach(this.relatedChoices, (item: CredentialMeta) => {
-          Button(`${item.username || '（无账号）'} · ${item.origin.replace('https://', '')}`).width('100%')
-            .buttonStyle(ButtonStyleMode.NORMAL).onClick(() => this.confirmRelated(item));
-        }, (item: CredentialMeta) => item.id);
-      }.padding({ left: 20, right: 20, bottom: 32 });
+        if (this.relatedChoices.length > 0) {
+          Column() {
+            this.heading('其他相关网址');
+            ForEach(this.relatedChoices, (item: CredentialMeta, index: number) => {
+              VaultRow({
+                title: item.username || '（无账号）', detail: item.origin.replace('https://', ''), dark: this.dark,
+                palette: this.palette(), divided: index > 0,
+                symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#CBD5E1' : '#475569',
+                onTap: () => this.confirmRelated(item)
+              });
+            }, (item: CredentialMeta, index: number) => item.id + ':' + this.dark + ':' + (index === 0));
+          }.width('100%').borderRadius(20).backgroundColor(this.palette().surface).clip(true)
+          .border({ width: 0.5, color: this.cardBorder() });
+        }
+      }.padding({ left: 16, right: 16, top: 4, bottom: 32 });
     }.width('100%').height('100%').align(Alignment.Top);
   }
 
@@ -728,20 +829,20 @@ export struct PasswordLayer {
     Stack({ alignContent: Alignment.Bottom }) {
       Column().width(0).height(0)
         .bindSheet($$this.open, this.managerSheet(), {
-          title: { title: '密码' }, height: SheetSize.LARGE, backgroundColor: this.surface,
+          title: { title: '密码与自动填充' }, height: SheetSize.LARGE, backgroundColor: this.palette().background,
           onDisappear: () => { this.open = false; }
         });
       Column().width(0).height(0)
         .bindSheet($$this.fillOpen, this.fillSheet(), {
-          title: { title: '选择账号' }, height: SheetSize.MEDIUM, backgroundColor: this.surface,
+          title: { title: '选择账号' }, height: SheetSize.MEDIUM, backgroundColor: this.palette().background,
           onDisappear: () => { this.fillOpen = false; }
         });
       if (this.prompt && this.prompt.tabId === this.visibleTab) {
         Column({ space: 8 }) {
           Text(this.mode === 'arcanekey' ? '保存到星枢令？' : (this.prompt.update ? '更新已保存的密码？' : '保存密码？')).fontSize(16).fontWeight(FontWeight.Bold)
-            .fontColor(this.textColor);
-          Text(this.prompt.origin.replace('https://', '')).fontSize(12).fontColor(this.secondaryColor);
-          TextInput({ text: this.prompt.username, placeholder: '账号' }).fontColor(this.textColor)
+            .fontColor(this.palette().text);
+          Text(this.prompt.origin.replace('https://', '')).fontSize(12).fontColor(this.palette().secondary);
+          TextInput({ text: this.prompt.username, placeholder: '账号' }).fontColor(this.palette().text)
             .enableAutoFill(false).onChange(value => {
             this.prompt!.username = value;
             this.prompt!.update = this.prompt!.usernames.includes(value.trim());
@@ -752,7 +853,7 @@ export struct PasswordLayer {
             Button('暂不').buttonStyle(ButtonStyleMode.NORMAL).onClick(() => this.dismiss());
             Button(this.prompt.update ? '更新' : '保存').onClick(() => { void this.confirmSave(); });
           }.width('100%');
-        }.alignItems(HorizontalAlign.Start).padding(16).borderRadius(20).backgroundColor(this.surface)
+        }.alignItems(HorizontalAlign.Start).padding(16).borderRadius(20).backgroundColor(this.palette().surface)
         .shadow({ radius: 16, color: '#33000000' }).width('94%').constraintSize({ maxWidth: 460 })
         .margin({ bottom: this.bottomInset });
       } else if (this.fillAt && !this.fillOpen && this.mode !== 'system') {

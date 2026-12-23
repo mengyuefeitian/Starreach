@@ -131,6 +131,22 @@ export function configOf(metas: SharedMeta[]): SharedConfig | null {
   return config ? parseSharedConfig(config.username) : null
 }
 
+// 星枢令在配置记录里发布非会员剩余名额；没有这一项表示不限（会员或旧版星枢令）。
+// 已有账号改密码不占名额；等待收录的新账号每个占一个。
+export function quotaFull(metas: SharedMeta[], origin: string, username: string): boolean {
+  const config: SharedMeta | undefined = metas.find((m: SharedMeta) => m.alias === CONFIG_ALIAS)
+  const free: RegExpMatchArray | null = config ? config.stamp.match(/;(\d+)$/) : null
+  if (!free) return false
+  const records: SharedMeta[] = metas.filter((m: SharedMeta) => m.alias !== CONFIG_ALIAS)
+  const key: string = account(origin, username)
+  if (records.some((m: SharedMeta) => account(m.origin, m.username) === key)) return false
+  const saved: Set<string> = new Set(records.filter((m: SharedMeta) => m.alias.startsWith(COPY_PREFIX))
+    .map((m: SharedMeta) => account(m.origin, m.username)))
+  const waiting: Set<string> = new Set(records.filter((m: SharedMeta) => m.alias.startsWith(PENDING_PREFIX))
+    .map((m: SharedMeta) => account(m.origin, m.username)).filter((k: string) => !saved.has(k)))
+  return waiting.size >= Number(free[1])
+}
+
 function newestCopy(metas: SharedMeta[], origin: string, username: string): SharedMeta | undefined {
   return metas.filter((m: SharedMeta) => m.alias !== CONFIG_ALIAS && m.alias.startsWith(COPY_PREFIX) &&
     m.origin === origin && m.username === username)

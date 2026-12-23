@@ -3052,7 +3052,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.5',
+              detail: '1.6.9',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3289,7 +3289,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '密码与自动填充',
-              detail: this.passwordMode === 'system' ? '系统密码保险箱' : (this.passwordMode === 'arcanekey' ? '星枢令' : '仅本地保存'),
+              detail: this.passwordMode === 'system' ? '系统密码保险箱' : (this.passwordMode === 'arcanekey' ? '星枢令' : '本地保存'),
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.key'),
@@ -3317,7 +3317,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.5',
+              detail: '1.6.9',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4300,7 +4300,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.6.5')
+            Text('版本 1.6.9')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5214,7 +5214,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.6.5',
+          detail: '1.6.9',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5602,9 +5602,7 @@ export struct Browser {
           this.passwordField?.tabId === this.active ? this.passwordField : undefined,
         visibleTab: this.screen === 'web' && this.fullscreenTab === 0 ? this.active : 0,
         pageOrigin: this.selected().privateMode ? '' : originOf(this.selected().address),
-        textColor: this.palette() === dark ? '#F1F5F9' : '#111827',
-        secondaryColor: this.palette() === dark ? '#94A3B8' : '#64748B',
-        surface: this.palette() === dark ? '#161F38' : '#FFFFFF',
+        dark: this.palette() === dark,
         open: $passwordsOpen,
         events: this.passwordEvents,
         neverList: () => this.passwordNeverList(),

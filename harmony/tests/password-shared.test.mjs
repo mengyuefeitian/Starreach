@@ -166,3 +166,69 @@ test('the privacy summary names ArcaneKey as a save location', () => {
     assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /改用鸿蒙系统密码保险箱或星枢令/, file)
   }
 })
+
+const config = (stamp) => meta('ak_config', '', 'face:1', stamp)
+
+test('free slots come from the config record and are absent for members', async () => {
+  const { quotaFull } = await shared()
+  assert.equal(quotaFull([config('face:1;0')], 'https://a.com', 'u'), true)
+  assert.equal(quotaFull([config('face:1;1')], 'https://a.com', 'u'), false)
+  // 会员、旧版星枢令、没有配置：不限
+  assert.equal(quotaFull([config('face:1')], 'https://a.com', 'u'), false)
+  assert.equal(quotaFull([], 'https://a.com', 'u'), false)
+})
+
+test('pending new accounts use up the free slots, one per account', async () => {
+  const { quotaFull } = await shared()
+  const metas = [config('face:1;2'), meta('sr_1', 'https://b.com', 'u'), meta('sr_2', 'https://b.com', 'u')]
+  assert.equal(quotaFull(metas, 'https://a.com', 'u'), false)
+  assert.equal(quotaFull(metas.concat(meta('sr_3', 'https://c.com', 'u')), 'https://a.com', 'u'), true)
+  // 改已有账号的密码不占名额
+  assert.equal(quotaFull(metas.concat(meta('sr_4', 'https://d.com', 'u'), meta('ak_9', 'https://d.com', 'u')),
+    'https://a.com', 'u'), false)
+})
+
+test('a full quota never blocks an account that already exists', async () => {
+  const { quotaFull } = await shared()
+  const metas = [config('face:1;0'), meta('ak_1', 'https://a.com', 'u'), meta('sr_1', 'https://b.com', 'u')]
+  assert.equal(quotaFull(metas, 'https://a.com', 'u'), false)
+  assert.equal(quotaFull(metas, 'https://b.com', 'u'), false)
+  assert.equal(quotaFull(metas, 'https://a.com', 'other'), true)
+})
+
+test('a full quota is refused before any verification', () => {
+  const vault = readFileSync(new URL('model/SharedVault.ets', ets), 'utf8')
+  const save = vault.slice(vault.indexOf('export async function savePending'))
+  const full = save.indexOf("return saveResult('full')")
+  assert.ok(full > 0 && full < save.indexOf('readShared(existing.id') && full < save.indexOf('authorizeShared('))
+})
+
+test('when the quota is full the user is offered to switch to local storage and save there', () => {
+  const layer = readFileSync(new URL('components/PasswordLayer.ets', ets), 'utf8')
+  assert.match(layer, /outcome === 'full'\) \{\s*this\.offerLocalSave\(current\.origin, submitted\)/)
+  const offer = layer.slice(layer.indexOf('private offerLocalSave'), layer.indexOf('private neverForSite'))
+  assert.match(offer, /title: '额度已满'/)
+  assert.match(offer, /value: '切换并保存'[\s\S]*saveCredential\(origin, submitted\)[\s\S]*this\.onModeChange\('local'\)/)
+  assert.match(offer, /defaultFocus: true/)
+})
+
+test('save locations are listed as local, ArcaneKey, system', () => {
+  const layer = readFileSync(new URL('components/PasswordLayer.ets', ets), 'utf8')
+  const order = ["title: '本地保存'", "title: '星枢令'", "title: '系统密码保险箱'"].map(text => layer.indexOf(text))
+  assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], order.join())
+  assert.doesNotMatch(layer, /仅本地保存/)
+  assert.doesNotMatch(readFileSync(new URL('components/Browser.ets', ets), 'utf8'), /仅本地保存/)
+})
+
+test('the save location is switched only after the local copy is stored, and a failure asks again', () => {
+  const layer = readFileSync(new URL('components/PasswordLayer.ets', ets), 'utf8')
+  const offer = layer.slice(layer.indexOf('private offerLocalSave'), layer.indexOf('private neverForSite'))
+  assert.match(offer, /saveCredential\(origin, submitted\)\.then\(\(\) => \{\s*this\.onModeChange\('local'\)/)
+  assert.match(offer, /catch\(\(\) => \{[\s\S]*this\.offerLocalSave\(origin, submitted\)/)
+})
+
+test('rows are rebuilt when they become the first one, so no divider is left on top', () => {
+  const layer = readFileSync(new URL('components/PasswordLayer.ets', ets), 'utf8')
+  const lists = layer.match(/divided: index > 0/g).length
+  assert.equal(layer.match(/index === 0/g)?.length ?? 0, lists)
+})
