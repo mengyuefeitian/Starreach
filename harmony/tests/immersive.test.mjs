@@ -125,3 +125,10 @@ test('no full page container keeps a bottom padding that would clip the list abo
     assert.doesNotMatch(body, new RegExp('^      (\\S.*)?\\.padding\\(\\{[^}]*bottom: ' + gap + ' \\}\\)', 'm'), page)
   }
 })
+
+test('the bottom inset also covers a three-button navigation bar, which is reported as a system area', () => {
+  const ability = source('entryability/EntryAbility.ets')
+  assert.match(ability, /Math\.max\(this\.indicatorHeight, this\.navigationBarHeight\)/)
+  // 启动时和系统区域变化时都要读系统区域的底部
+  assert.equal(ability.match(/this\.navigationBarHeight = [^\n]*bottomRect\.height/g)?.length, 2)
+})

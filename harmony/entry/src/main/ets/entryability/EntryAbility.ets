@@ -4,15 +4,25 @@ import { window } from '@kit.ArkUI';
 
 export default class EntryAbility extends UIAbility {
   private browserWindow?: window.Window;
+  // 手势导航条和三键导航栏分属两种避让区域
+  private indicatorHeight: number = 0;
+  private navigationBarHeight: number = 0;
   private readonly onAvoidArea = (change: window.AvoidAreaOptions): void => {
     if (change.type === window.AvoidAreaType.TYPE_KEYBOARD) {
       AppStorage.setOrCreate('keyboardVisible', change.area.bottomRect.height > 0);
     } else if (change.type === window.AvoidAreaType.TYPE_SYSTEM) {
       AppStorage.setOrCreate('statusBarHeight', change.area.topRect.height);
+      this.navigationBarHeight = change.area.bottomRect.height;
+      this.publishBottomInset();
     } else if (change.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
-      AppStorage.setOrCreate('navigationBarHeight', change.area.bottomRect.height);
+      this.indicatorHeight = change.area.bottomRect.height;
+      this.publishBottomInset();
     }
   };
+
+  private publishBottomInset(): void {
+    AppStorage.setOrCreate('navigationBarHeight', Math.max(this.indicatorHeight, this.navigationBarHeight));
+  }
 
   onCreate(want: Want): void {
     this.acceptBrowserLink(want);
@@ -39,10 +49,12 @@ export default class EntryAbility extends UIAbility {
     try {
       this.browserWindow = stage.getMainWindowSync();
       this.browserWindow.on('avoidAreaChange', this.onAvoidArea);
-      AppStorage.setOrCreate('statusBarHeight',
-        this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height);
-      AppStorage.setOrCreate('navigationBarHeight',
-        this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
+      const system = this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+      AppStorage.setOrCreate('statusBarHeight', system.topRect.height);
+      this.navigationBarHeight = system.bottomRect.height;
+      this.indicatorHeight =
+        this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height;
+      this.publishBottomInset();
     } catch {
       // The reserved top area keeps webpage controls reachable without the keyboard callback.
     }
