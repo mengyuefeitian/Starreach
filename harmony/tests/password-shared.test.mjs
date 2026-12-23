@@ -160,3 +160,9 @@ test('users who agreed to the previous text are asked again and told why', () =>
   assert.match(index, /CONSENT_REVISION = '2'/)
   assert.match(index, /隐私政策和许可协议已更新，请重新阅读并同意/)
 })
+
+test('the privacy summary names ArcaneKey as a save location', () => {
+  for (const file of ['../../docs/privacy-policy.md', '../../docs/privacy-policy.html', '../entry/src/main/resources/rawfile/privacy-policy.md']) {
+    assert.match(readFileSync(new URL(file, import.meta.url), 'utf8'), /改用鸿蒙系统密码保险箱或星枢令/, file)
+  }
+})
