@@ -208,7 +208,7 @@ test('when the quota is full the user is offered to switch to local storage and 
   assert.match(layer, /outcome === 'full'\) \{\s*this\.offerLocalSave\(current\.origin, submitted\)/)
   const offer = layer.slice(layer.indexOf('private offerLocalSave'), layer.indexOf('private neverForSite'))
   assert.match(offer, /title: '额度已满'/)
-  assert.match(offer, /value: '切换并保存'[\s\S]*saveCredential\(origin, submitted\)[\s\S]*this\.onModeChange\('local'\)/)
+  assert.match(offer, /value: '保存到本地'[\s\S]*saveCredential\(origin, submitted\)[\s\S]*this\.onModeChange\('local'\)/)
   assert.match(offer, /defaultFocus: true/)
 })
 

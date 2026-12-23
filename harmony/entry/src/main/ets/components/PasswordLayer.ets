@@ -298,7 +298,7 @@ export struct PasswordLayer {
       autoCancel: false,
       primaryButton: { value: '暂不保存', action: () => {} },
       secondaryButton: {
-        value: '切换并保存', defaultFocus: true, style: DialogButtonStyle.HIGHLIGHT, action: () => {
+        value: '保存到本地', defaultFocus: true, style: DialogButtonStyle.HIGHLIGHT, action: () => {
           // 存下来了才切换；没存下来就再问一次，密码不能丢
           void saveCredential(origin, submitted).then(() => {
             this.onModeChange('local');
