@@ -50,7 +50,9 @@ test('bottom sheets paint down to the screen edge', () => {
 test('opening a sheet over the home wallpaper keeps the status bar ink white', () => {
   const tone = source('components/Browser.ets').split('private lightStatusContent(): boolean {')[1].split('\n  }')[0]
   // 只有铺满浅色底的搜索页和书签目录才换成深色文字
-  assert.match(tone, /this\.panel !== 'search' && !this\.bookmarkPickerTarget/)
+  assert.match(tone, /const covered = this\.panel === 'search' \|\| !!this\.bookmarkPickerTarget/)
+  // 无痕首页和普通首页一样，被浅色层盖住后不能再强制白字
+  assert.match(tone, /!covered && \(this\.incognitoHomeActive\(\) \|\|/)
   assert.doesNotMatch(tone, /!this\.panel\b/)
 })
 

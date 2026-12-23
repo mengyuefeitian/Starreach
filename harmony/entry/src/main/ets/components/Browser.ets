@@ -2076,8 +2076,10 @@ export struct Browser {
 
   // 深色底和首页壁纸上用白色状态栏文字
   private lightStatusContent(): boolean {
-    return this.fullscreenTab !== 0 || this.palette() === dark || this.incognitoHomeActive() ||
-      (this.homeHeroImmersive() && this.homeCover < 2 && this.panel !== 'search' && !this.bookmarkPickerTarget);
+    // 搜索页和书签目录会用页面底色盖住下面的首页
+    const covered = this.panel === 'search' || !!this.bookmarkPickerTarget;
+    return this.fullscreenTab !== 0 || this.palette() === dark ||
+      (!covered && (this.incognitoHomeActive() || (this.homeHeroImmersive() && this.homeCover < 2)));
   }
 
   // 宽屏有侧边栏，无痕首页有自己的底色，都保持原布局
@@ -3108,7 +3110,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.15',
+              detail: '1.6.16',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3373,7 +3375,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.15',
+              detail: '1.6.16',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4356,7 +4358,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.6.15')
+            Text('版本 1.6.16')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5270,7 +5272,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.6.15',
+          detail: '1.6.16',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
