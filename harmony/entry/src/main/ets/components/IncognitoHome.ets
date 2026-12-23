@@ -468,7 +468,7 @@ export struct IncognitoHome {
           });
         }
         .width('100%');
-      }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)

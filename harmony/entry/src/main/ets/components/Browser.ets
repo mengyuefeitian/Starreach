@@ -28,6 +28,7 @@ import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
 import { WebPane } from './WebPane';
+import { SafeAreaBackdrop } from './SafeAreaBackdrop';
 import { IncognitoHome } from './IncognitoHome';
 import { LegalBlock } from '../model/LegalDocument';
 import { LegalDocumentView, loadLegalBlocks } from './LegalDocumentView';
@@ -52,6 +53,10 @@ class Destination {
 }
 const WEB_TOOLBAR_HEIGHT = 58;
 const WEB_TOOLBAR_MARGIN = 4;
+// 首页向上滚：按钮快碰到状态栏时垫一条底色，滚过壁纸后换成页面底色
+const HOME_SCROLL_COVER = 8;
+const HOME_HERO_COVER = 160;
+const HOME_HERO_SHADE = '#0B1B55';
 const WEB_CHROME_ANIMATION_MS = 250;
 
 const destinations: Destination[] = [
@@ -1882,7 +1887,7 @@ export struct Browser {
           }
         }.backgroundColor(this.palette().surface).borderRadius(16).clip(true)
           .divider({ color: this.palette().background, strokeWidth: 1, startMargin: 52 });
-      }.width('100%').constraintSize({ maxWidth: 720 }).layoutWeight(1)
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').constraintSize({ maxWidth: 720 }).layoutWeight(1)
         .padding({ left: 12, right: 12 }).scrollBar(BarState.Auto);
       TextInput({ placeholder: '搜索文件夹', text: this.bookmarkPickerQuery }).height(46).borderRadius(24)
         .width('100%').constraintSize({ maxWidth: 696 }).backgroundColor(this.palette().surface)
@@ -1961,7 +1966,7 @@ export struct Browser {
               }
             });
         }.width('100%').padding(18);
-      }.width('100%').constraintSize({ maxWidth: 440, maxHeight: 460 }).borderRadius(20)
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').constraintSize({ maxWidth: 440, maxHeight: 460 }).borderRadius(20)
         .backgroundColor(this.palette().surface).scrollBar(BarState.Auto);
     }.width('100%').height('100%').padding({ left: 16, right: 16 }).hitTestBehavior(HitTestMode.Transparent);
   }
@@ -2043,6 +2048,41 @@ export struct Browser {
     } else {
       this.choose('home');
     }
+  }
+
+  private statusInset(): number {
+    return this.getUIContext().px2vp(this.statusBarPx);
+  }
+
+  // 状态栏和导航条后面的颜色，要和当前页面贴边处一致
+  private edgeColor(): string {
+    if (this.fullscreenTab !== 0) {
+      return '#000000';
+    }
+    if (this.incognitoHomeActive()) {
+      return '#0C0D14';
+    }
+    if (this.screen === 'web') {
+      if (this.selected().blockedThreatUrl || this.selected().error) {
+        return this.palette().background;
+      }
+      return this.palette() === dark ? '#13151A' : '#FFFFFF';
+    }
+    if (this.screen === 'clearData') {
+      return this.palette() === dark ? '#101827' : '#F5F7FB';
+    }
+    return this.palette().background;
+  }
+
+  // 深色底和首页壁纸上用白色状态栏文字
+  private lightStatusContent(): boolean {
+    return this.fullscreenTab !== 0 || this.palette() === dark || this.incognitoHomeActive() ||
+      (this.homeHeroImmersive() && this.homeCover < 2 && !this.panel);
+  }
+
+  // 宽屏有侧边栏，无痕首页有自己的底色，都保持原布局
+  private homeHeroImmersive(): boolean {
+    return this.screen === 'home' && !this.wide && !this.selected().privateMode;
   }
 
   private incognitoHomeActive(): boolean {
@@ -2295,7 +2335,7 @@ export struct Browser {
             }.width(190).borderRadius(9).backgroundColor(tab.id === this.active ? this.palette().selected : this.palette().surface);
           }, (tab: BrowserTab) => tab.id + ':' + tab.title);
         }.padding({ left: 8 });
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
       this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, floating);
     }.height(48).width('100%').backgroundColor(floating ? Color.Transparent : this.palette().toolbar);
   }
@@ -2322,7 +2362,8 @@ export struct Browser {
         onOpenPrivacy: () => this.choose('privacy')
       });
     } else {
-      Scroll() {
+      Stack({ alignContent: Alignment.Top }) {
+      Scroll(this.homeScroller) {
         Column({ space: 12 }) {
           Stack() {
             Image($r('app.media.wallpaper')).width('100%').height('100%').objectFit(ImageFit.Cover)
@@ -2342,8 +2383,8 @@ export struct Browser {
               }
               Text('鸿蒙原生浏览器').fontSize(14).fontColor('#EDF2FF');
               Row() { this.addressBar(); }.width('100%').constraintSize({ maxWidth: 660 }).margin({ top: 8 });
-            }.width('100%').padding({ left: 16, right: 16, bottom: 16, top: this.wide ? 20 : 0 });
-          }.height(this.wide ? 230 : 218).width('100%');
+            }.width('100%').padding({ left: 16, right: 16, bottom: 16, top: this.wide ? 20 : this.statusInset() });
+          }.height(this.wide ? 230 : 218 + this.statusInset()).width('100%');
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(this.sites, (site: Shortcut) => {
               Button({ type: ButtonType.Normal }) {
@@ -2419,7 +2460,18 @@ export struct Browser {
             }.width('100%').padding(14).backgroundColor(this.palette().surface).borderRadius(18);
           }
         }.width('100%').padding({ bottom: this.wide ? 16 : 84 });
-      }.width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top)
+        .onAppear(() => { this.homeCover = 0; })
+        .onDidScroll(() => {
+          const offset = this.homeScroller.currentOffset().yOffset;
+          this.homeCover = offset > HOME_HERO_COVER ? 2 : offset > HOME_SCROLL_COVER ? 1 : 0;
+        });
+      // 正文和按钮不和时间电量叠在一起
+      if (this.homeCover > 0 && this.homeHeroImmersive()) {
+        Row().width('100%').height(this.statusInset())
+          .backgroundColor(this.homeCover === 1 ? HOME_HERO_SHADE : this.palette().background);
+      }
+      }.width('100%').height('100%');
     }
   }
 
@@ -2515,7 +2567,7 @@ export struct Browser {
               }.width('100%').backgroundColor(this.palette().surface).borderRadius(12);
             }, (record: PageRecord) => record.id + ':' + record.time + ':' + record.title + ':' + record.address);
           }.width('100%');
-        }.layoutWeight(1).width('100%').align(Alignment.Top);
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).layoutWeight(1).width('100%').align(Alignment.Top);
       }.layoutWeight(1).padding({ left: 14, right: 14, bottom: 12 }).constraintSize({ maxWidth: 980 }).width('100%');
     }.width('100%').height('100%');
   }
@@ -2545,6 +2597,10 @@ export struct Browser {
   }
 
   private readonly tabScroller: Scroller = new Scroller();
+  private readonly homeScroller: Scroller = new Scroller();
+  // 0 未滚动，1 仍在壁纸上，2 已滚过壁纸
+  @State private homeCover: number = 0;
+  @StorageProp('statusBarHeight') private statusBarPx: number = 0;
 
   private visibleTabs(): BrowserTab[] {
     return newestFirst(this.tabs.filter(tab => tab.privateMode === this.privateList &&
@@ -2644,9 +2700,9 @@ export struct Browser {
                               Text('星域').fontSize(15).fontWeight(FontWeight.Bold).fontColor(Color.White);
                             }
                             Row({ space: 5 }) {
-                              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(9).fontColor(['#94A3B8'])
+                              SymbolGlyph($r('sys.symbol.magnifyingglass')).fontSize(9).fontColor(['#64748B'])
                                 .accessibilityLevel('no');
-                              Text('搜索或输入网址').fontSize(9).fontColor('#CBD5E1').maxLines(1);
+                              Text('搜索或输入网址').fontSize(9).fontColor('#475569').maxLines(1);
                             }
                             .width('78%').height(20).padding({ left: 8, right: 8 }).borderRadius(10)
                             .backgroundColor('#E6FFFFFF');
@@ -2689,7 +2745,7 @@ export struct Browser {
                   .border({ width: 1, color: tab.id === this.active ? this.palette().accent : Color.Transparent });
                 }
               }, (tab: BrowserTab) => tab.id + ':' + tab.title);
-        }.columnsTemplate(this.wide ? '1fr 1fr 1fr 1fr' : '1fr 1fr')
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).columnsTemplate(this.wide ? '1fr 1fr 1fr 1fr' : '1fr 1fr')
           .columnsGap(8).rowsGap(10).layoutWeight(1).width('100%')
           .onAppear(() => this.locateActiveTab());
 
@@ -2853,7 +2909,7 @@ export struct Browser {
           .fontSize(12).lineHeight(18).fontColor(this.palette().secondary)
           .padding({ left: 6, right: 6 });
       }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 8, bottom: 20 });
-    }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     Row({ space: 12 }) {
       Text('已选 ' + this.selectedDataCount() + ' 项').fontSize(14)
         .fontWeight(FontWeight.Medium).fontColor(this.palette().secondary).layoutWeight(1);
@@ -3052,7 +3108,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.10',
+              detail: '1.6.14',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3093,7 +3149,7 @@ export struct Browser {
         .width('100%')
         .padding({ left: 16, right: 16, top: 6, bottom: this.wide ? 24 : 96 })
         .constraintSize({ maxWidth: 680 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -3317,7 +3373,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.10',
+              detail: '1.6.14',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3355,7 +3411,7 @@ export struct Browser {
         .borderRadius(20)
         .clip(true)
         .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
-      }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .constraintSize({ maxWidth: 680 })
       .layoutWeight(1)
@@ -3675,7 +3731,7 @@ export struct Browser {
         .width('100%')
         .constraintSize({ maxWidth: 680 })
         .padding({ left: 16, right: 16, top: 6, bottom: 28 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -3786,7 +3842,7 @@ export struct Browser {
         .width('100%')
         .constraintSize({ maxWidth: 680 })
         .padding({ left: 16, right: 16, top: 6, bottom: 28 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -3870,7 +3926,7 @@ export struct Browser {
         .width('100%')
         .constraintSize({ maxWidth: 680 })
         .padding({ left: 16, right: 16, top: 6, bottom: 28 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -3979,7 +4035,7 @@ export struct Browser {
         .width('100%')
         .constraintSize({ maxWidth: 680 })
         .padding({ left: 16, right: 16, top: 6, bottom: 28 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -4218,7 +4274,7 @@ export struct Browser {
       .clip(true)
       .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
       .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 60, endMargin: 14 });
-    }
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     .width('100%')
     .constraintSize({ maxWidth: 680 })
     .layoutWeight(1)
@@ -4300,7 +4356,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.6.10')
+            Text('版本 1.6.14')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4365,7 +4421,7 @@ export struct Browser {
         .width('100%')
         .constraintSize({ maxWidth: 620 })
         .padding({ left: 16, right: 16, bottom: 32 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -4385,7 +4441,7 @@ export struct Browser {
                   () => { void this.exportDownload(record); });
               }
             }, (record: BrowserDownload) => record.id + ':' + record.status + ':' + record.percent);
-          }.layoutWeight(1).width('100%').constraintSize({ maxWidth: 820 }).padding({ left: 14, right: 14 });
+          }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).layoutWeight(1).width('100%').constraintSize({ maxWidth: 820 }).padding({ left: 14, right: 14 });
         }
       } else if (this.screen === 'clearData') {
         this.clearDataPage();
@@ -4516,7 +4572,7 @@ export struct Browser {
             .width('100%').fontSize(12).lineHeight(18).fontColor(this.palette().secondary)
             .padding({ left: 8, right: 8, top: 8, bottom: 16 });
         }
-      }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .constraintSize({ maxWidth: 680 })
       .layoutWeight(1)
@@ -4642,7 +4698,7 @@ export struct Browser {
               .padding({ left: 6, right: 6, bottom: 16 });
           }
         }
-      }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .constraintSize({ maxWidth: 680 })
       .layoutWeight(1)
@@ -4809,7 +4865,7 @@ export struct Browser {
           .clip(true)
           .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
           .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 54, endMargin: 12 });
-        }
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
         .width('100%')
         .scrollBar(BarState.Off);
       }
@@ -4865,7 +4921,7 @@ export struct Browser {
             .backgroundColor(this.palette().surface).clip(true);
         }
       }.width(this.linkMenuWidth).alignItems(HorizontalAlign.Start)
-    }.width(this.linkMenuWidth).scrollBar(BarState.Off)
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width(this.linkMenuWidth).scrollBar(BarState.Off)
       .constraintSize({ maxHeight: Math.max(0, this.viewportHeight - this.linkMenuY - 12) })
       .position({ x: this.linkMenuX, y: this.linkMenuY });
   }
@@ -5214,7 +5270,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.6.10',
+          detail: '1.6.14',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5449,7 +5505,7 @@ export struct Browser {
         }
         .width('100%').constraintSize({ maxWidth: 620 })
         .padding({ left: 16, right: 16, top: 8, bottom: 32 });
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
     }.width('100%').height('100%');
   }
 
@@ -5468,6 +5524,7 @@ export struct Browser {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      SafeAreaBackdrop({ paint: this.edgeColor(), lightContent: this.lightStatusContent() });
       Column() {
         if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {
           this.desktopTabs();
@@ -5571,7 +5628,9 @@ export struct Browser {
             Blank().height(74);
           }
         }
-      }.width('100%').height('100%').accessibilityLevel(this.panel || this.bookmarkPickerTarget ? 'no-hide-descendants' : 'auto');
+      }.width('100%').height(LayoutPolicy.matchParent).accessibilityLevel(this.panel || this.bookmarkPickerTarget ? 'no-hide-descendants' : 'auto')
+        // 首页壁纸穿透到状态栏。expandSafeArea 只扩大容器的绘制区域，子组件要跟着上移得用布局安全区
+        .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], this.homeHeroImmersive() ? [LayoutSafeAreaEdge.TOP] : []);
       if (!this.wide && (this.screen === 'home' || this.screen === 'profile') && !this.panel) {
         this.floatingNavigation();
       }
@@ -5614,17 +5673,20 @@ export struct Browser {
       if (this.bookmarkPickerTarget) {
         Stack() {
           Stack().width('100%').height('100%').backgroundColor(this.palette().background)
-            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM]).accessibilityLevel('no');
+            .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]).accessibilityLevel('no');
           this.bookmarkFolderPicker();
         }.width('100%').height('100%');
       } else if (this.isSettingsPopup()) {
         Stack().width('100%').height('100%').backdropBlur(12).backgroundColor('#30000000')
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
       } else if (this.panel === 'link') {
         this.linkContextMenu();
       } else if (this.panel && this.panel !== 'webMenu' && this.panel !== 'site') {
         Stack().width('100%').height('100%').backdropBlur(this.panel === 'menu' ? 16 : 0)
-          .backgroundColor(this.panel === 'menu' ? '#70070B18' : '#660D1733').onClick(() => {
+          .backgroundColor(this.panel === 'search' ? this.palette().background :
+            this.panel === 'menu' ? '#70070B18' : '#660D1733')
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM]).onClick(() => {
             if (this.inBookmarkEditor()) {
               this.dismissBookmarkEditor();
             } else {
@@ -5654,7 +5716,7 @@ export struct Browser {
               Column({ space: 10 }) {
                 this.sheetContents();
               }.width('100%');
-            }.width('100%').scrollBar(BarState.Off)
+            }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').scrollBar(BarState.Off)
               .constraintSize({ maxHeight: this.panel === 'menu' ? 480 : 290 });
           }
           .width('100%')
@@ -5662,7 +5724,9 @@ export struct Browser {
           .padding({ left: 16, right: 16, top: this.panel === 'menu' ? 10 : 14, bottom: 20 })
           .borderRadius({ topLeft: 28, topRight: 28 })
           .backgroundColor(this.palette() === dark ? '#161F38' : '#F6F8FF')
-          .border({ width: { top: 0.5 }, color: this.palette() === dark ? '#26FFFFFF' : '#140F172A' });
+          .border({ width: { top: 0.5 }, color: this.palette() === dark ? '#26FFFFFF' : '#140F172A' })
+          // 弹层底色铺到导航条下面
+          .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM]);
         }
       }
     }.width('100%').height('100%').backgroundColor(this.fullscreenTab !== 0 ? Color.Black : (this.incognitoHomeActive() ?

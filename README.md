@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.6.10 (1000148)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.6.14 (1000149)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,13 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.6.14 (1000149)
+
+- 首页壁纸穿透到状态栏，标题和按钮避让状态栏；各页面、弹层和登录页的顶部与底部不再出现白条。
+- 状态栏文字颜色随页面深浅切换。
+- 标签页里首页缩略图的搜索框文字和图标加深，达到对比度要求。
+- 列表和页面滑到边界时有回弹效果，内容不满一屏时也有。
 
 ### v1.6.10 (1000148)
 

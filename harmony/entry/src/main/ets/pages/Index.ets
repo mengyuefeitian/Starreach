@@ -6,6 +6,7 @@ import { dark, light, Palette } from '../model/Theme';
 import { BrowserData } from '../model/BrowserData';
 import { CompactCheckRow } from '../components/CompactCheckRow';
 import { Browser } from '../components/Browser';
+import { SafeAreaBackdrop } from '../components/SafeAreaBackdrop';
 import { LegalBlock } from '../model/LegalDocument';
 import { LegalDocumentView, loadLegalBlocks } from '../components/LegalDocumentView';
 
@@ -276,54 +277,56 @@ struct Index {
         Image($r('app.media.app_icon')).width(72).height(72).borderRadius(16).accessibilityText('星域');
       }.width('100%').height('100%').justifyContent(FlexAlign.Center).backgroundColor($r('app.color.start_background'));
     } else {
-      Scroll() {
-        Column({ space: 22 }) {
-          Stack({ alignContent: Alignment.BottomStart }) {
-            Image($r('app.media.wallpaper')).width('100%').height('100%').objectFit(ImageFit.Cover)
-              .accessibilityLevel('no');
-            Image($r('app.media.home_brand')).width(76).height(64).objectFit(ImageFit.Contain)
-              .margin({ left: 16, bottom: 14 }).accessibilityLevel('no');
-          }.width('100%').height(144).borderRadius(20).clip(true);
-          Column({ space: 8 }) {
-            Text('登录星域').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.loginPalette().text);
-            Text('使用华为账号登录，继续浏览网页。').fontSize(15).fontColor(this.loginPalette().secondary);
-          }.width('100%').alignItems(HorizontalAlign.Start);
-          Column({ space: 12 }) {
-            Row({ space: 10 }) {
-              Button('隐私政策').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
-                .onClick(() => this.openLegal(true));
-              Button('许可协议').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
-                .onClick(() => this.openLegal(false));
+      Stack() {
+        SafeAreaBackdrop({ paint: this.systemDark ? '#111827' : '#F8F9FD', lightContent: this.systemDark });
+        Scroll() {
+          Column({ space: 22 }) {
+            Stack({ alignContent: Alignment.BottomStart }) {
+              Image($r('app.media.wallpaper')).width('100%').height('100%').objectFit(ImageFit.Cover)
+                .accessibilityLevel('no');
+              Image($r('app.media.home_brand')).width(76).height(64).objectFit(ImageFit.Contain)
+                .margin({ left: 16, bottom: 14 }).accessibilityLevel('no');
+            }.width('100%').height(144).borderRadius(20).clip(true);
+            Column({ space: 8 }) {
+              Text('登录星域').fontSize(30).fontWeight(FontWeight.Bold).fontColor(this.loginPalette().text);
+              Text('使用华为账号登录，继续浏览网页。').fontSize(15).fontColor(this.loginPalette().secondary);
+            }.width('100%').alignItems(HorizontalAlign.Start);
+            Column({ space: 12 }) {
+              Row({ space: 10 }) {
+                Button('隐私政策').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
+                  .onClick(() => this.openLegal(true));
+                Button('许可协议').height(44).backgroundColor(this.loginPalette().surface).fontColor(this.loginPalette().accent)
+                  .onClick(() => this.openLegal(false));
+              }.width('100%');
+              CompactCheckRow({ label: '我已阅读并同意隐私政策和许可协议',
+                detail: '打开两份协议后，可手动勾选同意。',
+                checked: this.agreed, disabled: this.pending || this.consentBusy || !this.privacyOpened || !this.agreementOpened,
+                foreground: this.loginPalette().text,
+                secondary: this.loginPalette().secondary, accent: this.loginPalette().accent,
+                onCheckedChange: checked => { this.agreed = checked; } });
+              Button(this.pending ? '正在登录…' : '使用华为账号登录', { type: ButtonType.Normal })
+                .width('100%').constraintSize({ minHeight: 48 }).borderRadius(12)
+                .backgroundColor(this.agreed ? this.loginPalette().accent : this.loginPalette().selected)
+                .fontColor(this.agreed ? (this.systemDark ? '#142138' : Color.White) : this.loginPalette().secondary)
+                .enabled(this.agreed && !this.pending && !this.consentBusy).onClick(() => { void this.consentAndSignIn(); });
+              if (!this.consentStored) {
+                Button('不同意', { type: ButtonType.Normal }).height(44).backgroundColor(Color.Transparent)
+                  .fontColor(this.loginPalette().secondary).enabled(!this.pending)
+                  .onClick(() => {
+                    if (!this.consentBusy) {
+                      this.agreed = false;
+                      this.message = '未同意协议，无法登录。';
+                    }
+                  });
+              }
+              if (this.message) {
+                Text(this.message).fontSize(13).fontColor(this.systemDark ? '#FF9DB2' : '#AA2636').width('100%');
+              }
             }.width('100%');
-            CompactCheckRow({ label: '我已阅读并同意隐私政策和许可协议',
-              detail: '打开两份协议后，可手动勾选同意。',
-              checked: this.agreed, disabled: this.pending || this.consentBusy || !this.privacyOpened || !this.agreementOpened,
-              foreground: this.loginPalette().text,
-              secondary: this.loginPalette().secondary, accent: this.loginPalette().accent,
-              onCheckedChange: checked => { this.agreed = checked; } });
-            Button(this.pending ? '正在登录…' : '使用华为账号登录', { type: ButtonType.Normal })
-              .width('100%').constraintSize({ minHeight: 48 }).borderRadius(12)
-              .backgroundColor(this.agreed ? this.loginPalette().accent : this.loginPalette().selected)
-              .fontColor(this.agreed ? (this.systemDark ? '#142138' : Color.White) : this.loginPalette().secondary)
-              .enabled(this.agreed && !this.pending && !this.consentBusy).onClick(() => { void this.consentAndSignIn(); });
-            if (!this.consentStored) {
-              Button('不同意', { type: ButtonType.Normal }).height(44).backgroundColor(Color.Transparent)
-                .fontColor(this.loginPalette().secondary).enabled(!this.pending)
-                .onClick(() => {
-                  if (!this.consentBusy) {
-                    this.agreed = false;
-                    this.message = '未同意协议，无法登录。';
-                  }
-                });
-            }
-            if (this.message) {
-              Text(this.message).fontSize(13).fontColor(this.systemDark ? '#FF9DB2' : '#AA2636').width('100%');
-            }
-          }.width('100%');
-        }.width('100%').constraintSize({ maxWidth: 420 })
-          .padding({ top: 52, left: 24, right: 24, bottom: 28 });
-      }.width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off)
-        .backgroundColor(this.systemDark ? '#111827' : '#F8F9FD');
+          }.width('100%').constraintSize({ maxWidth: 420 })
+            .padding({ top: 52, left: 24, right: 24, bottom: 28 });
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off);
+      }.width('100%').height('100%');
     }
   }
 }

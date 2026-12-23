@@ -196,7 +196,7 @@ export struct ThreatWarningPage {
       .constraintSize({ maxWidth: 520 })
       .padding({ left: 20, right: 20, bottom: 20 })
       .alignItems(HorizontalAlign.Center);
-    }
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
     .width('100%')
     .height('100%')
     .align(Alignment.Top)

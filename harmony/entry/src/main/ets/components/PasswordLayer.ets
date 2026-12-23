@@ -787,7 +787,7 @@ export struct PasswordLayer {
           }
         }
       }.padding({ left: 16, right: 16, top: 4, bottom: 32 });
-    }.width('100%').height('100%').align(Alignment.Top);
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').height('100%').align(Alignment.Top);
   }
 
   @Builder
@@ -822,7 +822,7 @@ export struct PasswordLayer {
           .border({ width: 0.5, color: this.cardBorder() });
         }
       }.padding({ left: 16, right: 16, top: 4, bottom: 32 });
-    }.width('100%').height('100%').align(Alignment.Top);
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').height('100%').align(Alignment.Top);
   }
 
   build() {

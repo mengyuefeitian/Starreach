@@ -1,6 +1,7 @@
 import { util } from '@kit.ArkTS';
 import { LegalBlock, parseLegalDocument } from '../model/LegalDocument';
 import { Palette, light } from '../model/Theme';
+import { SafeAreaBackdrop } from './SafeAreaBackdrop';
 
 export function loadLegalBlocks(context: Context | undefined, privacy: boolean): LegalBlock[] {
   const resources = context?.resourceManager;
@@ -23,6 +24,8 @@ export struct LegalDocumentView {
   onBack: () => void = () => {};
 
   build() {
+    Stack() {
+    SafeAreaBackdrop({ paint: this.palette.background, lightContent: this.palette.background !== light.background });
     Column() {
       Row({ space: 6 }) {
         Button({ type: ButtonType.Normal }) {
@@ -117,7 +120,7 @@ export struct LegalDocumentView {
         }
         .width('100%')
         .padding({ left: 18, right: 18, top: 6, bottom: 36 });
-      }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
       .width('100%')
       .constraintSize({ maxWidth: 800 })
       .layoutWeight(1)
@@ -127,5 +130,6 @@ export struct LegalDocumentView {
     .width('100%')
     .height('100%')
     .backgroundColor(this.palette.background);
+    }.width('100%').height('100%');
   }
 }
