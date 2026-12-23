@@ -61,7 +61,8 @@ export struct WebPane {
 
   aboutToAppear(): void {
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
-      if (this.passwordTokens.has(token)) {
+      // 换页后旧页面的令牌仍在表里，来源要和当前地址一致
+      if (this.passwordTokens.get(token) === originOf(this.tab.address)) {
         this.onPasswordField(this.tab.id, field);
       }
     });
@@ -525,6 +526,7 @@ export struct WebPane {
         }
       })
       .onRenderExited(() => {
+        this.onPasswordField(this.tab.id, undefined);
         this.stopAdSlotScan();
         this.clearPendingError();
         this.tab.navigationVersion++;

@@ -449,6 +449,7 @@ export struct Browser {
   }
 
   private setPasswordField(tabId: number, field: Field | undefined): void {
+    if (field && tabId !== this.active) return;
     if (field) {
       this.passwordField = new FieldAnchor(tabId, field);
     } else if (this.passwordField?.tabId === tabId) {
@@ -3051,7 +3052,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.1',
+              detail: '1.6.5',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3316,7 +3317,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.1',
+              detail: '1.6.5',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4299,7 +4300,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.6.1')
+            Text('版本 1.6.5')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5213,7 +5214,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.6.1',
+          detail: '1.6.5',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5597,6 +5598,7 @@ export struct Browser {
       PasswordLayer({
         mode: this.passwordMode,
         anchor: this.screen === 'web' && this.fullscreenTab === 0 && !this.panel &&
+          !this.selected().error && !this.selected().blockedThreatUrl &&
           this.passwordField?.tabId === this.active ? this.passwordField : undefined,
         visibleTab: this.screen === 'web' && this.fullscreenTab === 0 ? this.active : 0,
         pageOrigin: this.selected().privateMode ? '' : originOf(this.selected().address),

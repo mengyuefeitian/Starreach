@@ -141,6 +141,8 @@ export function anchorButton(field: Field, area: Area, button: Size): Point | un
   const right: number = area.x + (field.left + field.width) * area.width
   const x: number = Math.max(area.x, Math.min(right - button.width, area.x + area.width - button.width))
   const above: number = top - button.height - BUTTON_GAP
-  const point: Point = { x: Math.round(x), y: Math.round(above >= area.y ? above : top + height + BUTTON_GAP) }
+  // 网页能伪造输入框尺寸，按钮不许离开网页区域
+  const y: number = Math.min(above >= area.y ? above : top + height + BUTTON_GAP, area.y + area.height - button.height)
+  const point: Point = { x: Math.round(x), y: Math.round(y) }
   return point
 }

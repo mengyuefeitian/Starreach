@@ -363,6 +363,11 @@ export struct PasswordLayer {
     const context: UIContext = this.getUIContext();
     const web = context.getComponentUtils().getRectangleById('web_' + this.anchor.tabId);
     const layer = context.getComponentUtils().getRectangleById(LAYER_ID);
+    // 刚切回标签时网页控件可能还没排版，等下一次上报
+    if (web.size.width <= 0) {
+      this.fillAt = undefined;
+      return;
+    }
     const area: Area = {
       x: context.px2vp(web.windowOffset.x - layer.windowOffset.x),
       y: context.px2vp(web.windowOffset.y - layer.windowOffset.y),

@@ -150,3 +150,24 @@ test('legal texts say auto-collection is optional and off by default', () => {
     assert.match(readFileSync(new URL(file, root), 'utf8'), /自动收录”（默认关闭）/, file)
   }
 })
+
+test('a background tab cannot take the fill button away from the visible one', () => {
+  assert.match(read('components/Browser.ets'), /if \(field && tabId !== this\.active\) return;/)
+})
+
+test('a page cannot push the fill button outside the web area', async () => {
+  const policy = await import('data:text/javascript,' + encodeURIComponent(
+    stripTypeScriptTypes(read('model/PasswordPolicy.ets'))))
+  const area = { x: 0, y: 100, width: 400, height: 600 }
+  const huge = policy.parseField(0, 0, 1, 50)
+  assert.deepEqual(policy.anchorButton(huge, area, { width: 100, height: 36 }), { x: 300, y: 664 })
+})
+
+test('the fill button is hidden on error pages and ignores reports from other origins', () => {
+  const browser = read('components/Browser.ets')
+  const pane = read('components/WebPane.ets')
+  assert.match(browser, /anchor:[\s\S]{0,200}!this\.selected\(\)\.error && !this\.selected\(\)\.blockedThreatUrl/)
+  assert.match(pane, /this\.passwordTokens\.get\(token\) === originOf\(this\.tab\.address\)/)
+  assert.match(pane, /onRenderExited[\s\S]{0,200}onPasswordField\(this\.tab\.id, undefined\)/)
+  assert.match(read('components/PasswordLayer.ets'), /web\.size\.width <= 0/)
+})
