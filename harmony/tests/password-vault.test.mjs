@@ -83,7 +83,7 @@ test('manual add is prefilled from the current ordinary tab even though settings
 test('every copy of the privacy policy and user agreement carries the effective date', () => {
   for (const name of ['privacy-policy', 'user-agreement']) {
     for (const path of [`entry/src/main/resources/rawfile/${name}.md`, `../docs/${name}.md`, `../docs/${name}.html`]) {
-      assert.match(read(path), /生效日期：2026年12月21日/, path)
+      assert.match(read(path), /生效日期：2026年12月23日/, path)
     }
   }
 })

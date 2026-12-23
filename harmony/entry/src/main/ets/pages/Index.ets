@@ -10,7 +10,7 @@ import { LegalBlock } from '../model/LegalDocument';
 import { LegalDocumentView, loadLegalBlocks } from '../components/LegalDocumentView';
 
 const CONSENT_KEY = 'legal_agreement_revision';
-const CONSENT_REVISION = '1';
+const CONSENT_REVISION = '2';
 const LOGIN_KEY = 'huawei_login';
 const PROFILE_KEY = 'huawei_profile';
 const OPEN_ID_PREFIX = 'openid:';
@@ -57,7 +57,11 @@ struct Index {
         return;
       }
       this.local = new BrowserData(context);
-      this.consentStored = this.local.read(CONSENT_KEY, '') === CONSENT_REVISION;
+      const agreedRevision = this.local.read(CONSENT_KEY, '');
+      this.consentStored = agreedRevision === CONSENT_REVISION;
+      if (!this.consentStored && agreedRevision) {
+        this.message = '隐私政策和许可协议已更新，请重新阅读并同意。';
+      }
       if (!this.consentStored) {
         return;
       }

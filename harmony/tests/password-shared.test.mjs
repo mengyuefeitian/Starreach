@@ -154,3 +154,9 @@ test('digests can still be cleared after the shared copies are gone, and pending
   const vault = readFileSync(new URL('model/SharedVault.ets', ets), 'utf8')
   assert.match(vault, /pendingBinding\(existing\.id, metas/)
 })
+
+test('users who agreed to the previous text are asked again and told why', () => {
+  const index = readFileSync(new URL('pages/Index.ets', ets), 'utf8')
+  assert.match(index, /CONSENT_REVISION = '2'/)
+  assert.match(index, /隐私政策和许可协议已更新，请重新阅读并同意/)
+})
