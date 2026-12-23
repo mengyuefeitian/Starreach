@@ -18,6 +18,7 @@ export function loadLegalBlocks(context: Context | undefined, privacy: boolean):
 
 @Component
 export struct LegalDocumentView {
+  @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @Prop title: string = '';
   @Prop blocks: LegalBlock[] = [];
   @Prop palette: Palette = light;
@@ -120,7 +121,7 @@ export struct LegalDocumentView {
         }
         .width('100%')
         .padding({ left: 18, right: 18, top: 6, bottom: 36 });
-      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
       .width('100%')
       .constraintSize({ maxWidth: 800 })
       .layoutWeight(1)
@@ -128,8 +129,9 @@ export struct LegalDocumentView {
       .scrollBar(BarState.Off);
     }
     .width('100%')
-    .height('100%')
-    .backgroundColor(this.palette.background);
+    .height(LayoutPolicy.matchParent)
+    .backgroundColor(this.palette.background)
+    .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM]);
     }.width('100%').height('100%');
   }
 }

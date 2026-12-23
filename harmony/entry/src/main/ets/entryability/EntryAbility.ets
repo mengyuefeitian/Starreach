@@ -9,6 +9,8 @@ export default class EntryAbility extends UIAbility {
       AppStorage.setOrCreate('keyboardVisible', change.area.bottomRect.height > 0);
     } else if (change.type === window.AvoidAreaType.TYPE_SYSTEM) {
       AppStorage.setOrCreate('statusBarHeight', change.area.topRect.height);
+    } else if (change.type === window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR) {
+      AppStorage.setOrCreate('navigationBarHeight', change.area.bottomRect.height);
     }
   };
 
@@ -39,6 +41,8 @@ export default class EntryAbility extends UIAbility {
       this.browserWindow.on('avoidAreaChange', this.onAvoidArea);
       AppStorage.setOrCreate('statusBarHeight',
         this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM).topRect.height);
+      AppStorage.setOrCreate('navigationBarHeight',
+        this.browserWindow.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR).bottomRect.height);
     } catch {
       // The reserved top area keeps webpage controls reachable without the keyboard callback.
     }

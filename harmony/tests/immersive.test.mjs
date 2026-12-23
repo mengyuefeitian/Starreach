@@ -22,7 +22,7 @@ test('the home wallpaper runs under the status bar while its title row keeps cle
   assert.match(home, /top: this\.wide \? 20 : this\.statusInset\(\)/)
   // expandSafeArea 只扩大容器的绘制区域，子组件不会跟着上移
   assert.match(source('components/Browser.ets'),
-    /\.ignoreLayoutSafeArea\(\[LayoutSafeAreaType\.SYSTEM\], this\.homeHeroImmersive\(\) \? \[LayoutSafeAreaEdge\.TOP\] : \[\]\)/)
+    /\.ignoreLayoutSafeArea\(\[LayoutSafeAreaType\.SYSTEM\], this\.homeHeroImmersive\(\)\s*\? \[LayoutSafeAreaEdge\.TOP, LayoutSafeAreaEdge\.BOTTOM\] : \[LayoutSafeAreaEdge\.BOTTOM\]\)/)
   assert.match(source('entryability/EntryAbility.ets'), /AppStorage\.setOrCreate\('statusBarHeight'/)
 })
 
@@ -70,4 +70,58 @@ test('the home thumbnail search box in the tab list is readable', () => {
   const box = '#E8E8EC'
   assert.ok(contrast(ink, box) >= 4.5, 'text ' + ink)
   assert.ok(contrast(glyph, box) >= 3, 'icon ' + glyph)
+})
+
+const count = (text, pattern) => text.match(pattern)?.length ?? 0
+
+test('content runs under the navigation indicator instead of stopping above it', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /\[LayoutSafeAreaEdge\.TOP, LayoutSafeAreaEdge\.BOTTOM\] : \[LayoutSafeAreaEdge\.BOTTOM\]\)/)
+  // 占位的空白块会在页面下方重新露出一条色带
+  assert.doesNotMatch(browser, /Blank\(\)\.height\(74\)/)
+  assert.match(source('entryability/EntryAbility.ets'), /AppStorage\.setOrCreate\('navigationBarHeight'/)
+  assert.match(source('entryability/EntryAbility.ets'), /AvoidAreaType\.TYPE_NAVIGATION_INDICATOR/)
+})
+
+test('full page lists scroll their last item clear of the navigation indicator', () => {
+  const browser = source('components/Browser.ets')
+  for (const page of ['home', 'library', 'profile', 'settings', 'userBlocklistPage', 'threatRuleSettings', 'adRuleSettings',
+    'adReport', 'privacySettings', 'aboutPage', 'secondaryPage', 'sitePermissionsPage', 'sitePermissionDetail',
+    'searchOverlay', 'defaultBrowserPage']) {
+    const body = browser.split(new RegExp('\\n  ' + page + '\\('))[1].split('\n  @Builder')[0]
+    assert.match(body, /\.contentEndOffset\((\d+ \+ )?this\.navInset\(\)\)/, page)
+  }
+  for (const name of ['components/IncognitoHome.ets', 'components/ThreatWarningPage.ets',
+    'components/LegalDocumentView.ets', 'pages/Index.ets']) {
+    assert.match(source(name), /\.contentEndOffset\(/, name)
+  }
+})
+
+test('bottom bars paint to the screen edge and keep their buttons above the indicator', () => {
+  const browser = source('components/Browser.ets')
+  for (const bar of ['tabManagerActions', 'fixedBrowserControls']) {
+    const body = browser.split('\n  ' + bar + '() {')[1].split('\n  @Builder')[0]
+    assert.match(body, /\.height\(48 \+ this\.navInset\(\)\)/, bar)
+  }
+  const clear = browser.split('\n  clearDataPage() {')[1].split('\n  @Builder')[0]
+  assert.match(clear, /bottom: 18 \+ this\.navInset\(\)/)
+})
+
+test('overlays outside the main column reach the bottom edge themselves', () => {
+  for (const name of ['components/LegalDocumentView.ets', 'pages/Index.ets']) {
+    assert.ok(count(source(name), /\.ignoreLayoutSafeArea\(\[LayoutSafeAreaType\.SYSTEM\], \[LayoutSafeAreaEdge\.BOTTOM\]\)/g) >= 1, name)
+  }
+  const overlay = source('components/Browser.ets').split('\n  searchOverlay() {')[1].split('\n  private copyCurrentAddress')[0]
+  assert.match(overlay, /\.ignoreLayoutSafeArea\(\[LayoutSafeAreaType\.SYSTEM\], \[LayoutSafeAreaEdge\.BOTTOM\]\)/)
+})
+
+test('no full page container keeps a bottom padding that would clip the list above the screen edge', () => {
+  const browser = source('components/Browser.ets')
+  for (const [page, gap] of [['settings', 24], ['privacySettings', 24], ['sitePermissionsPage', 16],
+    ['sitePermissionDetail', 16], ['library', 12], ['searchOverlay', 12]]) {
+    const body = browser.split(new RegExp('\\n  ' + page + '\\('))[1].split('\n  @Builder')[0]
+    assert.match(body, new RegExp('\\.contentEndOffset\\(' + gap + ' \\+ this\\.navInset\\(\\)\\)'), page)
+    // 容器自己的底部留白会把滚动内容切在屏幕底边之上
+    assert.doesNotMatch(body, new RegExp('^      (\\S.*)?\\.padding\\(\\{[^}]*bottom: ' + gap + ' \\}\\)', 'm'), page)
+  }
 })

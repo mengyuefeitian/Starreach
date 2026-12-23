@@ -19,6 +19,7 @@ const OPEN_ID_PREFIX = 'openid:';
 @Entry
 @Component
 struct Index {
+  @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @StorageProp('systemDark') private systemDark: boolean = false;
   @State private restoring: boolean = true;
   @State private signedIn: boolean = false;
@@ -325,7 +326,8 @@ struct Index {
             }.width('100%');
           }.width('100%').constraintSize({ maxWidth: 420 })
             .padding({ top: 52, left: 24, right: 24, bottom: 28 });
-        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').height('100%').align(Alignment.Top).scrollBar(BarState.Off);
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx)).width('100%').height(LayoutPolicy.matchParent).align(Alignment.Top).scrollBar(BarState.Off)
+          .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM]);
       }.width('100%').height('100%');
     }
   }

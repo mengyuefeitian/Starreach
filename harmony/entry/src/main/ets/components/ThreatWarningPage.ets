@@ -1,5 +1,6 @@
 @Component
 export struct ThreatWarningPage {
+  @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @Prop dark: boolean = false;
   @Prop blockedUrl: string = '';
   @Prop domain: string = '';
@@ -196,7 +197,7 @@ export struct ThreatWarningPage {
       .constraintSize({ maxWidth: 520 })
       .padding({ left: 20, right: 20, bottom: 20 })
       .alignItems(HorizontalAlign.Center);
-    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
     .width('100%')
     .height('100%')
     .align(Alignment.Top)

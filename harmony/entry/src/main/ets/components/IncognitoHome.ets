@@ -2,6 +2,7 @@ import { lightIconFilter } from '../model/Theme';
 
 @Component
 export struct IncognitoHome {
+  @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @Prop wide: boolean = false;
   @Prop trackingProtection: boolean = true;
   onSearch: () => void = () => {};
@@ -468,7 +469,7 @@ export struct IncognitoHome {
           });
         }
         .width('100%');
-      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
       .width('100%')
       .height('100%')
       .scrollBar(BarState.Off)
