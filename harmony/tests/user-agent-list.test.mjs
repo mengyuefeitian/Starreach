@@ -13,6 +13,8 @@ test('a previously saved single custom UA becomes the first entry', async () => 
   assert.deepEqual(parseUserAgentList('', ''), [])
   assert.deepEqual(parseUserAgentList('[]', 'Huawei/1'), [])
   assert.deepEqual(parseUserAgentList('not json', ''), [])
+  assert.deepEqual(parseUserAgentList('not json', 'Huawei/1'), [{ title: '自定义 UA 1', ua: 'Huawei/1' }])
+  assert.deepEqual(parseUserAgentList('[null,{"title":"好的","ua":"X/1"}]', ''), [{ title: '好的', ua: 'X/1' }])
   assert.deepEqual(parseUserAgentList('[{"title":"坏的","ua":"a\\r\\nb"},{"title":"好的","ua":"X/1"}]', ''),
     [{ title: '好的', ua: 'X/1' }])
 })

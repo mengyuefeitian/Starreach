@@ -56,18 +56,19 @@ export function removeUserAgent(list: CustomUserAgent[], ua: string): CustomUser
 
 /** raw 为空表示还没有列表，把旧版保存的单个自定义 UA 迁进来。 */
 export function parseUserAgentList(raw: string, legacy: string): CustomUserAgent[] {
+  const migrated = addUserAgent([], '', legacy);
   if (!raw) {
-    return addUserAgent([], '', legacy);
+    return migrated;
   }
   try {
     const stored = JSON.parse(raw) as CustomUserAgent[];
     let list: CustomUserAgent[] = [];
     for (const item of stored) {
-      list = addUserAgent(list, item.title ?? '', item.ua ?? '');
+      list = addUserAgent(list, item?.title ?? '', item?.ua ?? '');
     }
     return list;
   } catch {
-    return [];
+    return migrated;
   }
 }
 

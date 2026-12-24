@@ -31,3 +31,19 @@ test('a tapped app link asks first and only opens from the prompt', () => {
   assert.match(browser.split('  private openExternalLink(')[1].slice(0, 700), /\.openLink\(/)
   assert.match(browser, /onNavigating: item => \{\s*if \(this\.externalLink\?\.tabId === item\.id\)/)
 })
+
+test('the prompt follows the newest request, names its source and drops out once the page changes', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /externalAppPrompt\(\) \{/)
+  const prompt = browser.split('  externalAppPrompt() {')[1].split('  floatingNavigation() {')[0]
+  assert.match(prompt, /openExternalLink\(this\.externalLink\?\.address/)
+  assert.match(prompt, /this\.externalLinkDetail\(\)/)
+  const visible = browser.split('  private externalLinkVisible(')[1].slice(0, 500)
+  for (const condition of [/tabId === this\.active/, /page === tab\.address/, /!tab\.error/, /!tab\.blockedThreatUrl/]) {
+    assert.match(visible, condition)
+  }
+  const detail = browser.split('  private externalLinkDetail(')[1].slice(0, 600)
+  assert.match(detail, /originOf\(/)
+  assert.match(detail, /无痕/)
+  assert.match(browser.split('  private activate(')[1].slice(0, 400), /this\.externalLink = undefined/)
+})

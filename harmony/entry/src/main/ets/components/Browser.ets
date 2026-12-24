@@ -59,6 +59,8 @@ const WEB_TOOLBAR_MARGIN = 4;
 interface ExternalLink {
   tabId: number;
   address: string;
+  // 发起请求时的网页地址；页面一变提示就作废
+  page: string;
 }
 const HIDDEN_GLASS_OPACITY = 0.01;
 // 首页向上滚：按钮快碰到状态栏时垫一条底色，滚过壁纸后换成页面底色
@@ -644,12 +646,33 @@ export struct Browser {
 
   private askExternalApp(tab: BrowserTab, address: string): void {
     if (this.active === tab.id && this.screen === 'web') {
-      this.externalLink = { tabId: tab.id, address };
+      this.externalLink = { tabId: tab.id, address, page: tab.address };
     }
+  }
+
+  private externalLinkVisible(): boolean {
+    const tab = this.selected();
+    const link = this.externalLink;
+    return !!link && link.tabId === this.active && link.page === tab.address && !tab.error && !tab.blockedThreatUrl &&
+      this.screen === 'web' && this.fullscreenTab === 0 && !this.panel;
+  }
+
+  private externalLinkDetail(): string {
+    const link = this.externalLink;
+    if (!link) {
+      return '';
+    }
+    const scheme = link.address.slice(0, link.address.indexOf(':') + 1);
+    const host = originOf(link.page).replace(/^https?:\/\//, '');
+    return externalAppName(link.address) + '（' + scheme + '）' + (host ? ' · 来自 ' + host : '') +
+      (this.selected().privateMode ? ' · 将离开无痕模式' : '');
   }
 
   private openExternalLink(address: string): void {
     this.externalLink = undefined;
+    if (!address) {
+      return;
+    }
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     const failed = () => this.toast('没有可以打开此链接的应用');
     try {
@@ -1289,6 +1312,7 @@ export struct Browser {
   private activate(tab: BrowserTab): void {
     tab.lastUsedAt = nextTabActivation(this.tabs, Date.now());
     if (tab.id !== this.active) {
+      this.externalLink = undefined;
       this.captureVisibleTab();
     }
     this.exitWebFullscreen();
@@ -3308,7 +3332,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.8.2',
+              detail: '1.8.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3572,7 +3596,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.8.2',
+              detail: '1.8.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4555,7 +4579,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.8.2')
+            Text('版本 1.8.3')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5525,7 +5549,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.8.2',
+          detail: '1.8.3',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5766,14 +5790,15 @@ export struct Browser {
   }
 
   @Builder
-  externalAppPrompt(address: string) {
+  externalAppPrompt() {
     Row({ space: 8 }) {
       Column({ space: 2 }) {
         Text('此网站请求打开 App').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
-        Text(externalAppName(address)).fontSize(13).fontColor(this.palette().secondary);
+        Text(this.externalLinkDetail()).fontSize(13).fontColor(this.palette().secondary)
+          .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
       }.alignItems(HorizontalAlign.Start).layoutWeight(1);
       Button('打开').height(40).backgroundColor(this.palette().selected).fontColor(this.palette().text)
-        .onClick(() => this.openExternalLink(address));
+        .onClick(() => this.openExternalLink(this.externalLink?.address ?? ''));
       Button({ type: ButtonType.Circle }) {
         SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.palette().secondary]);
       }.width(40).height(40).backgroundColor(Color.Transparent).accessibilityText('关闭')
@@ -5937,9 +5962,8 @@ export struct Browser {
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }
       }
-      if (this.externalLink && this.externalLink.tabId === this.active && this.screen === 'web' &&
-        this.fullscreenTab === 0 && !this.panel) {
-        this.externalAppPrompt(this.externalLink.address);
+      if (this.externalLinkVisible()) {
+        this.externalAppPrompt();
       }
       PasswordLayer({
         mode: this.passwordMode,
