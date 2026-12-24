@@ -641,12 +641,17 @@ export struct Browser {
       return false;
     }
     if (ua !== previous) {
-      // 正在使用或绑定到网站的，跟着换成新内容
-      if (this.uaProfile === 'custom' && this.customUa === previous && !this.selectUserAgent('custom', ua)) {
+      // 正在使用或绑定到网站的，跟着换成新内容；两步都成功才算数
+      const before = this.hostUaList;
+      const bindings = rebindUserAgent(before, previous, ua);
+      const rebound = bindings.some((item, index) => item !== before[index]);
+      if (rebound && !this.saveHostUserAgents(bindings)) {
         return false;
       }
-      const bindings = rebindUserAgent(this.hostUaList, previous, ua);
-      if (bindings.some((item, index) => item !== this.hostUaList[index]) && !this.saveHostUserAgents(bindings)) {
+      if (this.uaProfile === 'custom' && this.customUa === previous && !this.selectUserAgent('custom', ua)) {
+        if (rebound) {
+          this.saveHostUserAgents(before);
+        }
         return false;
       }
     }
@@ -3419,7 +3424,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.1',
+              detail: '1.10.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3683,7 +3688,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.1',
+              detail: '1.10.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4666,7 +4671,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.1')
+            Text('版本 1.10.2')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5684,7 +5689,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.1',
+          detail: '1.10.2',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

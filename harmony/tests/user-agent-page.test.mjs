@@ -48,3 +48,10 @@ test('settings opens a second-level page that lists, edits and deletes both list
   }
   assert.match(page, /edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: true \}\)/)
 })
+
+test('a failed custom UA edit leaves the default and the site bindings as they were', () => {
+  const body = source('components/Browser.ets').split('private saveCustomUa(')[1].split('private removeCustomUa(')[0]
+  // 先改绑定，默认 UA 失败时把绑定改回去
+  assert.ok(body.indexOf('saveHostUserAgents(bindings)') < body.indexOf("selectUserAgent('custom', ua)"))
+  assert.match(body, /selectUserAgent\('custom', ua\)\) \{\s*if \(rebound\) \{\s*this\.saveHostUserAgents\(before\);/)
+})
