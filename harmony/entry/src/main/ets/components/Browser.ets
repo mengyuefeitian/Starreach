@@ -25,7 +25,7 @@ import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
 import { expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
-import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
+import { GlassAction, GlassRoundButton, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
 import { WebPane } from './WebPane';
 import { SafeAreaBackdrop } from './SafeAreaBackdrop';
@@ -58,6 +58,8 @@ const HOME_SCROLL_COVER = 8;
 const HOME_HERO_COVER = 160;
 const HOME_HERO_SHADE = '#0B1B55';
 const WEB_CHROME_ANIMATION_MS = 250;
+// 标签页顶部悬浮控件占用的高度，列表用同样的起始偏移让首行不被挡住
+const TABS_HEADER_HEIGHT = 60;
 
 const destinations: Destination[] = [
   new Destination('home', 'home', '首页'), new Destination('tabs', 'tabs', '标签页'),
@@ -1968,7 +1970,7 @@ export struct Browser {
         }.width('100%').padding(18);
       }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%').constraintSize({ maxWidth: 440, maxHeight: 460 }).borderRadius(20)
         .backgroundColor(this.palette().surface).scrollBar(BarState.Auto);
-    }.width('100%').height('100%').padding({ left: 16, right: 16 }).hitTestBehavior(HitTestMode.Transparent);
+    }.width('100%').height('100%').padding({ left: 16, right: 16 }).hitTestBehavior(HitTestMode.None);
   }
 
   @Builder
@@ -2621,33 +2623,57 @@ export struct Browser {
   }
 
   @Builder
+  tabModeButton(label: string, privateMode: boolean) {
+    Button(label + ' · ' + this.tabs.filter(tab => tab.privateMode === privateMode).length)
+      .layoutWeight(1).height(42).fontSize(15)
+      .fontWeight(this.privateList === privateMode ? FontWeight.Bold : FontWeight.Medium)
+      .responseRegion({ x: 0, y: -3, width: '100%', height: 48 })
+      .backgroundColor(this.privateList !== privateMode ? Color.Transparent :
+        this.palette() === dark ? '#38FFFFFF' : '#24376BF0')
+      .fontColor($r('sys.color.font_primary'))
+      .accessibilitySelected(this.privateList === privateMode)
+      .onClick(() => { this.privateList = privateMode; this.locateActiveTab(); });
+  }
+
+  @Builder
+  tabModeSwitch() {
+    Row({ space: 2 }) {
+      this.tabModeButton('普通', false);
+      this.tabModeButton('无痕', true);
+    }.width('100%').height('100%').padding({ left: 3, right: 3 });
+  }
+
+  // 浮在标签列表上方，自身不带底色，让卡片从光感材质后面穿过。
+  @Builder
+  tabsHeader() {
+    Row({ space: 8 }) {
+      if (this.tabSearchVisible) {
+        Stack() {
+          GlassSurface({ dark: this.palette() === dark, radius: 24 });
+          TextInput({ placeholder: '搜索标签页', text: this.filter }).width('100%').height(48)
+            .fontColor($r('sys.color.font_primary')).backgroundColor(Color.Transparent).defaultFocus(true)
+            .enterKeyType(EnterKeyType.Search).onChange(value => { this.filter = value; });
+        }.layoutWeight(1).height(48);
+        GlassRoundButton({ dark: this.palette() === dark, label: '关闭标签页搜索', symbol: $r('sys.symbol.xmark'),
+          onTap: () => { this.tabSearchVisible = false; this.filter = ''; } });
+      } else {
+        Column() {
+          GlassSurface({ dark: this.palette() === dark, radius: 24 }) {
+            this.tabModeSwitch();
+          }
+        }.layoutWeight(1).height(48);
+        GlassRoundButton({ dark: this.palette() === dark, label: '搜索标签页', symbol: $r('sys.symbol.magnifyingglass'),
+          onTap: () => { this.tabSearchVisible = true; } });
+      }
+    }.width('100%').height(TABS_HEADER_HEIGHT).padding({ left: 12, right: 12 })
+      .hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   tabsPage() {
     Column() {
-      Row({ space: 6 }) {
-        if (this.tabSearchVisible) {
-          TextInput({ placeholder: '搜索标签页', text: this.filter }).height(44).layoutWeight(1)
-            .fontColor(this.palette().text).backgroundColor(this.palette().surface).defaultFocus(true)
-            .enterKeyType(EnterKeyType.Search).onChange(value => { this.filter = value; });
-          GlassAction({ dark: this.palette() === dark, label: '关闭标签页搜索', symbol: $r('sys.symbol.xmark'),
-            onTap: () => { this.tabSearchVisible = false; this.filter = ''; } });
-        } else {
-          Row({ space: 2 }) {
-            Button('普通 · ' + this.tabs.filter(tab => !tab.privateMode).length).layoutWeight(1).height(36)
-              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
-              .backgroundColor(!this.privateList ? this.palette().selected : Color.Transparent)
-              .fontColor(this.palette().text).accessibilitySelected(!this.privateList)
-              .onClick(() => { this.privateList = false; this.locateActiveTab(); });
-            Button('无痕 · ' + this.tabs.filter(tab => tab.privateMode).length).layoutWeight(1).height(36)
-              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
-              .backgroundColor(this.privateList ? this.palette().selected : Color.Transparent)
-              .fontColor(this.palette().text).accessibilitySelected(this.privateList)
-              .onClick(() => { this.privateList = true; this.locateActiveTab(); });
-          }.layoutWeight(1).padding(3).borderRadius(24).backgroundColor(this.palette().surface);
-          GlassAction({ dark: this.palette() === dark, label: '搜索标签页', symbol: $r('sys.symbol.magnifyingglass'),
-            onTap: () => { this.tabSearchVisible = true; } });
-        }
-      }.width('100%').height(52).padding({ left: 12, right: 12 });
-      Column() {
+      Stack({ alignContent: Alignment.Top }) {
+        Column() {
         Grid(this.tabScroller) {
             ForEach(this.visibleTabs(),
               (tab: BrowserTab) => {
@@ -2755,9 +2781,11 @@ export struct Browser {
               }, (tab: BrowserTab) => tab.id + ':' + tab.title);
         }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).columnsTemplate(this.wide ? '1fr 1fr 1fr 1fr' : '1fr 1fr')
           .columnsGap(8).rowsGap(10).layoutWeight(1).width('100%')
+          .contentStartOffset(TABS_HEADER_HEIGHT)
           .onAppear(() => this.locateActiveTab());
-
-      }.layoutWeight(1).width('100%').padding({ left: 12, right: 4, top: 6 });
+        }.width('100%').height('100%').padding({ left: 12, right: 4 });
+        this.tabsHeader();
+      }.layoutWeight(1).width('100%');
       this.tabManagerActions();
     }.width('100%').height('100%');
   }
@@ -3116,7 +3144,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.18',
+              detail: '1.7.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3381,7 +3409,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.6.18',
+              detail: '1.7.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4364,7 +4392,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.6.18')
+            Text('版本 1.7.1')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5279,7 +5307,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.6.18',
+          detail: '1.7.1',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5653,7 +5681,7 @@ export struct Browser {
             .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
             .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
-        }.width('100%').height('100%').hitTestBehavior(HitTestMode.Transparent);
+        }.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
         Stack() {
           GlassToolbar({ dark: this.palette() === dark }) {
             this.browserControls(false, true);

@@ -70,6 +70,39 @@ export struct GlassToolbar {
   }
 }
 
+// 圆形光感按钮：系统材质只在 Toggle(Button) 这类组件上生效，挂在普通 Button 上是空操作。
+@Component
+export struct GlassRoundButton {
+  @Prop dark: boolean = false;
+  @Prop label: string = '';
+  @Prop symbol: Resource = $r('sys.symbol.plus');
+  onTap: () => void = () => {};
+  @State private active: boolean = false;
+  @State private pressed: boolean = false;
+
+  build() {
+    Toggle({ type: ToggleType.Button, isOn: this.active }) {
+      SymbolGlyph(this.symbol).fontSize(22).fontColor([$r('sys.color.icon_primary')])
+        .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
+    }
+      .width(48).height(48).padding(0).borderRadius(24)
+      .selectedColor(Color.Transparent)
+      .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#B8121614' : '#DBFFFFFF')
+      .backdropBlur(navigationGlass ? 0 : 26)
+      .border(navigationGlass ? { width: 0, color: Color.Transparent } :
+        { width: 1, color: this.dark ? '#2EFFFFFF' : '#14000000' })
+      .attributeModifier(new GlassMaterial(this.dark))
+      .animation({ duration: 120, curve: Curve.EaseOut })
+      .scale({ x: this.pressed ? 0.94 : 1, y: this.pressed ? 0.94 : 1 })
+      .accessibilityText(this.label)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onChange(() => { this.active = false; })
+      .onTouch(event => { this.pressed = event.type === TouchType.Down ||
+        (this.pressed && event.type === TouchType.Move); })
+      .onClick(() => this.onTap());
+  }
+}
+
 @Component
 export struct GlassSymbol {
   @Prop symbol: Resource = $r('sys.symbol.plus');

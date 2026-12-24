@@ -69,3 +69,19 @@ test('cleanup confirms the chosen categories in a system dialog before deleting'
   assert.match(browser, /showDialog\(\{\s*title: '清除所选数据？'/)
   assert.match(browser, /if \(choice\.index === 0 && this\.screen === 'clearData'\) \{\s*await this\.clearSelectedBrowsingData\(\)/)
 })
+
+test('tab overview floats light-effect glass controls over the scrolling tab grid', () => {
+  const browser = source('components/Browser.ets')
+  const tabs = browser.slice(browser.indexOf('  tabModeButton('), browser.indexOf('  private accountAvatarChanged'))
+  // System material only takes effect on Toggle containers, never on a plain Button.
+  const round = source('components/GlassChrome.ets')
+    .split('export struct GlassRoundButton')[1].split('export struct')[0]
+  assert.match(round, /Toggle\(\{ type: ToggleType\.Button/)
+  assert.match(round, /\.attributeModifier\(new GlassMaterial\(this\.dark\)\)/)
+  assert.match(tabs, /GlassRoundButton\(\{[^}]*label: '搜索标签页'/)
+  assert.match(tabs, /GlassSurface\(\{[^}]*\}\) \{\s*this\.tabModeSwitch\(\)/)
+  // The header is drawn after the grid, so cards scroll underneath it.
+  assert.ok(tabs.indexOf('this.tabsHeader()') > tabs.indexOf('Grid(this.tabScroller)'))
+  assert.match(tabs, /\.contentStartOffset\(TABS_HEADER_HEIGHT\)/)
+  assert.match(tabs, /hitTestBehavior\(HitTestMode\.None\)/)
+})
