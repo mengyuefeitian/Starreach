@@ -96,3 +96,35 @@ test('tab overview floats light-effect glass controls over the scrolling tab gri
   assert.match(tabs, /\.contentStartOffset\(TABS_HEADER_HEIGHT\)/)
   assert.match(tabs, /hitTestBehavior\(HitTestMode\.None\)/)
 })
+
+test('wide screens use one top chrome: square logo, left-aligned tabs, then navigation controls', () => {
+  const browser = source('components/Browser.ets')
+  const chrome = browser.split('  wideChrome() {')[1].split('  @Builder')[0]
+  assert.match(chrome, /home_brand[\s\S]*?\.width\(WIDE_CHROME_HEIGHT\)\.height\(WIDE_CHROME_HEIGHT\)/)
+  assert.ok(chrome.indexOf('home_brand') < chrome.indexOf('this.desktopTabs('))
+  const home = browser.split('  homeButton() {')[1].split('  @Builder')[0]
+  assert.match(home, /onClick\(\(\) => this\.createTab\(this\.selected\(\)\.privateMode\)\)/)
+  const order = ['this.homeButton()', 'this.historyControls()', 'LoadAction(', 'this.bookmarkButton()',
+    'this.addressBar()', 'this.moreButton()'].map(part => chrome.indexOf(part))
+  assert.deepEqual(order.slice().sort((a, b) => a - b), order)
+  assert.ok(order.every(index => index >= 0))
+  const tabs = browser.split('  desktopTabs() {')[1].split('  @Builder')[0]
+  assert.match(tabs, /\.scrollable\(ScrollDirection\.Horizontal\)[\s\S]*?\.align\(Alignment\.Start\)/)
+  assert.match(tabs, /GlassAction\(\{[^}]*badge: this\.tabCountLabel\(\)[\s\S]*?this\.choose\('tabs'\)[\s\S]*?GlassAction\(\{[^}]*symbol: \$r\('sys\.symbol\.plus'\)/)
+})
+
+test('wide screens drop the bottom toolbars and the home page drops the sidebar', () => {
+  const browser = source('components/Browser.ets')
+  const build = browser.slice(browser.lastIndexOf('  build() {'))
+  assert.match(build, /this\.screen === 'web' && this\.floatingToolbar &&[\s\S]*?if \(!this\.wide\) \{\s*Stack\(\) \{\s*GlassToolbar/)
+  assert.match(build, /!this\.wide && this\.screen === 'web' && !this\.floatingToolbar[\s\S]*?this\.fixedBrowserControls\(\)/)
+  assert.match(build, /this\.wide && this\.screen !== 'web' && this\.screen !== 'tabs' && this\.screen !== 'home'\) \{\s*this\.sidebar\(\)/)
+})
+
+test('wide top chrome stays readable on the incognito home and cannot bookmark a hidden page', () => {
+  const browser = source('components/Browser.ets')
+  const build = browser.slice(browser.lastIndexOf('  build() {'))
+  assert.match(build, /this\.wideChrome\(\);\s*\}[\s\S]{0,160}?\.backgroundColor\(this\.palette\(\)\.toolbar\)/)
+  const bookmark = browser.split('  bookmarkButton(glass: boolean = false) {')[1].split('  @Builder')[0]
+  assert.match(bookmark, /\.enabled\(this\.screen === 'web'\)/)
+})

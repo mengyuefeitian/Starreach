@@ -146,8 +146,8 @@ test('web details return to their source and both toolbar styles use the same co
   const browser = source('components/Browser.ets')
   assert.match(browser, /this\.returnViews\.push\(this\.screen\)/)
   assert.match(browser, /this\.screen = this\.returnViews\.pop\(\)/)
-  assert.match(browser, /fixedBrowserControls\(\) \{[\s\S]*?this\.browserControls\(false\)/)
-  assert.match(browser, /GlassToolbar\(\{ dark: this\.palette\(\) === dark \}\) \{\s*this\.browserControls\(false, true\)/)
+  assert.match(browser, /fixedBrowserControls\(\) \{[\s\S]*?this\.browserControls\(\)/)
+  assert.match(browser, /GlassToolbar\(\{ dark: this\.palette\(\) === dark \}\) \{\s*this\.browserControls\(true\)/)
 })
 
 test('regular browsing paints through the bottom safe area without taking over the status bar', () => {
@@ -170,7 +170,7 @@ test('mutable settings summaries use reactive props and the fixed toolbar extend
 test('floating web toolbar opts into material color inversion and both modes share the top actions', () => {
   const browser = source('components/Browser.ets')
   const material = source('components/GlassChrome.ets')
-  assert.match(browser, /GlassToolbar\(\{ dark: this\.palette\(\) === dark \}\) \{\s*this\.browserControls\(false, true\)/)
+  assert.match(browser, /GlassToolbar\(\{ dark: this\.palette\(\) === dark \}\) \{\s*this\.browserControls\(true\)/)
   assert.match(material, /export struct GlassToolbar[\s\S]*?\.attributeModifier\(material\)/)
   assert.doesNotMatch(browser, /fixedAddress\(/)
 })

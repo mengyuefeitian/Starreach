@@ -91,13 +91,22 @@ export struct GlassAction {
   @Prop label: string = '';
   @Prop icon: Resource = $r('app.media.ic_plus');
   @Prop symbol?: Resource;
+  // 非空时显示“方框 + 数字”（标签页数量）
+  @Prop badge: string = '';
   onTap: () => void = () => {};
   @State private active: boolean = false;
   @State private pressed: boolean = false;
 
   build() {
     Toggle({ type: ToggleType.Button, isOn: $$this.active }) {
-      if (this.symbol) {
+      if (this.badge) {
+        Stack() {
+          SymbolGlyph($r('sys.symbol.square')).fontSize(24).fontColor([$r('sys.color.icon_primary')])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
+          Text(this.badge).fontSize(this.badge.length > 2 ? 7 : 10).fontWeight(FontWeight.Bold)
+            .fontColor($r('sys.color.font_primary')).accessibilityLevel('no');
+        }
+      } else if (this.symbol) {
         SymbolGlyph(this.symbol).fontSize(22).fontColor([$r('sys.color.icon_primary')])
           .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
       } else {

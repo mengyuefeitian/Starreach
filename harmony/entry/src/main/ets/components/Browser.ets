@@ -60,6 +60,8 @@ const HOME_HERO_SHADE = '#0B1B55';
 const WEB_CHROME_ANIMATION_MS = 250;
 // 标签页顶部悬浮控件占用的高度，列表用同样的起始偏移让首行不被挡住
 const TABS_HEADER_HEIGHT = 60;
+// 宽屏顶部：标签行 48 + 工具行 56，左侧 logo 方块占满两行
+const WIDE_CHROME_HEIGHT = 104;
 
 const destinations: Destination[] = [
   new Destination('home', 'home', '首页'), new Destination('tabs', 'tabs', '标签页'),
@@ -2089,7 +2091,7 @@ export struct Browser {
       (!covered && (this.incognitoHomeActive() || (this.homeHeroImmersive() && this.homeCover < 2)));
   }
 
-  // 宽屏有侧边栏，无痕首页有自己的底色，都保持原布局
+  // 宽屏顶部有标签栏和工具栏，无痕首页有自己的底色，都保持原布局
   private homeHeroImmersive(): boolean {
     return this.screen === 'home' && !this.wide && !this.selected().privateMode;
   }
@@ -2272,7 +2274,9 @@ export struct Browser {
         .backgroundColor(this.isBookmarked() ? this.palette().selected : Color.Transparent);
     }.width(48).height(48).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
       .accessibilityText(this.isBookmarked() ? '取消收藏' : '添加书签')
-      .accessibilitySelected(this.isBookmarked()).onClick(() => this.toggleBookmark());
+      .accessibilitySelected(this.isBookmarked()).onClick(() => this.toggleBookmark())
+      // 设置等页面背后可能还开着网页，不能隔着页面改它的书签
+      .opacity(this.screen === 'web' ? 1 : 0.42).enabled(this.screen === 'web');
   }
 
   @Builder
@@ -2297,42 +2301,79 @@ export struct Browser {
       .accessibilityText('前进').onClick(() => this.navigate('forward'));
   }
 
+  private tabCountLabel(): string {
+    return this.tabCount() > 99 ? '99+' : this.tabCount().toString();
+  }
+
   @Builder
-  browserControls(desktop: boolean, floating: boolean = false) {
+  homeButton() {
+    Button({ type: ButtonType.Normal }) {
+      this.icon('home');
+    }.width(48).height(48).padding(0).borderRadius(14).backgroundColor(Color.Transparent)
+      .accessibilityText('主页').onClick(() => this.createTab(this.selected().privateMode));
+  }
+
+  // 网页里弹出网页菜单，其他页面打开应用菜单
+  @Builder
+  moreButton(floating: boolean = false) {
+    if (this.screen === 'web') {
+      Stack() {
+        if (floating) {
+          Button({ type: ButtonType.Normal }) {
+            GlassSymbol({ symbol: $r('sys.symbol.ellipsis_circle') });
+          }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText('更多功能').onClick(() => { this.panel = 'webMenu'; });
+        } else {
+          this.iconButton('more', '更多功能', () => { this.panel = 'webMenu'; });
+        }
+      }.width(48).height(48).bindMenu(this.panel === 'webMenu', this.webMenu(), glassMenuOptions(this.palette() === dark,
+        () => { if (this.panel === 'webMenu') { this.panel = ''; } }))
+        .bindPopup(this.settingsPopupVisible('userAgent'), this.settingsPopupOptions('userAgent'));
+    } else {
+      this.iconButton('more', '更多功能', () => this.choose('menu'));
+    }
+  }
+
+  @Builder
+  wideChrome() {
+    Row({ space: 8 }) {
+      Stack() {
+        Image($r('app.media.home_brand')).width(64).height(54).objectFit(ImageFit.Contain).accessibilityText('星域');
+      }.width(WIDE_CHROME_HEIGHT).height(WIDE_CHROME_HEIGHT).borderRadius(18)
+        .backgroundColor(this.palette().surface);
+      Column() {
+        this.desktopTabs();
+        Row({ space: 2 }) {
+          this.homeButton();
+          this.historyControls();
+          LoadAction({ progress: this.selected().progress, attached: this.selected().attached,
+            dark: this.palette() === dark, onTap: () => this.navigate('refresh') });
+          this.bookmarkButton();
+          Row() {
+            this.addressBar();
+          }.layoutWeight(1).padding({ left: 6, right: 6 });
+          this.moreButton();
+        }.width('100%').height(56);
+      }.layoutWeight(1);
+    }.width('100%').height(WIDE_CHROME_HEIGHT);
+  }
+
+  @Builder
+  browserControls(floating: boolean = false) {
     Row() {
       this.historyControls(floating);
       LoadAction({ progress: this.selected().progress, attached: this.selected().attached,
         dark: this.palette() === dark, glass: floating, onTap: () => this.navigate('refresh') });
-      if (desktop) {
-        this.addressBar();
-      } else {
-        this.tabButton(floating);
-        this.bookmarkButton(floating);
-      }
-      if (!desktop) {
-        Stack() {
-          if (floating) {
-            Button({ type: ButtonType.Normal }) {
-              GlassSymbol({ symbol: $r('sys.symbol.ellipsis_circle') });
-            }.width(48).height(48).padding(0).backgroundColor(Color.Transparent)
-              .accessibilityText('更多功能').onClick(() => { this.panel = 'webMenu'; });
-          } else {
-            this.iconButton('more', '更多功能', () => { this.panel = 'webMenu'; });
-          }
-        }.width(48).height(48).bindMenu(this.panel === 'webMenu', this.webMenu(), glassMenuOptions(this.palette() === dark,
-          () => { if (this.panel === 'webMenu') { this.panel = ''; } }))
-          .bindPopup(this.settingsPopupVisible('userAgent'), this.settingsPopupOptions('userAgent'));
-      } else {
-        this.iconButton('more', '更多功能', () => this.choose('menu'));
-      }
-    }.width('100%').height(floating ? WEB_TOOLBAR_HEIGHT : desktop ? 54 : '100%')
-      .justifyContent(desktop ? FlexAlign.Start : FlexAlign.SpaceEvenly)
-      .backgroundColor(desktop ? this.palette().toolbar : Color.Transparent);
+      this.tabButton(floating);
+      this.bookmarkButton(floating);
+      this.moreButton(floating);
+    }.width('100%').height(floating ? WEB_TOOLBAR_HEIGHT : '100%')
+      .justifyContent(FlexAlign.SpaceEvenly);
   }
 
   @Builder
-  desktopTabs(floating: boolean = false) {
-    Row() {
+  desktopTabs() {
+    Row({ space: 8 }) {
       Scroll() {
         Row({ space: 4 }) {
           ForEach(this.tabs.filter(tab => tab.privateMode === this.selected().privateMode), (tab: BrowserTab) => {
@@ -2344,9 +2385,13 @@ export struct Browser {
             }.width(190).borderRadius(9).backgroundColor(tab.id === this.active ? this.palette().selected : this.palette().surface);
           }, (tab: BrowserTab) => tab.id + ':' + tab.title);
         }.padding({ left: 8 });
-      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
-      this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, floating);
-    }.height(48).width('100%').backgroundColor(floating ? Color.Transparent : this.palette().toolbar);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off)
+        .layoutWeight(1).align(Alignment.Start);
+      GlassAction({ dark: this.palette() === dark, label: '标签页，' + this.tabCount() + ' 个', badge: this.tabCountLabel(),
+        onTap: () => this.choose('tabs') });
+      GlassAction({ dark: this.palette() === dark, label: '新建标签页并打开主页', symbol: $r('sys.symbol.plus'),
+        onTap: () => this.createTab(this.selected().privateMode) });
+    }.height(48).width('100%').padding({ right: 8 });
   }
 
   @Builder
@@ -3144,7 +3189,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.2',
+              detail: '1.8.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3268,7 +3313,7 @@ export struct Browser {
           }
           ListItem() {
             PreferenceChoice({ label: '页面导航菜单', detail: this.floatingToolbar ? '悬浮' : '固定',
-              subtitle: this.floatingToolbar ? '滚动网页时自动收起' : '始终固定在顶部与底部',
+              subtitle: this.floatingToolbar ? '滚动网页时自动收起' : '网页工具栏始终显示',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.square'),
@@ -3409,7 +3454,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.2',
+              detail: '1.8.3',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4392,7 +4437,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.2')
+            Text('版本 1.8.3')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5307,7 +5352,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.2',
+          detail: '1.8.3',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5414,23 +5459,22 @@ export struct Browser {
         .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
         .hitTestBehavior(HitTestMode.None);
       Row() {
-        this.browserControls(false);
+        this.browserControls();
       }.width('100%').height(48);
     }.width('100%').height(48 + this.navInset());
   }
 
   @Builder
-  floatingAddress(floating: boolean = true) {
+  floatingAddress() {
     Column() {
       if (this.wide) {
-        this.desktopTabs(floating);
+        this.wideChrome();
+      } else {
+        Row({ space: 8 }) {
+          this.addressBar();
+          this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, true);
+        }.height(56).width('100%').padding({ left: 6, right: 6 });
       }
-      Row({ space: 8 }) {
-        this.addressBar();
-        if (!this.wide) {
-          this.iconButton('plus', '新建标签页并打开主页', () => this.createTab(this.selected().privateMode), true, floating);
-        }
-      }.height(56).width('100%').padding({ left: 6, right: 6 });
     }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 4 })
       .backgroundColor(Color.Transparent);
   }
@@ -5566,8 +5610,11 @@ export struct Browser {
       SafeAreaBackdrop({ paint: this.edgeColor(), lightContent: this.lightStatusContent() });
       Column() {
         if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {
-          this.desktopTabs();
-          this.browserControls(true);
+          Column() {
+            this.wideChrome();
+          }.width('100%').padding({ left: 10, right: 10, top: 6, bottom: 4 })
+            // 无痕主页底色很深，浅色主题的深色图标需要自己的底
+            .backgroundColor(this.palette().toolbar);
         } else if (this.screen === 'web' && !this.floatingToolbar && this.fullscreenTab === 0) {
           this.floatingAddress();
         }
@@ -5575,7 +5622,7 @@ export struct Browser {
           Blank().height(this.webTopInset());
         }
         Row() {
-          if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {
+          if (this.wide && this.screen !== 'web' && this.screen !== 'tabs' && this.screen !== 'home') {
             this.sidebar();
           }
           Stack({ alignContent: Alignment.Top }) {
@@ -5660,7 +5707,7 @@ export struct Browser {
           }.layoutWeight(1).height('100%');
         }.width('100%').layoutWeight(1);
         if (this.fullscreenTab === 0) {
-          if (this.screen === 'web' && !this.floatingToolbar &&
+          if (!this.wide && this.screen === 'web' && !this.floatingToolbar &&
             (!this.keyboardVisible || this.settingsPopupVisible('userAgent'))) {
             this.fixedBrowserControls();
           }
@@ -5682,15 +5729,17 @@ export struct Browser {
             .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
-        Stack() {
-          GlassToolbar({ dark: this.palette() === dark }) {
-            this.browserControls(false, true);
-          };
-        }.width('94%').height(WEB_TOOLBAR_HEIGHT).constraintSize({ maxWidth: 460 }).margin({ bottom: WEB_TOOLBAR_MARGIN })
-          .translate({ y: this.chromeHidden && !this.selected().error ? WEB_TOOLBAR_HEIGHT + WEB_TOOLBAR_MARGIN : 0 })
-          .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
-          .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
-          .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
+        if (!this.wide) {
+          Stack() {
+            GlassToolbar({ dark: this.palette() === dark }) {
+              this.browserControls(true);
+            };
+          }.width('94%').height(WEB_TOOLBAR_HEIGHT).constraintSize({ maxWidth: 460 }).margin({ bottom: WEB_TOOLBAR_MARGIN })
+            .translate({ y: this.chromeHidden && !this.selected().error ? WEB_TOOLBAR_HEIGHT + WEB_TOOLBAR_MARGIN : 0 })
+            .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
+            .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
+            .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
+        }
       }
       PasswordLayer({
         mode: this.passwordMode,

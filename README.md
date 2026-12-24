@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.7.2 (1000155)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.8.3 (1000156)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,12 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.8.3 (1000156)
+
+- 新增：平板（宽屏）顶部改为一体布局，左上角方形 logo，右侧依次是标签栏和主页、后退、前进、刷新、收藏、地址栏、更多；右上角是标签数量和新建标签两个圆形按钮。
+- 修复：宽屏顶部标签页居中排列，改为从左向右排布。
+- 修复：宽屏移除看不清图标的底部悬浮栏，操作都移到顶部；主页不再显示侧边栏。
 
 ### v1.7.2 (1000155)
 
