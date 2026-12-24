@@ -11,6 +11,8 @@ export struct UserAgentManager {
   @Prop choices: UserAgentChoice[] = [];
   @Prop customs: CustomUserAgent[] = [];
   @Prop bindings: HostUserAgent[] = [];
+  // 与 bindings 一一对应，空串表示还没有图标
+  @Prop icons: string[] = [];
   // 参数为空串表示新增
   onEditCustom: (ua: string) => void = () => {};
   onRemoveCustom: (ua: string) => void = () => {};
@@ -49,7 +51,7 @@ export struct UserAgentManager {
         ForEach(this.customs, (item: CustomUserAgent, index: number) => {
           VaultRow({
             title: item.title, detail: item.ua, dark: this.dark, palette: this.palette, divided: index > 0,
-            symbol: $r('sys.symbol.globe_and_keyboard'), tint: this.dark ? '#CBD5E1' : '#475569',
+            symbol: $r('sys.symbol.code'), tint: this.dark ? '#CBD5E1' : '#475569',
             trailing: 'delete', onTap: () => this.onEditCustom(item.ua),
             onTrailing: () => this.onRemoveCustom(item.ua)
           });
@@ -65,11 +67,11 @@ export struct UserAgentManager {
         ForEach(this.bindings, (item: HostUserAgent, index: number) => {
           VaultRow({
             title: item.host, detail: this.labelFor(item), dark: this.dark, palette: this.palette, divided: index > 0,
-            symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#9BB8FF' : '#2E5AD1',
+            symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#9BB8FF' : '#2E5AD1', siteIcon: this.icons[index],
             trailing: 'delete', onTap: () => this.onEditSite(item.host),
             onTrailing: () => this.onRemoveSite(item.host)
           });
-        }, (item: HostUserAgent, index: number) => item.host + '\n' + this.labelFor(item) + this.dark + (index === 0));
+        }, (item: HostUserAgent, index: number) => item.host + '\n' + this.labelFor(item) + this.icons[index] + this.dark + (index === 0));
       }.width('100%').borderRadius(20).backgroundColor(this.palette.surface).clip(true)
       .border({ width: 0.5, color: this.cardBorder() });
     }.width('100%');

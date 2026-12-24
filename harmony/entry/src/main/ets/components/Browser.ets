@@ -587,8 +587,16 @@ export struct Browser {
       this.toast('当前无法应用此 UA');
       return undefined;
     }
+    const removed = this.hostUaList.filter(item => !next.some(other => other.host === item.host));
     this.hostUaList = next;
     this.save('user_agent_hosts', JSON.stringify(next));
+    if (this.images) {
+      for (const item of removed) {
+        this.images.remove(this.images.hostIconName(item.host));
+      }
+    }
+    this.adoptHostIcons(this.screen === 'web' && !this.selected().privateMode ? this.selected().address : '');
+    this.faviconRevision++;
     this.toast('已保存，刷新网页后生效');
     return next;
   }
@@ -1633,6 +1641,10 @@ export struct Browser {
         }
         await images.write(name, pixels, false, () => generation ===
           (tab.privateMode ? this.privateIconGeneration : this.normalIconGeneration));
+        const host = normalizeHost(address);
+        if (!tab.privateMode && this.hostUaList.some(item => item.host === host)) {
+          images.copy(name, images.hostIconName(host));
+        }
         this.faviconRevision++;
       } catch {
         // Preserve the last known favicon.
@@ -1647,6 +1659,9 @@ export struct Browser {
     if (!images) {
       return;
     }
+    if (!privateMode) {
+      this.adoptHostIcons();
+    }
     const history = privateMode ? this.privateHistory : this.history;
     images.pruneIcons(new Set(history.map(item => images.faviconName(item.address, privateMode))), privateMode);
     this.faviconRevision++;
@@ -1657,6 +1672,31 @@ export struct Browser {
       return '';
     }
     return this.images.uri(this.images.faviconName(address, privateMode));
+  }
+
+  // 已经缓存过图标的网站（当前页或历史记录），复制一份给网站 UA 列表
+  private adoptHostIcons(address: string = ''): void {
+    const images = this.images;
+    if (!images) {
+      return;
+    }
+    this.hostUaList.forEach(binding => {
+      const name = images.hostIconName(binding.host);
+      if (images.uri(name)) {
+        return;
+      }
+      const visited = this.history.find(item => normalizeHost(item.address) === binding.host)?.address ?? '';
+      const source = [address, visited, 'https://' + binding.host, 'http://' + binding.host]
+        .find(item => normalizeHost(item) === binding.host && !!images.uri(images.faviconName(item, false)));
+      if (source) {
+        images.copy(images.faviconName(source, false), name);
+      }
+    });
+  }
+
+  private hostIcon(host: string, revision: number): string {
+    return (revision < 0 ? '' : this.images?.uri(this.images.hostIconName(host))) ||
+      this.cachedFavicon('https://' + host, false, revision) || this.cachedFavicon('http://' + host, false, revision);
   }
 
   private historyIcon(address: string, revision: number): string {
@@ -3422,7 +3462,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.4',
+              detail: '1.11.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3639,7 +3679,7 @@ export struct Browser {
               detail: this.userAgentLabel(),
               grouped: true,
               dark: this.palette() === dark,
-              icon: $r('sys.symbol.globe_and_keyboard'),
+              icon: $r('sys.symbol.code'),
               iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
               iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
               foreground: this.palette().text,
@@ -3686,7 +3726,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.4',
+              detail: '1.11.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4669,7 +4709,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.4')
+            Text('版本 1.11.2')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5031,7 +5071,7 @@ export struct Browser {
               subtitle: '没有单独设置的网站使用',
               grouped: true,
               dark: this.palette() === dark,
-              icon: $r('sys.symbol.globe_and_keyboard'),
+              icon: $r('sys.symbol.code'),
               iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
               iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
               foreground: this.palette().text,
@@ -5053,6 +5093,7 @@ export struct Browser {
             choices: this.userAgentChoices(),
             customs: this.uaList,
             bindings: this.hostUaList,
+            icons: this.hostUaList.map(item => this.hostIcon(item.host, this.faviconRevision)),
             onEditCustom: ua => { this.openUaDialog(false, ua); },
             onRemoveCustom: ua => this.removeCustomUa(ua),
             onEditSite: host => { this.openUaDialog(true, host); },
@@ -5731,7 +5772,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.4',
+          detail: '1.11.2',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

@@ -12,6 +12,8 @@ export struct VaultRow {
   // 图标二选一：应用图片，或带底色的系统符号
   @Prop image?: Resource;
   @Prop symbol?: Resource;
+  // 网站自己的图标（缓存文件地址），有就替换掉系统符号
+  @Prop siteIcon: string = '';
   @Prop tint: string = '#376BF0';
   @Prop trailing: VaultTrailing = 'none';
   @Prop actionLabel: string = '';
@@ -30,6 +32,11 @@ export struct VaultRow {
           Row({ space: 12 }) {
             if (this.image) {
               Image(this.image).width(34).height(34).borderRadius(10).flexShrink(0).accessibilityLevel('no');
+            } else if (this.siteIcon) {
+              Stack() {
+                Image(this.siteIcon).width(22).height(22).borderRadius(4).objectFit(ImageFit.Contain)
+                  .accessibilityLevel('no');
+              }.width(34).height(34).borderRadius(10).backgroundColor(this.tintBackground()).flexShrink(0);
             } else if (this.symbol) {
               Stack() {
                 SymbolGlyph(this.symbol).fontSize(18).fontColor([this.tint])

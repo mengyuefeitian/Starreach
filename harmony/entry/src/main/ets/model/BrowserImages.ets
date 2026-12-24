@@ -34,6 +34,23 @@ export class BrowserImages {
     }
   }
 
+  // 网站 UA 列表的图标：按域名存，不随历史记录清理
+  hostIconName(host: string): string {
+    const encoded = encodeURIComponent(host);
+    return encoded.length <= 200 ? 'icon-host-' + encoded + '.png' : '';
+  }
+
+  copy(from: string, to: string): void {
+    if (!this.uri(from) || !to) {
+      return;
+    }
+    try {
+      fileIo.copyFileSync(this.folder + '/' + from, this.folder + '/' + to);
+    } catch {
+      // The list falls back to the default icon.
+    }
+  }
+
   async write(name: string, pixels: image.PixelMap, jpeg: boolean, valid: () => boolean = () => true): Promise<void> {
     const packer = image.createImagePacker();
     const path = this.folder + '/' + name;

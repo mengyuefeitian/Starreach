@@ -60,3 +60,30 @@ test('a failed custom UA edit leaves the default and the site bindings as they w
   assert.ok(body.indexOf('saveHostUserAgents(bindings)') < body.indexOf("selectUserAgent('custom', ua)"))
   assert.match(body, /selectUserAgent\('custom', ua\)\) \{\s*if \(rebound\) \{\s*this\.saveHostUserAgents\(before\);/)
 })
+
+test('UA rows no longer use the keyboard globe', () => {
+  const browser = source('components/Browser.ets')
+  const page = browser.split('  userAgentPage() {')[1].split('  @Builder')[0]
+  const row = browser.split("label: '浏览器 UA',")[1].split('onTap')[0]
+  for (const text of [page, row, source('components/UserAgentManager.ets')]) {
+    assert.doesNotMatch(text, /globe_and_keyboard/)
+    assert.match(text, /sys\.symbol\.code'/)
+  }
+})
+
+test('a site UA row shows that site icon, kept apart from the history icon cache', () => {
+  assert.match(source('model/BrowserImages.ets'), /'icon-host-' \+/)
+  const browser = source('components/Browser.ets')
+  // 访问到已绑定网站时记下图标，无痕标签不落盘
+  const favicon = browser.split('private saveFavicon(')[1].split('private pruneHistoryIcons(')[0]
+  assert.match(favicon, /!tab\.privateMode && this\.hostUaList\.some/)
+  // 清历史之前、保存绑定之后都把已有图标留下来；解除绑定时删掉
+  const prune = browser.split('private pruneHistoryIcons(')[1].split('private cachedFavicon(')[0]
+  assert.match(prune, /this\.adoptHostIcons\(\)/)
+  const save = browser.split('private saveHostUserAgents(')[1].split('private bindHost(')[0]
+  assert.match(save, /remove\(this\.images\.hostIconName\(/)
+  assert.match(save, /this\.adoptHostIcons\(/)
+  assert.match(browser, /icons: this\.hostUaList\.map\(item => this\.hostIcon\(item\.host, this\.faviconRevision\)\)/)
+  assert.match(source('components/UserAgentManager.ets'), /siteIcon: this\.icons\[index\]/)
+  assert.match(source('components/VaultRow.ets'), /Image\(this\.siteIcon\)/)
+})

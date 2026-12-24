@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.10.4 (1000170)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.11.2 (1000171)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,11 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.11.2 (1000171)
+
+- 新增：网站 UA 列表显示各网站自己的图标；手动添加的网站在访问后自动显示。
+- 修复：UA 相关条目不再使用类似输入法的图标。
 
 ### v1.10.4 (1000170)
 
