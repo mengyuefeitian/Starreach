@@ -68,7 +68,7 @@ test('on a web page only that site is set; saving closes; typing a domain is onl
 })
 
 test('a web page whose host cannot be bound never opens the all-domains editor', () => {
-  const open = source('components/Browser.ets').split('private async openUaDialog(')[1].split('builder:')[0]
+  const open = source('components/Browser.ets').split('private openUaDialog(')[1].split('private inUaEditor')[0]
   assert.match(open, /byHost && this\.screen === 'web' && !normalizeHost\(this\.selected\(\)\.address\)/)
   assert.match(open, /此网站暂不支持单独设置 UA[\s\S]*return;/)
 })

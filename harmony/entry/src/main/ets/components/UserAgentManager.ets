@@ -1,110 +1,77 @@
 import { CustomUserAgent, HostUserAgent } from '../model/BrowserCompatibility';
 import { Palette } from '../model/Theme';
 import { UserAgentChoice } from './HostUserAgentEditor';
+import { VaultRow } from './VaultRow';
 
-/** “浏览器 UA”二级页面：选择默认 UA，管理自定义 UA 和按网站绑定的 UA。 */
+/** “浏览器 UA”页的两张列表卡片，样式与密码页的“本机已保存”一致。 */
 @Component
 export struct UserAgentManager {
   @Prop palette: Palette;
+  @Prop dark: boolean = false;
   @Prop choices: UserAgentChoice[] = [];
   @Prop customs: CustomUserAgent[] = [];
   @Prop bindings: HostUserAgent[] = [];
-  @Prop profile: string = 'system';
-  @Prop customUa: string = '';
-  @Prop bottomInset: number = 0;
-  onSelect: (choice: UserAgentChoice) => void = () => {};
   // 参数为空串表示新增
   onEditCustom: (ua: string) => void = () => {};
   onRemoveCustom: (ua: string) => void = () => {};
   onEditSite: (host: string) => void = () => {};
   onRemoveSite: (host: string) => void = () => {};
 
-  private isDefault(choice: UserAgentChoice): boolean {
-    return choice.profile === this.profile && (choice.profile !== 'custom' || choice.ua === this.customUa);
-  }
-
   private labelFor(item: HostUserAgent): string {
     return this.choices.find(choice => choice.profile === item.profile &&
       (item.profile !== 'custom' || choice.ua === item.ua))?.label ?? '自定义 UA';
   }
 
-  @Builder
-  heading(title: string, note: string) {
-    Column({ space: 2 }) {
-      Text(title).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.palette.secondary);
-      Text(note).fontSize(12).fontColor(this.palette.secondary);
-    }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, right: 14, top: 12, bottom: 4 });
+  private cardBorder(): string {
+    return this.dark ? '#1EFFFFFF' : '#10172A5E';
   }
 
   @Builder
-  addRow(label: string, action: () => void) {
-    Button({ type: ButtonType.Normal }) {
-      Row({ space: 8 }) {
-        SymbolGlyph($r('sys.symbol.plus')).fontSize(17).fontColor([this.palette.text]).accessibilityLevel('no');
-        Text(label).fontSize(15).fontColor(this.palette.text);
-      }.width('100%').padding({ left: 14, right: 14 });
-    }.width('100%').height(48).padding(0).backgroundColor(Color.Transparent).onClick(action);
-  }
-
-  @Builder
-  entryRow(title: string, detail: string, edit: () => void, remove: () => void) {
-    Row() {
-      Button({ type: ButtonType.Normal }) {
-        Column({ space: 2 }) {
-          Text(title).fontSize(15).fontColor(this.palette.text)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-          Text(detail).fontSize(12).fontColor(this.palette.secondary)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
-        }.alignItems(HorizontalAlign.Start).width('100%').padding({ left: 14, right: 8 });
-      }.layoutWeight(1).constraintSize({ minHeight: 56 }).padding(0).backgroundColor(Color.Transparent)
-        .accessibilityText('修改 ' + title).onClick(edit);
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.square_and_pencil')).fontSize(18).fontColor([this.palette.secondary]);
-      }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('修改 ' + title).onClick(edit);
-      Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.trash')).fontSize(18).fontColor([this.palette.secondary]);
-      }.width(44).height(44).backgroundColor(Color.Transparent).accessibilityText('删除 ' + title).onClick(remove);
-    }.width('100%').padding({ right: 6 });
+  private header(title: string, note: string, label: string, add: () => void) {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text(title).fontSize(13).fontColor(this.palette.secondary);
+        Text(note).fontSize(11).fontColor(this.palette.secondary).opacity(0.8);
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+      Button('添加').height(30).fontSize(13).fontColor(this.palette.accent)
+        .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').padding({ left: 14, right: 14 })
+        .accessibilityText(label).onClick(add);
+    }.width('100%').padding({ left: 14, right: 14, top: 10, bottom: 4 });
   }
 
   build() {
-    Scroll() {
-      Column({ space: 6 }) {
-        this.heading('默认 UA', '没有单独设置的网站都使用它');
-        Column() {
-          ForEach(this.choices, (choice: UserAgentChoice) => {
-            Button({ type: ButtonType.Normal }) {
-              Row({ space: 8 }) {
-                Text(choice.label).fontSize(15).fontColor(this.palette.text).layoutWeight(1);
-                if (this.isDefault(choice)) {
-                  SymbolGlyph($r('sys.symbol.checkmark')).fontSize(17).fontColor([this.palette.text])
-                    .accessibilityLevel('no');
-                }
-              }.width('100%').padding({ left: 14, right: 14 });
-            }.width('100%').height(48).padding(0).backgroundColor(Color.Transparent)
-              .accessibilitySelected(this.isDefault(choice)).onClick(() => this.onSelect(choice));
-          }, (choice: UserAgentChoice) => choice.profile + '\n' + choice.label + '\n' + choice.ua + '\n' +
-            this.isDefault(choice));
-        }.width('100%').backgroundColor(this.palette.surface).borderRadius(20).clip(true);
+    Column({ space: 12 }) {
+      Column() {
+        this.header('自定义 UA', '点一项修改', '添加自定义 UA', () => this.onEditCustom(''));
+        if (this.customs.length === 0) {
+          Text('还没有自定义 UA').fontSize(13).fontColor(this.palette.secondary).padding(20);
+        }
+        ForEach(this.customs, (item: CustomUserAgent, index: number) => {
+          VaultRow({
+            title: item.title, detail: item.ua, dark: this.dark, palette: this.palette, divided: index > 0,
+            symbol: $r('sys.symbol.globe_and_keyboard'), tint: this.dark ? '#CBD5E1' : '#475569',
+            trailing: 'delete', onTap: () => this.onEditCustom(item.ua),
+            onTrailing: () => this.onRemoveCustom(item.ua)
+          });
+        }, (item: CustomUserAgent, index: number) => item.title + '\n' + item.ua + '\n' + this.dark + (index === 0));
+      }.width('100%').borderRadius(20).backgroundColor(this.palette.surface).clip(true)
+      .border({ width: 0.5, color: this.cardBorder() });
 
-        this.heading('自定义 UA', '点一项即可修改');
-        Column() {
-          ForEach(this.customs, (item: CustomUserAgent) => {
-            this.entryRow(item.title, item.ua, () => this.onEditCustom(item.ua), () => this.onRemoveCustom(item.ua));
-          }, (item: CustomUserAgent) => item.title + '\n' + item.ua);
-          this.addRow('添加自定义 UA', () => this.onEditCustom(''));
-        }.width('100%').backgroundColor(this.palette.surface).borderRadius(20).clip(true);
-
-        this.heading('网站 UA', '只对填写的域名生效，子域名分别添加');
-        Column() {
-          ForEach(this.bindings, (item: HostUserAgent) => {
-            this.entryRow(item.host, this.labelFor(item), () => this.onEditSite(item.host),
-              () => this.onRemoveSite(item.host));
-          }, (item: HostUserAgent) => item.host + '\n' + this.labelFor(item));
-          this.addRow('添加网站', () => this.onEditSite(''));
-        }.width('100%').backgroundColor(this.palette.surface).borderRadius(20).clip(true);
-      }.width('100%').constraintSize({ maxWidth: 820 }).padding({ left: 14, right: 14, bottom: 24 });
-    }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.bottomInset);
+      Column() {
+        this.header('网站 UA', '子域名分别添加', '添加网站 UA', () => this.onEditSite(''));
+        if (this.bindings.length === 0) {
+          Text('还没有单独设置的网站').fontSize(13).fontColor(this.palette.secondary).padding(20);
+        }
+        ForEach(this.bindings, (item: HostUserAgent, index: number) => {
+          VaultRow({
+            title: item.host, detail: this.labelFor(item), dark: this.dark, palette: this.palette, divided: index > 0,
+            symbol: $r('sys.symbol.worldclock'), tint: this.dark ? '#9BB8FF' : '#2E5AD1',
+            trailing: 'delete', onTap: () => this.onEditSite(item.host),
+            onTrailing: () => this.onRemoveSite(item.host)
+          });
+        }, (item: HostUserAgent, index: number) => item.host + '\n' + this.labelFor(item) + this.dark + (index === 0));
+      }.width('100%').borderRadius(20).backgroundColor(this.palette.surface).clip(true)
+      .border({ width: 0.5, color: this.cardBorder() });
+    }.width('100%');
   }
 }

@@ -35,18 +35,23 @@ test('editing a site binding can rename the domain without leaving the old one',
   assert.equal(replaceHostBinding(list, 'a.com', 'bad host', 'edge', ''), list)
 })
 
-test('settings opens a second-level page that lists, edits and deletes both lists', () => {
+test('settings opens a second-level page built from the app\'s existing controls', () => {
   const browser = source('components/Browser.ets')
   const row = browser.split("label: '浏览器 UA',")[1].split('}.')[0]
   assert.match(row, /this\.choose\('userAgentSettings'\)/)
   assert.match(browser, /this\.screen === 'userAgentSettings'\) \{\s*this\.userAgentPage\(\)/)
   assert.match(browser, /settingsPopupChoice\('管理 UA'/)
-  assert.match(browser, /@State private hostUaList/)
-  const page = source('components/UserAgentManager.ets')
-  for (const text of ['默认 UA', '自定义 UA', '网站 UA', '添加自定义 UA', '添加网站', '修改 ', '删除 ']) {
-    assert.ok(page.includes(text), text)
+  // 默认 UA 和主题、搜索引擎一样：一行加下拉菜单，不在页面上平铺
+  const page = browser.split('  userAgentPage() {')[1].split('  @Builder')[0]
+  assert.match(page, /PreferenceChoice\(\{ label: '默认 UA'/)
+  assert.match(page, /bindPopup\(this\.settingsPopupVisible\('uaDefault'\), this\.settingsPopupOptions\('uaDefault'\)\)/)
+  const lists = source('components/UserAgentManager.ets')
+  assert.match(lists, /VaultRow\(\{/)
+  assert.doesNotMatch(lists, /默认 UA'/)
+  for (const text of ['自定义 UA', '网站 UA', "Button('添加')", 'onEditCustom', 'onRemoveSite']) {
+    assert.ok(lists.includes(text), text)
   }
-  assert.match(page, /edgeEffect\(EdgeEffect\.Spring, \{ alwaysEnabled: true \}\)/)
+  assert.doesNotMatch(source('components/HostUserAgentEditor.ets'), /Select\(/)
 })
 
 test('a failed custom UA edit leaves the default and the site bindings as they were', () => {

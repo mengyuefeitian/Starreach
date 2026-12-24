@@ -132,8 +132,6 @@ export struct Browser {
   private editingUa: string = '';
   private editingHost: string = '';
   @State private externalLink: ExternalLink | undefined = undefined;
-  private uaDialogId: number = -1;
-  private openingUaDialog: boolean = false;
   @State private linkAddress: string = '';
   @State private linkMenuX: number = 12;
   @State private linkMenuY: number = 12;
@@ -3424,7 +3422,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.2',
+              detail: '1.10.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3688,7 +3686,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.2',
+              detail: '1.10.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4671,7 +4669,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.2')
+            Text('版本 1.10.4')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5026,20 +5024,47 @@ export struct Browser {
   userAgentPage() {
     Column() {
       this.titleBar('浏览器 UA');
-      UserAgentManager({
-        palette: this.palette(),
-        choices: this.userAgentChoices(),
-        customs: this.uaList,
-        bindings: this.hostUaList,
-        profile: this.uaProfile,
-        customUa: this.customUa,
-        bottomInset: this.navInset(),
-        onSelect: choice => { this.selectUserAgent(choice.profile, choice.ua); },
-        onEditCustom: ua => { void this.openUaDialog(false, ua); },
-        onRemoveCustom: ua => this.removeCustomUa(ua),
-        onEditSite: host => { void this.openUaDialog(true, host); },
-        onRemoveSite: host => { this.saveHostUserAgents(unbindHost(this.hostUaList, host)); }
-      });
+      List({ space: 12 }) {
+        ListItemGroup() {
+          ListItem() {
+            PreferenceChoice({ label: '默认 UA', detail: this.userAgentLabel(),
+              subtitle: '没有单独设置的网站使用',
+              grouped: true,
+              dark: this.palette() === dark,
+              icon: $r('sys.symbol.globe_and_keyboard'),
+              iconBg: this.palette() === dark ? '#2964748B' : '#1864748B',
+              iconColor: this.palette() === dark ? '#CBD5E1' : '#475569',
+              foreground: this.palette().text,
+              secondary: this.palette().secondary,
+              onTap: () => { this.panel = 'uaDefault'; }
+            });
+          }.bindPopup(this.settingsPopupVisible('uaDefault'), this.settingsPopupOptions('uaDefault'))
+        }
+        .margin({ top: 4 })
+        .backgroundColor(this.palette().surface)
+        .borderRadius(20)
+        .clip(true)
+        .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
+
+        ListItem() {
+          UserAgentManager({
+            palette: this.palette(),
+            dark: this.palette() === dark,
+            choices: this.userAgentChoices(),
+            customs: this.uaList,
+            bindings: this.hostUaList,
+            onEditCustom: ua => { this.openUaDialog(false, ua); },
+            onRemoveCustom: ua => this.removeCustomUa(ua),
+            onEditSite: host => { this.openUaDialog(true, host); },
+            onRemoveSite: host => { this.saveHostUserAgents(unbindHost(this.hostUaList, host)); }
+          });
+        }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(16 + this.navInset())
+      .width('100%')
+      .constraintSize({ maxWidth: 680 })
+      .layoutWeight(1)
+      .padding({ left: 16, right: 16 })
+      .scrollBar(BarState.Off);
     }.width('100%').height('100%');
   }
 
@@ -5316,7 +5341,7 @@ export struct Browser {
   private isSettingsPopup(): boolean {
     return this.settingsPopupVisible('theme') || this.settingsPopupVisible('toolbar') ||
       this.settingsPopupVisible('tabExpiry') || this.settingsPopupVisible('engine') || this.settingsPopupVisible('userAgent') ||
-      this.settingsPopupVisible('cookiePolicy') || this.settingsPopupVisible('signOut');
+      this.settingsPopupVisible('cookiePolicy') || this.settingsPopupVisible('signOut') || this.settingsPopupVisible('uaDefault');
   }
 
   private settingsPopupOptions(group: string): CustomPopupOptions {
@@ -5468,14 +5493,25 @@ export struct Browser {
       } else if (this.panel === 'engine') {
         this.settingsPopupChoice('百度', this.engine === 'baidu', () => this.setEngine('baidu'));
         this.settingsPopupChoice('Bing', this.engine === 'bing', () => this.setEngine('bing'));
+      } else if (this.panel === 'uaDefault') {
+        Scroll() {
+          Column({ space: 2 }) {
+            ForEach(this.userAgentChoices(), (choice: UserAgentChoice) => {
+              this.settingsPopupChoice(choice.label, this.uaProfile === choice.profile &&
+                (choice.profile !== 'custom' || this.customUa === choice.ua),
+                () => { this.selectUserAgent(choice.profile, choice.ua); });
+            }, (choice: UserAgentChoice) => choice.profile + '\n' + choice.label + '\n' + choice.ua);
+          }.width('100%');
+        }.width('100%').constraintSize({ maxHeight: 300 }).align(Alignment.Top)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true });
       } else if (this.panel === 'userAgent') {
         this.settingsPopupChoice('ArkWeb 默认', this.uaProfile === 'system', () => this.selectUserAgent('system'));
         this.settingsPopupChoice('Chrome 手机版', this.uaProfile === 'chrome', () => this.selectUserAgent('chrome'));
         this.settingsPopupChoice('Edge 手机版', this.uaProfile === 'edge', () => this.selectUserAgent('edge'));
         this.customUaChoices();
-        this.settingsPopupChoice('添加自定义 UA', false, () => { void this.openUaDialog(false); });
+        this.settingsPopupChoice('添加自定义 UA', false, () => { this.openUaDialog(false); });
         if (this.screen === 'web') {
-          this.settingsPopupChoice('为此网站设置 UA', false, () => { void this.openUaDialog(true); });
+          this.settingsPopupChoice('为此网站设置 UA', false, () => { this.openUaDialog(true); });
         }
         this.settingsPopupChoice('管理 UA', false, () => this.choose('userAgentSettings'));
       } else if (this.panel === 'cookiePolicy') {
@@ -5498,47 +5534,57 @@ export struct Browser {
     }.width('100%').padding({ left: 4, right: 4, bottom: 6 });
   }
 
-  private async openUaDialog(byHost: boolean, target: string = ''): Promise<void> {
+  private openUaDialog(byHost: boolean, target: string = ''): void {
     // 编辑框用空域名表示“从设置打开”，网页上识别不出域名时不能落到那里
     if (byHost && this.screen === 'web' && !normalizeHost(this.selected().address)) {
       this.toast('此网站暂不支持单独设置 UA');
       return;
     }
-    if (this.openingUaDialog || this.uaDialogId >= 0) {
-      return;
-    }
-    this.openingUaDialog = true;
     this.editingUa = byHost ? '' : target;
     this.editingHost = byHost ? target : '';
     this.uaDraft = this.editingUa;
     this.uaTitleDraft = this.uaList.find(item => item.ua === this.editingUa)?.title ?? '';
     this.problem = '';
-    this.panel = '';
-    try {
-      this.uaDialogId = await this.getUIContext().getPromptAction().openCustomDialog({
-        builder: byHost ? this.hostUaEditor.bind(this) : this.customUaEditor.bind(this),
-        alignment: DialogAlignment.Center,
-        width: this.viewportWidth > 0 ? Math.min(380, this.viewportWidth - 32) : 340,
-        keyboardAvoidMode: KeyboardAvoidMode.DEFAULT,
-        cornerRadius: 18,
-        backgroundColor: this.palette().surface,
-        maskColor: '#24000000',
-        onDidDisappear: () => {
-          this.uaDialogId = -1;
-          this.problem = '';
-        }
-      });
-    } catch {
-      this.toast('暂时无法打开 UA 编辑框');
-    } finally {
-      this.openingUaDialog = false;
-    }
+    this.panel = byHost ? 'uaHost' : 'uaCustom';
   }
 
-  private closeCustomUaEditor(): void {
-    if (this.uaDialogId >= 0) {
-      this.getUIContext().getPromptAction().closeCustomDialog(this.uaDialogId);
+  private inUaEditor(): boolean {
+    return this.panel === 'uaHost' || this.panel === 'uaCustom';
+  }
+
+  private closeUaEditor(): void {
+    this.problem = '';
+    this.panel = '';
+  }
+
+  private uaEditorTitle(): string {
+    if (this.panel === 'uaCustom') {
+      return this.editingUa ? '修改自定义 UA' : '添加自定义 UA';
     }
+    return this.editingHost ? '修改网站 UA' : this.screen === 'web' ? '此网站的 UA' : '添加网站 UA';
+  }
+
+  // 与书签编辑框同一种卡片
+  @Builder
+  uaEditor() {
+    Stack({ alignContent: this.keyboardVisible ? Alignment.Top : Alignment.Center }) {
+      Scroll() {
+        Column({ space: 10 }) {
+          Row() {
+            Text(this.uaEditorTitle()).fontSize(20).fontWeight(FontWeight.Bold).fontColor(this.palette().text)
+              .layoutWeight(1);
+            this.iconButton('close', '关闭', () => this.closeUaEditor());
+          }.width('100%');
+          if (this.panel === 'uaHost') {
+            this.hostUaEditor();
+          } else {
+            this.customUaEditor();
+          }
+        }.width('100%').padding(18);
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width('100%')
+        .constraintSize({ maxWidth: 440, maxHeight: 460 }).borderRadius(20)
+        .backgroundColor(this.palette().surface).scrollBar(BarState.Auto);
+    }.width('100%').height('100%').padding({ left: 16, right: 16, top: 8 }).hitTestBehavior(HitTestMode.None);
   }
 
   @Builder
@@ -5551,34 +5597,30 @@ export struct Browser {
       editHost: this.editingHost,
       onBind: (host, choice) => this.bindHost(host, choice),
       onUnbind: host => this.saveHostUserAgents(unbindHost(this.hostUaList, host)),
-      onClose: () => this.closeCustomUaEditor()
+      onClose: () => this.closeUaEditor()
     });
   }
 
   @Builder
   customUaEditor() {
-    Column({ space: 10 }) {
-      Text(this.editingUa ? '修改自定义 UA' : '添加自定义 UA').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
-      TextInput({ placeholder: '标题（可选）', text: this.uaTitleDraft }).width('100%').maxLength(20)
-        .fontColor(this.palette().text).backgroundColor(this.palette().background)
-        .onChange(value => { this.uaTitleDraft = value; });
-      TextArea({ placeholder: 'Mozilla/5.0 …', text: this.uaDraft }).width('100%').height(84).maxLength(512)
-        .fontColor(this.palette().text).backgroundColor(this.palette().background)
-        .onChange(value => { this.uaDraft = value; this.problem = ''; });
-      if (this.problem) {
-        Text(this.problem).fontSize(13).fontColor(this.palette().text).width('100%');
-      }
-      Row({ space: 8 }) {
-        Button('取消').height(44).layoutWeight(1).backgroundColor(Color.Transparent)
-          .fontColor(this.palette().text).onClick(() => this.closeCustomUaEditor());
-        Button(this.editingUa ? '保存' : '添加并使用').height(44).layoutWeight(1).backgroundColor(this.palette().selected)
-          .fontColor(this.palette().text).onClick(() => {
-            if (this.editingUa ? this.saveCustomUa() : this.addCustomUa()) {
-              this.closeCustomUaEditor();
-            }
-          });
-      }.width('100%');
-    }.width('100%').padding(14);
+    Text('名称').fontSize(14).fontColor(this.palette().secondary).width('100%');
+    TextInput({ placeholder: '可不填', text: this.uaTitleDraft }).height(46).maxLength(20)
+      .accessibilityText('UA 名称').fontColor(this.palette().text)
+      .onChange(value => { this.uaTitleDraft = value; });
+    Text('UA 内容').fontSize(14).fontColor(this.palette().secondary).width('100%');
+    TextArea({ placeholder: 'Mozilla/5.0 …', text: this.uaDraft }).height(96).maxLength(512)
+      .accessibilityText('UA 内容').fontColor(this.palette().text)
+      .onChange(value => { this.uaDraft = value; this.problem = ''; });
+    if (this.problem) {
+      Text(this.problem).fontSize(13).fontColor(this.palette().text).width('100%');
+    }
+    Button(this.editingUa ? '保存' : '添加并使用').width('100%').height(46)
+      .backgroundColor('#376BF0').fontColor(Color.White)
+      .onClick(() => {
+        if (this.editingUa ? this.saveCustomUa() : this.addCustomUa()) {
+          this.closeUaEditor();
+        }
+      });
   }
 
   @Builder
@@ -5689,7 +5731,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.2',
+          detail: '1.10.4',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5776,6 +5818,7 @@ export struct Browser {
       ['toolbar', '页面导航菜单'],
       ['engine', '默认搜索引擎'],
       ['userAgent', '浏览器 UA'],
+      ['uaDefault', '默认 UA'],
       ['shortcut', '添加快捷网站'],
       ['folder', '新建文件夹'],
       ['site', '网站信息'],
@@ -6150,6 +6193,8 @@ export struct Browser {
           this.searchOverlay();
         } else if (this.inBookmarkEditor()) {
           this.bookmarkEditor();
+        } else if (this.inUaEditor()) {
+          this.uaEditor();
         } else {
           Column({ space: 10 }) {
             if (this.panel === 'menu') {

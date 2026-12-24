@@ -194,11 +194,16 @@ test('settings choices and confirmations use anchored light-sensing popups rathe
   assert.match(browser, /\.fontColor\(\$r\('sys.color.font_primary'\)\)/)
 })
 
-test('custom UA uses a content-sized native centered dialog with keyboard avoidance', () => {
+test('UA editors reuse the in-app editor card instead of a system dialog', () => {
   const browser = source('components/Browser.ets')
-  assert.match(browser, /openCustomDialog\(\{[\s\S]*?alignment: DialogAlignment\.Center,[\s\S]*?keyboardAvoidMode: KeyboardAvoidMode\.DEFAULT/)
-  const editor = browser.split('  customUaEditor() {')[1].split('  @Builder')[0]
-  assert.doesNotMatch(editor, /height\('100%'\)|backdropBlur/)
+  assert.doesNotMatch(browser, /openCustomDialog/)
+  assert.match(browser, /this\.inUaEditor\(\)\) \{\s*this\.uaEditor\(\);/)
+  const card = browser.split('  uaEditor() {')[1].split('  @Builder')[0]
+  assert.match(card, /iconButton\('close', '关闭'/)
+  assert.match(card, /maxWidth: 440/)
+  assert.doesNotMatch(card, /backdropBlur/)
+  // 键盘弹出时卡片上移，保存按钮不能被挡住
+  assert.match(card, /this\.keyboardVisible \? Alignment\.Top : Alignment\.Center/)
 })
 
 test('the WebView host may read the system network status for navigator.onLine', () => {

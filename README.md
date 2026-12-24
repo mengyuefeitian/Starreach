@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.10.2 (1000169)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.10.4 (1000170)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,11 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.10.4 (1000170)
+
+- 修复：“浏览器 UA”页的默认 UA 改为与其他设置一致的下拉菜单，自定义 UA 与网站 UA 改为应用统一的列表卡片。
+- 修复：UA 的添加和修改改用应用内的编辑卡片，不再弹系统对话框。
 
 ### v1.10.2 (1000169)
 

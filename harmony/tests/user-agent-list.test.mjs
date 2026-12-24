@@ -40,6 +40,6 @@ test('the UA popup lists every custom entry and custom UA is only the way to add
   assert.match(popup, /settingsPopupChoice\('添加自定义 UA', false/)
   assert.match(browser, /ForEach\(this\.uaList/)
   assert.match(browser, /removeCustomUa\(item\.ua\)/)
-  assert.match(browser, /placeholder: '标题（可选）'/)
+  assert.match(browser, /accessibilityText\('UA 名称'\)/)
   assert.match(browser, /save\('user_agent_list'/)
 })
