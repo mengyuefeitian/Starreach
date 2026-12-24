@@ -3233,7 +3233,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.10',
+              detail: '1.7.11',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3498,7 +3498,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.10',
+              detail: '1.7.11',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4481,7 +4481,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.10')
+            Text('版本 1.7.11')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4883,6 +4883,14 @@ export struct Browser {
     }.width('100%').height('100%');
   }
 
+  // @Builder 按值传参不会刷新，用输入内容作键重建这一行
+  @Builder
+  searchSuggestion() {
+    ForEach([this.query], (value: string) => {
+      this.listAction('search', '访问或搜索', value, () => this.go(value));
+    }, (value: string) => value);
+  }
+
   @Builder
   addressSuggestions() {
     Column() {
@@ -4896,10 +4904,7 @@ export struct Browser {
                 .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
             }
             if (this.query.trim()) {
-              // @Builder 按值传参不会刷新，用内容作键重建这一行
-              ForEach([this.query], (value: string) => {
-                this.listAction('search', '访问或搜索', value, () => this.go(value));
-              }, (value: string) => value);
+              this.searchSuggestion();
             }
             if (!this.selected().privateMode) {
               ForEach(this.matchingHistory(), (item: PageRecord) => {
@@ -4987,7 +4992,7 @@ export struct Browser {
 
       if (this.query.trim()) {
         Column() {
-          this.listAction('search', '访问或搜索', this.query, () => this.go(this.query));
+          this.searchSuggestion();
         }
         .width('100%')
         .borderRadius(18)
@@ -5416,7 +5421,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.10',
+          detail: '1.7.11',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

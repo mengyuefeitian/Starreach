@@ -156,8 +156,11 @@ test('only the top address bar turns into an input and the typed suggestion stay
   const browser = source('components/Browser.ets')
   assert.match(browser, /Row\(\) \{ this\.addressBar\(false\); \}/)
   assert.match(browser, /addressBar\(editable: boolean = true\) \{[\s\S]*?if \(editable && this\.inlineSearch\(\)\)/)
-  const list = browser.split('  addressSuggestions() {')[1].split('  @Builder')[0]
-  assert.match(list, /ForEach\(\[this\.query\],[\s\S]*?'访问或搜索', value,[\s\S]*?\(value: string\) => value\)/)
+  const row = browser.split('  searchSuggestion() {')[1].split('  @Builder')[0]
+  assert.match(row, /ForEach\(\[this\.query\],[\s\S]*?'访问或搜索', value,[\s\S]*?\(value: string\) => value\)/)
+  for (const name of ['addressSuggestions', 'searchOverlay']) {
+    assert.match(browser.split(`  ${name}() {`)[1].split('  @Builder')[0].split('\n  private ')[0], /this\.searchSuggestion\(\);/)
+  }
 })
 
 test('tablet chrome ignores the keyboard and the suggestion list follows the address bar', () => {
