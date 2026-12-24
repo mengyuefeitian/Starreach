@@ -1,0 +1,68 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const root = new URL('../entry/src/main/ets/', import.meta.url)
+const source = path => readFileSync(new URL(path, root), 'utf8')
+const model = async path => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source(path))))
+const compat = () => model('model/BrowserCompatibility.ets')
+
+test('a pasted address is reduced to its exact host and junk is rejected', async () => {
+  const { normalizeHost } = await compat()
+  assert.equal(normalizeHost(' https://user@AppGallery.Huawei.com:443/link/x?a=1#b '), 'appgallery.huawei.com')
+  assert.equal(normalizeHost('m.example.com.'), 'm.example.com')
+  assert.equal(normalizeHost('localhost:8080'), 'localhost')
+  assert.equal(normalizeHost('192.168.1.1/a'), '192.168.1.1')
+  for (const bad of ['', '   ', 'a b.com', '*.a.com', 'a..com', '-a.com', 'file:///x', 'about:blank', '中文.com']) {
+    assert.equal(normalizeHost(bad), '', bad)
+  }
+})
+
+test('bindings replace per host, unbind, and follow a deleted custom UA without mutation', async () => {
+  const { bindHostUserAgent, unbindHost, unbindUserAgent, parseHostUserAgents } = await compat()
+  const one = bindHostUserAgent([], 'a.com', 'custom', 'X/1')
+  const two = bindHostUserAgent(one, 'https://m.a.com/x', 'chrome', 'ignored')
+  assert.deepEqual(two, [{ host: 'a.com', profile: 'custom', ua: 'X/1' }, { host: 'm.a.com', profile: 'chrome', ua: '' }])
+  assert.equal(one.length, 1)
+  assert.deepEqual(bindHostUserAgent(two, 'a.com', 'system', '')[0], { host: 'a.com', profile: 'system', ua: '' })
+  assert.equal(bindHostUserAgent(two, 'bad host', 'edge', ''), two)
+  assert.equal(bindHostUserAgent(two, 'b.com', 'custom', ''), two)
+  assert.deepEqual(unbindHost(two, 'a.com').map(item => item.host), ['m.a.com'])
+  assert.deepEqual(unbindUserAgent(two, 'X/1').map(item => item.host), ['m.a.com'])
+  assert.deepEqual(parseHostUserAgents(JSON.stringify(two)), two)
+  assert.deepEqual(parseHostUserAgents('[null,{"host":"b.com","profile":"nope","ua":""}]'), [])
+  assert.deepEqual(parseHostUserAgents('broken'), [])
+})
+
+test('bindings resolve to one host list per UA and stale lists are cleared first', async () => {
+  const { bindHostUserAgent, hostUserAgentUpdates } = await compat()
+  const native = 'Mozilla/5.0 Chrome/132.0 ArkWeb/6'
+  let before = bindHostUserAgent([], 'a.com', 'custom', 'X/1')
+  before = bindHostUserAgent(before, 'b.com', 'custom', 'X/1')
+  assert.deepEqual(hostUserAgentUpdates([], before, native), [{ ua: 'X/1', hosts: ['a.com', 'b.com'] }])
+  const after = bindHostUserAgent(bindHostUserAgent(before, 'a.com', 'system', ''), 'b.com', 'system', '')
+  assert.deepEqual(hostUserAgentUpdates(before, after, native),
+    [{ ua: 'X/1', hosts: [] }, { ua: native, hosts: ['a.com', 'b.com'] }])
+})
+
+test('bindings are applied before the session loads and reachable from the UA popup', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /setUserAgentForHosts\(item\.ua, item\.hosts\)/)
+  assert.ok(browser.indexOf('this.restoreHostUserAgents()') < browser.indexOf('this.restoreSession()'))
+  assert.match(browser, /'为此网站设置 UA' : '按域名设置 UA', false/)
+  assert.match(browser.split('  private removeCustomUa(')[1].slice(0, 800), /unbindUserAgent/)
+  assert.match(source('components/HostUserAgentEditor.ets'), /同一域名会覆盖/)
+})
+
+test('on a web page only that site is set; saving closes; typing a domain is only offered from settings', () => {
+  const editor = source('components/HostUserAgentEditor.ets')
+  assert.match(editor, /Button\('保存'\)/)
+  assert.doesNotMatch(editor, /保存绑定/)
+  assert.match(editor, /if \(this\.siteHost\) \{[\s\S]*\} else \{[\s\S]*TextInput\(/)
+  assert.match(editor, /if \(this\.bound\) \{\s*Button\('解除绑定'\)/)
+  assert.equal(editor.match(/TextInput\(/g).length, 1)
+  const bind = editor.split('  private bind(): void {')[1].split('  build() {')[0]
+  assert.match(bind, /this\.onClose\(\)/)
+  assert.match(source('components/Browser.ets'), /siteHost: this\.screen === 'web' \? normalizeHost\(this\.selected\(\)\.address\) : ''/)
+})

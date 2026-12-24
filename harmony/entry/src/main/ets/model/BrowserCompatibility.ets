@@ -89,6 +89,99 @@ export function userAgentFor(profile: string, custom: string, native: string): s
   return native;
 }
 
+export interface HostUserAgent {
+  host: string;
+  profile: string;
+  // 只有 profile 为 custom 时有值
+  ua: string;
+}
+
+export interface HostUserAgentUpdate {
+  ua: string;
+  hosts: string[];
+}
+
+const MAX_HOST_BINDINGS = 200;
+const USER_AGENT_PROFILES: string[] = ['system', 'chrome', 'edge', 'custom'];
+
+/** 从域名或整条网址里取出精确域名；不是网页域名时返回空串。 */
+export function normalizeHost(input: string): string {
+  let value = input.trim().toLowerCase();
+  const scheme = value.match(/^([a-z][a-z0-9+.-]*):\/\//);
+  if (scheme) {
+    if (scheme[1] !== 'http' && scheme[1] !== 'https') {
+      return '';
+    }
+    value = value.slice(scheme[0].length);
+  }
+  value = value.split(/[\/?#]/)[0];
+  value = value.slice(value.lastIndexOf('@') + 1).replace(/:\d+$/, '').replace(/\.$/, '');
+  const valid = value.length <= 253 &&
+    /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/.test(value);
+  return valid ? value : '';
+}
+
+export function unbindHost(list: HostUserAgent[], host: string): HostUserAgent[] {
+  return list.filter(item => item.host !== host);
+}
+
+export function unbindUserAgent(list: HostUserAgent[], ua: string): HostUserAgent[] {
+  return list.filter(item => item.profile !== 'custom' || item.ua !== ua);
+}
+
+/** 返回新列表；域名或 UA 无效、数量已满时原样返回传入的列表。 */
+export function bindHostUserAgent(list: HostUserAgent[], input: string, profile: string,
+  ua: string): HostUserAgent[] {
+  const host = normalizeHost(input);
+  const value = profile === 'custom' ? cleanUserAgent(ua) : '';
+  if (!host || !USER_AGENT_PROFILES.includes(profile) || (profile === 'custom' && !value)) {
+    return list;
+  }
+  const entry: HostUserAgent = { host, profile, ua: value };
+  if (list.some(item => item.host === host)) {
+    return list.map(item => item.host === host ? entry : item);
+  }
+  return list.length >= MAX_HOST_BINDINGS ? list : list.concat([entry]);
+}
+
+export function parseHostUserAgents(raw: string): HostUserAgent[] {
+  try {
+    const stored = JSON.parse(raw) as HostUserAgent[];
+    let list: HostUserAgent[] = [];
+    for (const item of stored) {
+      list = bindHostUserAgent(list, item?.host ?? '', item?.profile ?? '', item?.ua ?? '');
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
+function hostUserAgentGroups(list: HostUserAgent[], native: string): HostUserAgentUpdate[] {
+  let groups: HostUserAgentUpdate[] = [];
+  for (const item of list) {
+    const ua = userAgentFor(item.profile, item.ua, native);
+    const group = groups.find(entry => entry.ua === ua);
+    if (group) {
+      group.hosts.push(item.host);
+    } else {
+      const created: HostUserAgentUpdate = { ua, hosts: [item.host] };
+      groups.push(created);
+    }
+  }
+  return groups;
+}
+
+/** 内核按 UA 存域名列表：不再使用的 UA 要先清空，再写入现有分组。 */
+export function hostUserAgentUpdates(previous: HostUserAgent[], next: HostUserAgent[],
+  native: string): HostUserAgentUpdate[] {
+  const groups = hostUserAgentGroups(next, native);
+  const stale = hostUserAgentGroups(previous, native)
+    .filter(old => !groups.some(group => group.ua === old.ua))
+    .map((old): HostUserAgentUpdate => { return { ua: old.ua, hosts: [] }; });
+  return stale.concat(groups);
+}
+
 interface HttpRequestHeader {
   headerKey: string;
   headerValue: string;
