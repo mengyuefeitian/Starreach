@@ -127,6 +127,9 @@ export struct Browser {
   @State private forceDarkWeb: boolean = false;
   // 平板布局按设备类型判断，不看窗口宽度
   @State private wide: boolean = deviceInfo.deviceType === 'tablet';
+  @State private suggestionLeft: number = 0;
+  @State private suggestionTop: number = 0;
+  @State private suggestionWidth: number = 0;
   @State private screen: string = 'home';
   @State private passwordMode: string = 'local';
   // 网页里正聚焦的可填充输入框
@@ -698,7 +701,7 @@ export struct Browser {
   }
 
   private webTopInset(): number {
-    if (this.fullscreenTab !== 0 || this.screen !== 'web' || !this.floatingToolbar || this.keyboardVisible || (this.chromeHidden && !this.selected().error)) {
+    if (this.fullscreenTab !== 0 || this.screen !== 'web' || !this.floatingToolbar || (this.keyboardVisible && !this.wide) || (this.chromeHidden && !this.selected().error)) {
       return 0;
     }
     return this.wide ? 116 : 68;
@@ -1502,6 +1505,9 @@ export struct Browser {
   }
 
   private navigate(command: string): boolean {
+    if (this.inlineSearch()) {
+      this.panel = '';
+    }
     const tab = this.selected();
     if (!tab.attached) {
       if (command === 'back' && tab.openedFromHome) {
@@ -1585,7 +1591,28 @@ export struct Browser {
   private search(): void {
     this.query = '';
     this.problem = '';
+    if (this.wide) {
+      this.measureAddressBar();
+    }
     this.panel = 'search';
+  }
+
+  // 平板直接在地址栏里输入，不弹整页搜索
+  private inlineSearch(): boolean {
+    return this.wide && this.panel === 'search';
+  }
+
+  // 记录地址栏位置，下拉记录贴着它的下沿
+  private measureAddressBar(): void {
+    const rect = this.getUIContext().getComponentUtils().getRectangleById('address-bar');
+    this.suggestionLeft = this.getUIContext().px2vp(rect.windowOffset.x) - this.viewportX;
+    this.suggestionTop = this.getUIContext().px2vp(rect.windowOffset.y + rect.size.height) - this.viewportY + 4;
+    this.suggestionWidth = this.getUIContext().px2vp(rect.size.width);
+  }
+
+  private matchingHistory(): PageRecord[] {
+    const query = this.query.trim().toLowerCase();
+    return this.history.filter(item => (item.address + item.title).toLowerCase().includes(query)).slice(0, 5);
   }
 
   private openForm(form: string): void {
@@ -2087,7 +2114,7 @@ export struct Browser {
   // 深色底和首页壁纸上用白色状态栏文字
   private lightStatusContent(): boolean {
     // 搜索页和书签目录会用页面底色盖住下面的首页
-    const covered = this.panel === 'search' || !!this.bookmarkPickerTarget;
+    const covered = (this.panel === 'search' && !this.wide) || !!this.bookmarkPickerTarget;
     return this.fullscreenTab !== 0 || this.palette() === dark ||
       (!covered && (this.incognitoHomeActive() || (this.homeHeroImmersive() && this.homeCover < 2)));
   }
@@ -2187,33 +2214,54 @@ export struct Browser {
   }
 
   @Builder
-  addressBar() {
+  addressBar(editable: boolean = true) {
     Stack({ alignContent: Alignment.BottomStart }) {
-      Row({ space: 4 }) {
-        if (this.screen === 'web') {
-          Row() {
-            SiteBadge({ dark: this.palette() === dark, state: this.currentConnection(), onOpen: () => { this.panel = 'site'; } });
-          }.bindPopup(this.panel === 'site', this.sitePopupOptions());
-        }
-        Button({ type: ButtonType.Normal }) {
-          Row({ space: 9 }) {
-            if (this.screen !== 'web') {
-              this.icon('search', 18);
-            }
-            Text(this.screen === 'web' ? this.selected().address : '搜索或输入网址')
-              .fontColor(this.palette().secondary).fontSize(14).maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-          }.width('100%').padding({ left: this.screen === 'web' ? 0 : 14, right: 14 });
-        }.layoutWeight(1).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
-          .accessibilityText('搜索或输入网址').onClick(() => this.search())
-          .priorityGesture(LongPressGesture().onAction(() => this.copyCurrentAddress()));
-      }.width('100%').height(48).padding({ left: this.screen === 'web' ? 5 : 0 });
+      if (editable && this.inlineSearch()) {
+        Row({ space: 9 }) {
+          this.icon('search', 18);
+          TextInput({ placeholder: '搜索或输入网址', text: this.query })
+            .id('address-input').layoutWeight(1).height(44).padding({ left: 0, right: 0 }).fontSize(14)
+            .fontColor(this.palette().text).placeholderColor(this.palette().secondary)
+            .backgroundColor(Color.Transparent).enterKeyType(EnterKeyType.Go)
+            .onAppear(() => { this.getUIContext().getFocusController().requestFocus('address-input'); })
+            .onChange(value => { this.query = value; this.problem = ''; })
+            .onSubmit(() => this.go(this.query));
+          Button('取消', { type: ButtonType.Normal }).height(44).padding({ left: 8, right: 8 }).fontSize(14)
+            .fontColor(this.palette().accent).backgroundColor(Color.Transparent)
+            .accessibilityText('取消搜索').onClick(() => { this.panel = ''; });
+        }.width('100%').height(48).padding({ left: 14, right: 6 });
+      } else {
+        Row({ space: 4 }) {
+          if (this.screen === 'web') {
+            Row() {
+              SiteBadge({ dark: this.palette() === dark, state: this.currentConnection(), onOpen: () => { this.panel = 'site'; } });
+            }.bindPopup(this.panel === 'site', this.sitePopupOptions());
+          }
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: 9 }) {
+              if (this.screen !== 'web') {
+                this.icon('search', 18);
+              }
+              Text(this.screen === 'web' ? this.selected().address : '搜索或输入网址')
+                .fontColor(this.palette().secondary).fontSize(14).maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
+            }.width('100%').padding({ left: this.screen === 'web' ? 0 : 14, right: 14 });
+          }.layoutWeight(1).height(48).padding(0).borderRadius(24).backgroundColor(Color.Transparent)
+            .accessibilityText('搜索或输入网址').onClick(() => this.search())
+            .priorityGesture(LongPressGesture().onAction(() => this.copyCurrentAddress()));
+        }.width('100%').height(48).padding({ left: this.screen === 'web' ? 5 : 0 });
+      }
       if (this.screen === 'web') {
         LoadIndicator({ progress: this.selected().progress, interrupted: this.selected().loadStopped || !!this.selected().error,
           address: this.selected().id + ':' + this.selected().address,
           accent: this.palette().accent, track: this.palette().selected });
       }
-    }.height(48).layoutWeight(1).backgroundColor(this.palette().surface).borderRadius(24).clip(true)
+    }.id(editable ? 'address-bar' : 'home-search')
+      .onAreaChange(() => {
+        if (editable && this.inlineSearch()) {
+          this.measureAddressBar();
+        }
+      }).height(48).layoutWeight(1).backgroundColor(this.palette().surface).borderRadius(24).clip(true)
       .border({ width: this.screen === 'web' && !this.floatingToolbar ? 1 : 0, color: this.palette().secondary });
   }
 
@@ -2432,7 +2480,7 @@ export struct Browser {
                 Text('星域').fontSize(this.wide ? 43 : 32).fontWeight(FontWeight.Bold).fontColor(Color.White);
               }
               Text('鸿蒙原生浏览器').fontSize(14).fontColor('#EDF2FF');
-              Row() { this.addressBar(); }.width('100%').constraintSize({ maxWidth: 660 }).margin({ top: 8 });
+              Row() { this.addressBar(false); }.width('100%').constraintSize({ maxWidth: 660 }).margin({ top: 8 });
             }.width('100%').padding({ left: 16, right: 16, bottom: 16, top: this.wide ? 20 : this.statusInset() });
           }.height(this.wide ? 230 : 218 + this.statusInset()).width('100%');
           Flex({ wrap: FlexWrap.Wrap }) {
@@ -3185,7 +3233,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.9',
+              detail: '1.7.10',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3450,7 +3498,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.9',
+              detail: '1.7.10',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4433,7 +4481,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.9')
+            Text('版本 1.7.10')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4836,6 +4884,37 @@ export struct Browser {
   }
 
   @Builder
+  addressSuggestions() {
+    Column() {
+      Row().width('100%').height(this.suggestionTop).hitTestBehavior(HitTestMode.None);
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack().width('100%').height('100%').onClick(() => { this.panel = ''; });
+        Scroll() {
+          Column() {
+            if (this.problem) {
+              Text(this.problem).fontSize(13).fontColor(this.palette() === dark ? '#FF9DB2' : '#A32845')
+                .width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
+            }
+            if (this.query.trim()) {
+              // @Builder 按值传参不会刷新，用内容作键重建这一行
+              ForEach([this.query], (value: string) => {
+                this.listAction('search', '访问或搜索', value, () => this.go(value));
+              }, (value: string) => value);
+            }
+            if (!this.selected().privateMode) {
+              ForEach(this.matchingHistory(), (item: PageRecord) => {
+                this.listAction('history', item.title, item.address, () => this.go(item.address));
+              }, (item: PageRecord) => item.id);
+            }
+          }.width('100%').borderRadius(18).clip(true).backgroundColor(this.palette().surface);
+        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).width(this.suggestionWidth).constraintSize({ maxHeight: 360 }).scrollBar(BarState.Off)
+          .margin({ left: this.suggestionLeft }).borderRadius(18)
+          .shadow({ radius: 16, color: '#33000000', offsetY: 6 });
+      }.width('100%').layoutWeight(1);
+    }.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
+  }
+
+  @Builder
   searchOverlay() {
     Column({ space: 12 }) {
       Row({ space: 8 }) {
@@ -4920,8 +4999,7 @@ export struct Browser {
       if (!this.selected().privateMode) {
         List() {
           ListItemGroup() {
-            ForEach(this.history.filter(item => (item.address + item.title).toLowerCase()
-              .includes(this.query.trim().toLowerCase())).slice(0, 5), (item: PageRecord) => {
+            ForEach(this.matchingHistory(), (item: PageRecord) => {
               ListItem() {
                 this.listAction('history', item.title, item.address, () => this.go(item.address));
               }
@@ -5338,7 +5416,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.9',
+          detail: '1.7.10',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5695,7 +5773,8 @@ export struct Browser {
             this.fixedBrowserControls();
           }
         }
-      }.width('100%').height(LayoutPolicy.matchParent).accessibilityLevel(this.panel || this.bookmarkPickerTarget ? 'no-hide-descendants' : 'auto')
+      }.width('100%').height(LayoutPolicy.matchParent)
+        .accessibilityLevel((this.panel && !this.inlineSearch()) || this.bookmarkPickerTarget ? 'no-hide-descendants' : 'auto')
         // 首页壁纸穿透到状态栏。expandSafeArea 只扩大容器的绘制区域，子组件要跟着上移得用布局安全区
         .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], this.homeHeroImmersive()
           ? [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM] : [LayoutSafeAreaEdge.BOTTOM]);
@@ -5703,14 +5782,15 @@ export struct Browser {
         this.floatingNavigation();
       }
       if (this.fullscreenTab === 0 && this.screen === 'web' && this.floatingToolbar &&
-        (!this.keyboardVisible || this.settingsPopupVisible('userAgent'))) {
+        (!this.keyboardVisible || this.wide || this.settingsPopupVisible('userAgent'))) {
         Stack({ alignContent: Alignment.Top }) {
           Column() {
             this.floatingAddress();
           }.width('100%').translate({ y: this.chromeHidden && !this.selected().error ? (this.wide ? -108 : -64) : 0 })
             .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
             .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
-            .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
+            .accessibilityLevel((this.panel && !this.inlineSearch()) || this.bookmarkPickerTarget ||
+              (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }.width('100%').height('100%').hitTestBehavior(HitTestMode.None);
         if (!this.wide) {
           Stack() {
@@ -5752,6 +5832,8 @@ export struct Browser {
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
       } else if (this.panel === 'link') {
         this.linkContextMenu();
+      } else if (this.inlineSearch()) {
+        this.addressSuggestions();
       } else if (this.panel && this.panel !== 'webMenu' && this.panel !== 'site') {
         Stack().width('100%').height('100%').backdropBlur(this.panel === 'menu' ? 16 : 0)
           .backgroundColor(this.panel === 'search' ? this.palette().background :

@@ -139,3 +139,34 @@ test('the tablet logo sits in the tab row only and the address row spans the ful
   const chrome = browser.split('  wideChrome() {')[1].split('  @Builder')[0]
   assert.match(chrome, /Column\(\) \{\s*Row\(\{ space: 8 \}\) \{[\s\S]*?home_brand[\s\S]*?\.width\(WIDE_TAB_ROW_HEIGHT\)\.height\(WIDE_TAB_ROW_HEIGHT\)[\s\S]*?this\.desktopTabs\(\);[\s\S]*?Row\(\{ space: 2 \}\) \{\s*this\.homeButton\(\)/)
 })
+
+test('tablet address input edits in place with suggestions anchored under the address bar', () => {
+  const browser = source('components/Browser.ets')
+  const bar = browser.split('  addressBar(editable: boolean = true) {')[1].split('  @Builder')[0]
+  assert.match(bar, /if \(editable && this\.inlineSearch\(\)\) \{[\s\S]*?TextInput\(\{ placeholder: '搜索或输入网址', text: this\.query \}\)[\s\S]*?requestFocus\('address-input'\)[\s\S]*?this\.go\(this\.query\)/)
+  assert.match(bar, /\.id\(editable \? 'address-bar'/)
+  assert.match(browser, /private inlineSearch\(\): boolean \{\s*return this\.wide && this\.panel === 'search';/)
+  const build = browser.slice(browser.lastIndexOf('  build() {'))
+  assert.match(build, /else if \(this\.inlineSearch\(\)\) \{\s*this\.addressSuggestions\(\);/)
+  const list = browser.split('  addressSuggestions() {')[1].split('  @Builder')[0]
+  assert.match(list, /this\.matchingHistory\(\)[\s\S]*?this\.go\(item\.address\)/)
+})
+
+test('only the top address bar turns into an input and the typed suggestion stays current', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /Row\(\) \{ this\.addressBar\(false\); \}/)
+  assert.match(browser, /addressBar\(editable: boolean = true\) \{[\s\S]*?if \(editable && this\.inlineSearch\(\)\)/)
+  const list = browser.split('  addressSuggestions() {')[1].split('  @Builder')[0]
+  assert.match(list, /ForEach\(\[this\.query\],[\s\S]*?'访问或搜索', value,[\s\S]*?\(value: string\) => value\)/)
+})
+
+test('tablet chrome ignores the keyboard and the suggestion list follows the address bar', () => {
+  const browser = source('components/Browser.ets')
+  const build = browser.slice(browser.lastIndexOf('  build() {'))
+  assert.match(build, /\(!this\.keyboardVisible \|\| this\.wide \|\| this\.settingsPopupVisible\('userAgent'\)\)/)
+  assert.match(browser, /\(this\.keyboardVisible && !this\.wide\)/)
+  const bar = browser.split('  addressBar(editable: boolean = true) {')[1].split('  @Builder')[0]
+  assert.match(bar, /\.onAreaChange\(\(\) => \{\s*if \(editable && this\.inlineSearch\(\)\) \{\s*this\.measureAddressBar\(\);/)
+  const navigate = browser.split('  private navigate(command: string): boolean {')[1].split('\n  private ')[0]
+  assert.match(navigate, /if \(this\.inlineSearch\(\)\) \{\s*this\.panel = '';/)
+})

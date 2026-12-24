@@ -41,7 +41,7 @@ test('chrome supports address long press and a quick home entry', () => {
 
 test('loading marker is inside the address capsule and has no separate track or visual label', () => {
   const browser = source('components/Browser.ets')
-  const address = browser.split('addressBar() {')[1].split('@Builder')[0]
+  const address = browser.split('addressBar(editable: boolean = true) {')[1].split('@Builder')[0]
   assert.match(address, /Stack\(\{ alignContent: Alignment\.BottomStart \}\)/)
   assert.match(address, /LoadIndicator\(/)
   assert.equal((browser.match(/LoadIndicator\(/g) ?? []).length, 1)
@@ -300,7 +300,7 @@ test('native ad block reports persist lifetime totals across all categories incl
 
 test('site information opens from the address bar and bypasses the bottom sheet', () => {
   const browser = source('components/Browser.ets')
-  const address = browser.split('  addressBar() {')[1].split('  @Builder')[0]
+  const address = browser.split('  addressBar(editable: boolean = true) {')[1].split('  @Builder')[0]
   const sheet = browser.split('  sheetContents() {')[1].split('  private setTheme(')[0]
   assert.match(address, /bindPopup\(this\.panel === 'site', this\.sitePopupOptions\(\)\)/)
   assert.match(browser, /options\.placement = Placement\.BottomLeft/)
