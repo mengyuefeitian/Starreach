@@ -179,3 +179,20 @@ test('the phone search page focuses its input when it appears so the keyboard op
   assert.match(overlay, /\.id\('search-input'\)/)
   assert.match(overlay, /\.onAppear\(\(\) => \{ this\.getUIContext\(\)\.getFocusController\(\)\.requestFocus\('search-input'\); \}\)/)
 })
+
+test('the hidden floating toolbar stays in place, barely visible, so its glass keeps sampling the page', () => {
+  const browser = source('components/Browser.ets')
+  const toolbar = browser.slice(browser.indexOf('GlassToolbar({ dark'), browser.indexOf('PasswordLayer({'))
+  assert.doesNotMatch(toolbar, /\.translate\(/)
+  assert.match(toolbar, /\.opacity\(this\.chromeHidden && !this\.selected\(\)\.error \? HIDDEN_GLASS_OPACITY : 1\)/)
+  assert.match(toolbar, /HitTestMode\.None/)
+  // HitTestMode.None 不影响子组件，看不见的按钮必须整体禁用
+  assert.match(toolbar, /\.enabled\(!\(this\.chromeHidden && !this\.selected\(\)\.error\)\)/)
+  assert.match(browser, /const HIDDEN_GLASS_OPACITY = 0\.01;/)
+})
+
+test('the saved bookmark icon on the glass toolbar keeps a theme colour that material inversion cannot flip', () => {
+  const browser = source('components/Browser.ets')
+  const button = browser.slice(browser.indexOf('  bookmarkButton(glass'), browser.indexOf('  historyControls(glass'))
+  assert.match(button, /glass && this\.isBookmarked\(\)[\s\S]*bookmark_fill[\s\S]*\.fontColor\(\[this\.palette\(\)\.text\]\)/)
+})

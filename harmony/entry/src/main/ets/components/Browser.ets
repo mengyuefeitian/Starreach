@@ -53,6 +53,7 @@ class Destination {
 }
 const WEB_TOOLBAR_HEIGHT = 58;
 const WEB_TOOLBAR_MARGIN = 4;
+const HIDDEN_GLASS_OPACITY = 0.01;
 // 首页向上滚：按钮快碰到状态栏时垫一条底色，滚过壁纸后换成页面底色
 const HOME_SCROLL_COVER = 8;
 const HOME_HERO_COVER = 160;
@@ -2305,8 +2306,12 @@ export struct Browser {
   bookmarkButton(glass: boolean = false) {
     Button({ type: ButtonType.Normal }) {
       Stack() {
-        if (glass) {
-          GlassSymbol({ symbol: this.isBookmarked() ? $r('sys.symbol.bookmark_fill') : $r('sys.symbol.bookmark') });
+        if (glass && this.isBookmarked()) {
+          // 图标压在固定的选中底色上，不能用会随材质反色的系统色
+          SymbolGlyph($r('sys.symbol.bookmark_fill')).fontSize(22).fontColor([this.palette().text])
+            .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
+        } else if (glass) {
+          GlassSymbol({ symbol: $r('sys.symbol.bookmark') });
         } else if (this.isBookmarked()) {
           Image($r('app.media.ic_bookmark_saved')).width(21).height(21).accessibilityLevel('no');
         } else {
@@ -3233,7 +3238,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.12',
+              detail: '1.7.14',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3498,7 +3503,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.12',
+              detail: '1.7.14',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4481,7 +4486,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.12')
+            Text('版本 1.7.14')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5423,7 +5428,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.12',
+          detail: '1.7.14',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5805,9 +5810,10 @@ export struct Browser {
               this.browserControls(true);
             };
           }.width('94%').height(WEB_TOOLBAR_HEIGHT).constraintSize({ maxWidth: 460 }).margin({ bottom: WEB_TOOLBAR_MARGIN })
-            .translate({ y: this.chromeHidden && !this.selected().error ? WEB_TOOLBAR_HEIGHT + WEB_TOOLBAR_MARGIN : 0 })
-            .opacity(this.chromeHidden && !this.selected().error ? 0 : 1)
+            // 隐藏时留在原位且保留极低透明度：移出屏幕或全透明后，材质再次出现会先按主题色画、过一会儿才反色
+            .opacity(this.chromeHidden && !this.selected().error ? HIDDEN_GLASS_OPACITY : 1)
             .hitTestBehavior(this.chromeHidden && !this.selected().error ? HitTestMode.None : HitTestMode.Default)
+            .enabled(!(this.chromeHidden && !this.selected().error))
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }
       }

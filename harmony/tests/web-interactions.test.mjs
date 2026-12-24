@@ -116,11 +116,11 @@ test('tab manager uses a cached web surface preview when one is available', () =
   assert.match(browser, /this\.captureVisibleTab\(\)/)
 })
 
-test('settings persist fixed or floating web navigation, with sliding hide in floating mode only', () => {
+test('settings persist fixed or floating web navigation, with hiding in floating mode only', () => {
   const browser = source('components/Browser.ets')
   assert.match(browser, /this\.save\('toolbar_mode',/)
   assert.match(browser, /fixedBrowserControls\(\)/)
-  assert.match(browser, /translate\(\{ y: this\.chromeHidden[^\n]+WEB_TOOLBAR_HEIGHT \+ WEB_TOOLBAR_MARGIN/)
+  assert.match(browser, /opacity\(this\.chromeHidden[^\n]+HIDDEN_GLASS_OPACITY/)
   assert.match(browser, /'页面导航菜单'/)
 })
 
