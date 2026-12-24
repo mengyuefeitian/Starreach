@@ -117,6 +117,11 @@ const MAX_HOST_BINDINGS = 200;
 const USER_AGENT_PROFILES: string[] = ['system', 'chrome', 'edge', 'custom'];
 
 /** 从域名或整条网址里取出精确域名；不是网页域名时返回空串。 */
+// 网站常跳到 www. 或 m. 子域名，图标仍算这个网站的（只用于图标，UA 仍按完整域名匹配）
+export function sharesSiteIcon(bound: string, visited: string): boolean {
+  return visited === bound || visited === 'www.' + bound || visited === 'm.' + bound;
+}
+
 export function normalizeHost(input: string): string {
   let value = input.trim().toLowerCase();
   const scheme = value.match(/^([a-z][a-z0-9+.-]*):\/\//);

@@ -12,7 +12,7 @@ import { CompactCheckRow } from './CompactCheckRow';
 import { PreferenceChoice } from './PreferenceChoice';
 import {
   addUserAgent, bindHostUserAgent, editUserAgent, rebindUserAgent, replaceHostBinding, cleanUserAgent, CustomUserAgent, externalAppName, HostUserAgent, hostUserAgentUpdates,
-  normalizeHost, parseHostUserAgents, parseUserAgentList, removeUserAgent, unbindHost, unbindUserAgent, userAgentFor
+  normalizeHost, sharesSiteIcon, parseHostUserAgents, parseUserAgentList, removeUserAgent, unbindHost, unbindUserAgent, userAgentFor
 } from '../model/BrowserCompatibility';
 import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
@@ -1642,8 +1642,9 @@ export struct Browser {
         await images.write(name, pixels, false, () => generation ===
           (tab.privateMode ? this.privateIconGeneration : this.normalIconGeneration));
         const host = normalizeHost(address);
-        if (!tab.privateMode && this.hostUaList.some(item => item.host === host)) {
-          images.copy(name, images.hostIconName(host));
+        if (!tab.privateMode) {
+          this.hostUaList.filter(item => sharesSiteIcon(item.host, host))
+            .forEach(item => images.copy(name, images.hostIconName(item.host)));
         }
         this.faviconRevision++;
       } catch {
@@ -1685,9 +1686,9 @@ export struct Browser {
       if (images.uri(name)) {
         return;
       }
-      const visited = this.history.find(item => normalizeHost(item.address) === binding.host)?.address ?? '';
+      const visited = this.history.find(item => sharesSiteIcon(binding.host, normalizeHost(item.address)))?.address ?? '';
       const source = [address, visited, 'https://' + binding.host, 'http://' + binding.host]
-        .find(item => normalizeHost(item) === binding.host && !!images.uri(images.faviconName(item, false)));
+        .find(item => sharesSiteIcon(binding.host, normalizeHost(item)) && !!images.uri(images.faviconName(item, false)));
       if (source) {
         images.copy(images.faviconName(source, false), name);
       }
@@ -3125,6 +3126,7 @@ export struct Browser {
             throw new Error('Browser storage unavailable');
           }
           await Promise.all([this.data.write('history', '[]'), this.data.write('private_history', '[]')]);
+          this.adoptHostIcons();
           this.history = [];
           this.privateHistory = [];
           this.normalIconGeneration++;
@@ -3462,7 +3464,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.2',
+              detail: '1.11.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3726,7 +3728,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.2',
+              detail: '1.11.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4709,7 +4711,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.2')
+            Text('版本 1.11.4')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5772,7 +5774,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.2',
+          detail: '1.11.4',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5834,6 +5836,7 @@ export struct Browser {
         this.pruneHistoryIcons(true);
         this.save('private_history', '[]');
       } else {
+        this.adoptHostIcons();
         this.history = [];
         this.normalIconGeneration++;
         this.pruneHistoryIcons(false);

@@ -76,7 +76,7 @@ test('a site UA row shows that site icon, kept apart from the history icon cache
   const browser = source('components/Browser.ets')
   // 访问到已绑定网站时记下图标，无痕标签不落盘
   const favicon = browser.split('private saveFavicon(')[1].split('private pruneHistoryIcons(')[0]
-  assert.match(favicon, /!tab\.privateMode && this\.hostUaList\.some/)
+  assert.match(favicon, /if \(!tab\.privateMode\) \{\s*this\.hostUaList\.filter/)
   // 清历史之前、保存绑定之后都把已有图标留下来；解除绑定时删掉
   const prune = browser.split('private pruneHistoryIcons(')[1].split('private cachedFavicon(')[0]
   assert.match(prune, /this\.adoptHostIcons\(\)/)
@@ -86,4 +86,19 @@ test('a site UA row shows that site icon, kept apart from the history icon cache
   assert.match(browser, /icons: this\.hostUaList\.map\(item => this\.hostIcon\(item\.host, this\.faviconRevision\)\)/)
   assert.match(source('components/UserAgentManager.ets'), /siteIcon: this\.icons\[index\]/)
   assert.match(source('components/VaultRow.ets'), /Image\(this\.siteIcon\)/)
+})
+
+test('a redirect to www or m still gives the added site its icon, and clearing history keeps it', async () => {
+  const { sharesSiteIcon } = await import('data:text/javascript,' +
+    encodeURIComponent(stripTypeScriptTypes(source('model/BrowserCompatibility.ets'))))
+  assert.equal(sharesSiteIcon('example.com', 'example.com'), true)
+  assert.equal(sharesSiteIcon('example.com', 'www.example.com'), true)
+  assert.equal(sharesSiteIcon('example.com', 'm.example.com'), true)
+  assert.equal(sharesSiteIcon('example.com', 'shop.example.com'), false)
+  assert.equal(sharesSiteIcon('www.example.com', 'example.com'), false)
+  const browser = source('components/Browser.ets')
+  const favicon = browser.split('private saveFavicon(')[1].split('private pruneHistoryIcons(')[0]
+  assert.match(favicon, /sharesSiteIcon\(item\.host, host\)/)
+  // 两处清历史都要在清空之前把图标留下
+  assert.equal(browser.match(/this\.adoptHostIcons\(\);\s*this\.history = \[\];/g).length, 2)
 })
