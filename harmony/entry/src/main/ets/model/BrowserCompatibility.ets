@@ -5,6 +5,58 @@ export function cleanUserAgent(value: string): string {
   return value.trim();
 }
 
+export interface CustomUserAgent {
+  title: string;
+  ua: string;
+}
+
+const MAX_CUSTOM_USER_AGENTS = 20;
+const MAX_USER_AGENT_TITLE = 20;
+
+function nextUserAgentTitle(list: CustomUserAgent[]): string {
+  let index = 1;
+  while (list.some(item => item.title === '自定义 UA ' + index)) {
+    index++;
+  }
+  return '自定义 UA ' + index;
+}
+
+/** 返回新列表；列表已满时原样返回传入的列表。 */
+export function addUserAgent(list: CustomUserAgent[], title: string, ua: string): CustomUserAgent[] {
+  const value = cleanUserAgent(ua);
+  if (!value) {
+    return list;
+  }
+  const existing = list.find(item => item.ua === value);
+  if (!existing && list.length >= MAX_CUSTOM_USER_AGENTS) {
+    return list;
+  }
+  const name = title.trim().slice(0, MAX_USER_AGENT_TITLE) || (existing ? existing.title : nextUserAgentTitle(list));
+  const entry: CustomUserAgent = { title: name, ua: value };
+  return existing ? list.map(item => item.ua === value ? entry : item) : list.concat([entry]);
+}
+
+export function removeUserAgent(list: CustomUserAgent[], ua: string): CustomUserAgent[] {
+  return list.filter(item => item.ua !== ua);
+}
+
+/** raw 为空表示还没有列表，把旧版保存的单个自定义 UA 迁进来。 */
+export function parseUserAgentList(raw: string, legacy: string): CustomUserAgent[] {
+  if (!raw) {
+    return addUserAgent([], '', legacy);
+  }
+  try {
+    const stored = JSON.parse(raw) as CustomUserAgent[];
+    let list: CustomUserAgent[] = [];
+    for (const item of stored) {
+      list = addUserAgent(list, item.title ?? '', item.ua ?? '');
+    }
+    return list;
+  } catch {
+    return [];
+  }
+}
+
 export function userAgentFor(profile: string, custom: string, native: string): string {
   if (profile === 'custom') {
     return cleanUserAgent(custom) || native;

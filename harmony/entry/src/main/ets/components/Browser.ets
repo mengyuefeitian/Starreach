@@ -10,7 +10,9 @@ import { BrowserImages } from '../model/BrowserImages';
 import { LoadAction, LoadIndicator } from './LoadIndicator';
 import { CompactCheckRow } from './CompactCheckRow';
 import { PreferenceChoice } from './PreferenceChoice';
-import { cleanUserAgent, userAgentFor } from '../model/BrowserCompatibility';
+import {
+  addUserAgent, cleanUserAgent, CustomUserAgent, parseUserAgentList, removeUserAgent, userAgentFor
+} from '../model/BrowserCompatibility';
 import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
 import { webview } from '@kit.ArkWeb';
@@ -113,6 +115,8 @@ export struct Browser {
   @State private uaProfile: string = 'system';
   @State private customUa: string = '';
   @State private uaDraft: string = '';
+  @State private uaTitleDraft: string = '';
+  @State private uaList: CustomUserAgent[] = [];
   private uaDialogId: number = -1;
   private openingUaDialog: boolean = false;
   @State private linkAddress: string = '';
@@ -501,6 +505,7 @@ export struct Browser {
       this.uaProfile = 'system';
       this.customUa = '';
     }
+    this.uaList = parseUserAgentList(this.data?.read('user_agent_list', '') ?? '', this.customUa);
   }
 
   private applyUserAgent(profile: string, custom: string): boolean {
@@ -522,8 +527,8 @@ export struct Browser {
     }
   }
 
-  private selectUserAgent(profile: string): boolean {
-    const custom = profile === 'custom' ? cleanUserAgent(this.uaDraft) : this.customUa;
+  private selectUserAgent(profile: string, ua: string = ''): boolean {
+    const custom = profile === 'custom' ? cleanUserAgent(ua) : this.customUa;
     if (profile === 'custom' && !custom) {
       this.problem = '请输入 1–512 个可打印 ASCII 字符的 UA';
       return false;
@@ -538,6 +543,43 @@ export struct Browser {
     this.panel = '';
     this.toast('UA 已更新，已打开的网页可刷新');
     return true;
+  }
+
+  private addCustomUa(): boolean {
+    const ua = cleanUserAgent(this.uaDraft);
+    if (!ua) {
+      this.problem = '请输入 1–512 个可打印 ASCII 字符的 UA';
+      return false;
+    }
+    const next = addUserAgent(this.uaList, this.uaTitleDraft, ua);
+    if (next === this.uaList) {
+      this.problem = '自定义 UA 已达上限，请先删除不用的';
+      return false;
+    }
+    if (!this.selectUserAgent('custom', ua)) {
+      return false;
+    }
+    this.uaList = next;
+    this.save('user_agent_list', JSON.stringify(next));
+    return true;
+  }
+
+  private removeCustomUa(ua: string): void {
+    // 删掉正在使用的那一项时，先把引擎切回默认 UA
+    if (this.uaProfile === 'custom' && this.customUa === ua && !this.selectUserAgent('system')) {
+      return;
+    }
+    this.uaList = removeUserAgent(this.uaList, ua);
+    this.save('user_agent_list', JSON.stringify(this.uaList));
+    this.panel = '';
+    this.toast('已删除自定义 UA');
+  }
+
+  private userAgentLabel(): string {
+    if (this.uaProfile === 'custom') {
+      return this.uaList.find(item => item.ua === this.customUa)?.title ?? '自定义 UA';
+    }
+    return this.uaProfile === 'chrome' ? 'Chrome 手机版' : this.uaProfile === 'edge' ? 'Edge 手机版' : 'ArkWeb 默认';
   }
 
   private showUserAgent(): void {
@@ -3238,7 +3280,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.14',
+              detail: '1.8.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3452,8 +3494,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '浏览器 UA',
-              detail: this.uaProfile === 'chrome' ? 'Chrome 手机版' : this.uaProfile === 'edge' ? 'Edge 手机版' :
-                this.uaProfile === 'custom' ? '自定义 UA' : 'ArkWeb 默认',
+              detail: this.userAgentLabel(),
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.globe_and_keyboard'),
@@ -3503,7 +3544,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.14',
+              detail: '1.8.1',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4486,7 +4527,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.14')
+            Text('版本 1.8.1')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5201,6 +5242,29 @@ export struct Browser {
   }
 
   @Builder
+  customUaChoices() {
+    if (this.uaList.length > 0) {
+      Scroll() {
+        Column({ space: 2 }) {
+          ForEach(this.uaList, (item: CustomUserAgent) => {
+            Row() {
+              Column() {
+                this.settingsPopupChoice(item.title, this.uaProfile === 'custom' && this.customUa === item.ua,
+                  () => { this.selectUserAgent('custom', item.ua); });
+              }.layoutWeight(1);
+              Button({ type: ButtonType.Circle }) {
+                SymbolGlyph($r('sys.symbol.xmark')).fontSize(14).fontColor([$r('sys.color.icon_secondary')]);
+              }.width(44).height(44).backgroundColor(Color.Transparent)
+                .accessibilityText('删除 ' + item.title).onClick(() => this.removeCustomUa(item.ua));
+            }.width('100%');
+          }, (item: CustomUserAgent) => item.title + '\n' + item.ua);
+        }.width('100%');
+      }.width('100%').constraintSize({ maxHeight: 192 }).align(Alignment.Top)
+        .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true });
+    }
+  }
+
+  @Builder
   settingsPopupContent() {
     Column({ space: 2 }) {
       Text(this.sheetTitle()).fontSize(13).fontWeight(FontWeight.Medium).fontColor($r('sys.color.font_primary'))
@@ -5241,7 +5305,8 @@ export struct Browser {
         this.settingsPopupChoice('ArkWeb 默认', this.uaProfile === 'system', () => this.selectUserAgent('system'));
         this.settingsPopupChoice('Chrome 手机版', this.uaProfile === 'chrome', () => this.selectUserAgent('chrome'));
         this.settingsPopupChoice('Edge 手机版', this.uaProfile === 'edge', () => this.selectUserAgent('edge'));
-        this.settingsPopupChoice('自定义 UA', this.uaProfile === 'custom', () => { void this.openCustomUaEditor(); });
+        this.customUaChoices();
+        this.settingsPopupChoice('添加自定义 UA', false, () => { void this.openCustomUaEditor(); });
       } else if (this.panel === 'cookiePolicy') {
         this.settingsPopupChoice(this.cookiePolicyLabel('thirdParty'), this.cookiePolicy === 'thirdParty',
           () => this.setCookiePolicy('thirdParty'));
@@ -5267,7 +5332,8 @@ export struct Browser {
       return;
     }
     this.openingUaDialog = true;
-    this.uaDraft = this.customUa;
+    this.uaDraft = '';
+    this.uaTitleDraft = '';
     this.problem = '';
     this.panel = '';
     try {
@@ -5300,7 +5366,10 @@ export struct Browser {
   @Builder
   customUaEditor() {
     Column({ space: 10 }) {
-      Text('自定义 UA').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+      Text('添加自定义 UA').fontSize(18).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
+      TextInput({ placeholder: '标题（可选）', text: this.uaTitleDraft }).width('100%').maxLength(20)
+        .fontColor(this.palette().text).backgroundColor(this.palette().background)
+        .onChange(value => { this.uaTitleDraft = value; });
       TextArea({ placeholder: 'Mozilla/5.0 …', text: this.uaDraft }).width('100%').height(84).maxLength(512)
         .fontColor(this.palette().text).backgroundColor(this.palette().background)
         .onChange(value => { this.uaDraft = value; this.problem = ''; });
@@ -5310,9 +5379,9 @@ export struct Browser {
       Row({ space: 8 }) {
         Button('取消').height(44).layoutWeight(1).backgroundColor(Color.Transparent)
           .fontColor(this.palette().text).onClick(() => this.closeCustomUaEditor());
-        Button('应用 UA').height(44).layoutWeight(1).backgroundColor(this.palette().selected)
+        Button('添加并使用').height(44).layoutWeight(1).backgroundColor(this.palette().selected)
           .fontColor(this.palette().text).onClick(() => {
-            if (this.selectUserAgent('custom')) {
+            if (this.addCustomUa()) {
               this.closeCustomUaEditor();
             }
           });
@@ -5428,7 +5497,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.14',
+          detail: '1.8.1',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
