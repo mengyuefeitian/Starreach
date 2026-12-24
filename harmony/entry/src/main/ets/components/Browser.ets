@@ -25,7 +25,7 @@ import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
 import { expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
-import { GlassAction, GlassRoundButton, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
+import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
 import { WebPane } from './WebPane';
 import { SafeAreaBackdrop } from './SafeAreaBackdrop';
@@ -2654,7 +2654,7 @@ export struct Browser {
             .fontColor($r('sys.color.font_primary')).backgroundColor(Color.Transparent).defaultFocus(true)
             .enterKeyType(EnterKeyType.Search).onChange(value => { this.filter = value; });
         }.layoutWeight(1).height(48);
-        GlassRoundButton({ dark: this.palette() === dark, label: '关闭标签页搜索', symbol: $r('sys.symbol.xmark'),
+        GlassAction({ dark: this.palette() === dark, label: '关闭标签页搜索', symbol: $r('sys.symbol.xmark'),
           onTap: () => { this.tabSearchVisible = false; this.filter = ''; } });
       } else {
         Column() {
@@ -2662,7 +2662,7 @@ export struct Browser {
             this.tabModeSwitch();
           }
         }.layoutWeight(1).height(48);
-        GlassRoundButton({ dark: this.palette() === dark, label: '搜索标签页', symbol: $r('sys.symbol.magnifyingglass'),
+        GlassAction({ dark: this.palette() === dark, label: '搜索标签页', symbol: $r('sys.symbol.magnifyingglass'),
           onTap: () => { this.tabSearchVisible = true; } });
       }
     }.width('100%').height(TABS_HEADER_HEIGHT).padding({ left: 12, right: 12 })
@@ -3144,7 +3144,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.1',
+              detail: '1.7.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3409,7 +3409,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.1',
+              detail: '1.7.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4392,7 +4392,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.1')
+            Text('版本 1.7.2')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5307,7 +5307,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.1',
+          detail: '1.7.2',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

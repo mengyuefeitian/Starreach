@@ -33,11 +33,22 @@ test('immersive web chrome keeps the system top safe area', () => {
   assert.match(source('components/WebPane.ets'), /expandSafeArea\(\[SafeAreaType.SYSTEM\], this.fullscreen \?\s*\[SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM/)
 })
 
-test('glass icon controls use the native circle button type with equal dimensions', () => {
+test('glass icon controls are true circles on a light-effect Toggle', () => {
   const glass = source('components/GlassChrome.ets').split('export struct GlassAction')[1]
-  assert.match(glass, /Button\(\{ type: ButtonType\.Circle/)
+  assert.match(glass, /Toggle\(\{ type: ToggleType\.Button/)
   assert.match(glass, /\.width\(48\)\.height\(48\)/)
-  assert.doesNotMatch(glass, /\.borderRadius\(/)
+  assert.match(glass, /\.borderRadius\(24\)/)
+  assert.match(glass, /\.attributeModifier\(new GlassMaterial\(this\.dark\)\)/)
+})
+
+// border() without a radius resets the corners to the theme default (a squircle), so radius must be set after it.
+test('glass shapes set their radius after the border so round ends stay round', () => {
+  const blocks = source('components/GlassChrome.ets').split('export struct ').slice(1)
+    .filter(block => block.includes('Toggle({'))
+  assert.equal(blocks.length, 3)
+  for (const block of blocks) {
+    assert.ok(block.indexOf('.borderRadius(') > block.indexOf('.border('), block.split(' ')[0])
+  }
 })
 
 test('account profile requires Account Kit profile scope and matches the signed-in OpenID', () => {
@@ -75,10 +86,10 @@ test('tab overview floats light-effect glass controls over the scrolling tab gri
   const tabs = browser.slice(browser.indexOf('  tabModeButton('), browser.indexOf('  private accountAvatarChanged'))
   // System material only takes effect on Toggle containers, never on a plain Button.
   const round = source('components/GlassChrome.ets')
-    .split('export struct GlassRoundButton')[1].split('export struct')[0]
+    .split('export struct GlassAction')[1]
   assert.match(round, /Toggle\(\{ type: ToggleType\.Button/)
   assert.match(round, /\.attributeModifier\(new GlassMaterial\(this\.dark\)\)/)
-  assert.match(tabs, /GlassRoundButton\(\{[^}]*label: '搜索标签页'/)
+  assert.match(tabs, /GlassAction\(\{[^}]*label: '搜索标签页'/)
   assert.match(tabs, /GlassSurface\(\{[^}]*\}\) \{\s*this\.tabModeSwitch\(\)/)
   // The header is drawn after the grid, so cards scroll underneath it.
   assert.ok(tabs.indexOf('this.tabsHeader()') > tabs.indexOf('Grid(this.tabScroller)'))

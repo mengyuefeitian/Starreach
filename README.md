@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.7.1 (1000154)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.7.2 (1000155)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.7.2 (1000155)
+
+- 修复：圆形悬浮按钮改为正圆，胶囊和底部悬浮栏两端改为半圆；首页“添加”等圆形按钮补上光感材质。
 
 ### v1.7.1 (1000154)
 

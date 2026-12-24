@@ -36,7 +36,6 @@ export const settingsGlass = glass;
 export const navigationGlass = createGlass(uiMaterial.ImmersiveStyle.ULTRA_THIN);
 const navigationGlassLight = createGlass(uiMaterial.ImmersiveStyle.ULTRA_THIN, undefined, true);
 const navigationGlassDark = createGlass(uiMaterial.ImmersiveStyle.ULTRA_THIN, undefined, true);
-export const nativeGlass = glass !== undefined;
 
 export function navigationGlassFor(dark: boolean): uiMaterial.ImmersiveMaterial | undefined {
   return dark ? navigationGlassDark : navigationGlassLight;
@@ -53,24 +52,6 @@ export class GlassMaterial implements AttributeModifier<ToggleAttribute> {
     const material = navigationGlassFor(this.dark) ?? navigationGlass;
     if (material) {
       instance.systemMaterial(material);
-    }
-  }
-}
-
-export class GlassCircleMaterial implements AttributeModifier<ButtonAttribute> {
-  private dark: boolean;
-
-  constructor(dark: boolean) {
-    this.dark = dark;
-  }
-
-  applyNormalAttribute(instance: ButtonAttribute): void {
-    if (glass) {
-      instance.systemMaterial(glass);
-    } else {
-      instance.backgroundColor(this.dark ? '#B8121614' : '#DBFFFFFF');
-      instance.backdropBlur(26);
-      instance.border({ width: 1, color: this.dark ? '#2EFFFFFF' : '#14000000' });
     }
   }
 }

@@ -1,4 +1,5 @@
-import { GlassCircleMaterial, GlassMaterial, nativeGlass, navigationGlass } from '../model/ChromeMaterial';
+import { GlassMaterial, navigationGlass } from '../model/ChromeMaterial';
+import { lightIconFilter } from '../model/Theme';
 
 const material = new GlassMaterial();
 
@@ -13,10 +14,10 @@ export struct GlassSurface {
   emptyContent() {}
 
   build() {
-    Toggle({ type: ToggleType.Button, isOn: this.active }) {
+    Toggle({ type: ToggleType.Button, isOn: $$this.active }) {
       this.content();
     }
-      .width('100%').height('100%').padding(0).borderRadius(this.radius)
+      .width('100%').height('100%').padding(0)
       .selectedColor(Color.Transparent)
       .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#99182238' : '#CCF5F7FF')
       .backdropBlur(navigationGlass ? 0 : 32)
@@ -30,6 +31,7 @@ export struct GlassSurface {
         offsetX: 0,
         offsetY: 8
       })
+      .borderRadius(this.radius)
       .attributeModifier(new GlassMaterial(this.dark))
       .focusable(false)
       .accessibilityLevel('no')
@@ -47,9 +49,9 @@ export struct GlassToolbar {
   emptyContent() {}
 
   build() {
-    Toggle({ type: ToggleType.Button, isOn: this.active }) {
+    Toggle({ type: ToggleType.Button, isOn: $$this.active }) {
       this.content();
-    }.width('100%').height('100%').padding(0).borderRadius(29)
+    }.width('100%').height('100%').padding(0)
       .selectedColor(Color.Transparent)
       .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#BF12161A' : '#C2FFFFFF')
       .backdropBlur(navigationGlass ? 0 : 26)
@@ -63,43 +65,11 @@ export struct GlassToolbar {
         offsetX: 0,
         offsetY: 6
       })
+      .borderRadius(29)
       .attributeModifier(material)
       .focusable(false)
       .accessibilityLevel('no')
       .onChange(() => { this.active = false; });
-  }
-}
-
-// 圆形光感按钮：系统材质只在 Toggle(Button) 这类组件上生效，挂在普通 Button 上是空操作。
-@Component
-export struct GlassRoundButton {
-  @Prop dark: boolean = false;
-  @Prop label: string = '';
-  @Prop symbol: Resource = $r('sys.symbol.plus');
-  onTap: () => void = () => {};
-  @State private active: boolean = false;
-  @State private pressed: boolean = false;
-
-  build() {
-    Toggle({ type: ToggleType.Button, isOn: this.active }) {
-      SymbolGlyph(this.symbol).fontSize(22).fontColor([$r('sys.color.icon_primary')])
-        .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
-    }
-      .width(48).height(48).padding(0).borderRadius(24)
-      .selectedColor(Color.Transparent)
-      .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#B8121614' : '#DBFFFFFF')
-      .backdropBlur(navigationGlass ? 0 : 26)
-      .border(navigationGlass ? { width: 0, color: Color.Transparent } :
-        { width: 1, color: this.dark ? '#2EFFFFFF' : '#14000000' })
-      .attributeModifier(new GlassMaterial(this.dark))
-      .animation({ duration: 120, curve: Curve.EaseOut })
-      .scale({ x: this.pressed ? 0.94 : 1, y: this.pressed ? 0.94 : 1 })
-      .accessibilityText(this.label)
-      .accessibilityRole(AccessibilityRoleType.BUTTON)
-      .onChange(() => { this.active = false; })
-      .onTouch(event => { this.pressed = event.type === TouchType.Down ||
-        (this.pressed && event.type === TouchType.Move); })
-      .onClick(() => this.onTap());
   }
 }
 
@@ -114,6 +84,7 @@ export struct GlassSymbol {
   }
 }
 
+// 圆形光感按钮：系统材质只在 Toggle(Button) 这类组件上生效，挂在普通 Button 上是空操作。
 @Component
 export struct GlassAction {
   @Prop dark: boolean = false;
@@ -121,21 +92,33 @@ export struct GlassAction {
   @Prop icon: Resource = $r('app.media.ic_plus');
   @Prop symbol?: Resource;
   onTap: () => void = () => {};
+  @State private active: boolean = false;
   @State private pressed: boolean = false;
 
   build() {
-    Button({ type: ButtonType.Circle, stateEffect: !nativeGlass, buttonStyle: ButtonStyleMode.NORMAL }) {
+    Toggle({ type: ToggleType.Button, isOn: $$this.active }) {
       if (this.symbol) {
         SymbolGlyph(this.symbol).fontSize(22).fontColor([$r('sys.color.icon_primary')])
           .renderingStrategy(SymbolRenderingStrategy.SINGLE).accessibilityLevel('no');
       } else {
-        Image(this.icon).width(22).height(22).accessibilityLevel('no');
+        Image(this.icon).width(22).height(22).colorFilter(this.dark ? lightIconFilter : undefined)
+          .accessibilityLevel('no');
       }
-    }.width(48).height(48).padding(0)
-      .attributeModifier(new GlassCircleMaterial(this.dark))
+    }
+      .width(48).height(48).padding(0)
+      .selectedColor(Color.Transparent)
+      .backgroundColor(navigationGlass ? Color.Transparent : this.dark ? '#B8121614' : '#DBFFFFFF')
+      .backdropBlur(navigationGlass ? 0 : 26)
+      .border(navigationGlass ? { width: 0, color: Color.Transparent } :
+        { width: 1, color: this.dark ? '#2EFFFFFF' : '#14000000' })
+      // 必须写在 border 之后：不带 radius 的 border 会把圆角重置成主题默认值（方圆形）。
+      .borderRadius(24)
+      .attributeModifier(new GlassMaterial(this.dark))
       .animation({ duration: 120, curve: Curve.EaseOut })
       .scale({ x: this.pressed ? 0.94 : 1, y: this.pressed ? 0.94 : 1 })
       .accessibilityText(this.label)
+      .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .onChange(() => { this.active = false; })
       .onTouch(event => { this.pressed = event.type === TouchType.Down ||
         (this.pressed && event.type === TouchType.Move); })
       .onClick(() => this.onTap());
