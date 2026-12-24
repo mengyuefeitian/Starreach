@@ -17,7 +17,7 @@ import { webview } from '@kit.ArkWeb';
 import { window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
-import { pasteboard } from '@kit.BasicServicesKit';
+import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { url, util } from '@kit.ArkTS';
 import { BrowserData, BrowserTab, PageRecord, Shortcut, shortcuts } from '../model/BrowserData';
 import { isWebAddress, resolveAddress } from '../model/BrowserPolicy';
@@ -60,8 +60,8 @@ const HOME_HERO_SHADE = '#0B1B55';
 const WEB_CHROME_ANIMATION_MS = 250;
 // 标签页顶部悬浮控件占用的高度，列表用同样的起始偏移让首行不被挡住
 const TABS_HEADER_HEIGHT = 60;
-// 宽屏顶部：标签行 48 + 工具行 56，左侧 logo 方块占满两行
-const WIDE_CHROME_HEIGHT = 104;
+// 平板顶部标签行高度，左上角 logo 方块与它等高
+const WIDE_TAB_ROW_HEIGHT = 48;
 
 const destinations: Destination[] = [
   new Destination('home', 'home', '首页'), new Destination('tabs', 'tabs', '标签页'),
@@ -125,7 +125,8 @@ export struct Browser {
   private viewportY: number = 0;
   @State private recommendations: boolean = true;
   @State private forceDarkWeb: boolean = false;
-  @State private wide: boolean = false;
+  // 平板布局按设备类型判断，不看窗口宽度
+  @State private wide: boolean = deviceInfo.deviceType === 'tablet';
   @State private screen: string = 'home';
   @State private passwordMode: string = 'local';
   // 网页里正聚焦的可填充输入框
@@ -2156,16 +2157,9 @@ export struct Browser {
   }
 
   @Builder
-  navItem(item: Destination, vertical: boolean, onGlass: boolean = false, forceDark: boolean = false) {
+  navItem(item: Destination, onGlass: boolean = false, forceDark: boolean = false) {
     Button({ type: onGlass ? ButtonType.Capsule : ButtonType.Normal, stateEffect: true }) {
-      if (vertical) {
-        Row({ space: 12 }) {
-          this.navigationIcon(item, 21, forceDark);
-          Text(item.title).fontSize(14)
-            .fontWeight(this.screen === item.view ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(forceDark ? '#F1F5F9' : this.palette().text);
-        }.width('100%').padding({ left: 12 });
-      } else if (onGlass) {
+      if (onGlass) {
         Column({ space: 3 }) {
           this.floatingNavGlyph(item, this.screen === item.view, this.floatingNavTint(this.screen === item.view, forceDark));
           Text(item.title).fontSize(10)
@@ -2180,7 +2174,7 @@ export struct Browser {
             .fontColor(this.palette().text);
         };
       }
-    }.width(vertical ? '100%' : undefined).layoutWeight(vertical ? 0 : 1).height(vertical ? 48 : (onGlass ? 50 : 54))
+    }.layoutWeight(1).height(onGlass ? 50 : 54)
       .borderRadius(onGlass ? 25 : 12)
       .backgroundColor(onGlass ? Color.Transparent : (this.screen === item.view ? this.palette().selected : Color.Transparent))
       .accessibilityText(item.view === 'tabs' ? '标签页，' + this.tabCount() + ' 个' : item.title)
@@ -2336,26 +2330,28 @@ export struct Browser {
 
   @Builder
   wideChrome() {
-    Row({ space: 8 }) {
-      Stack() {
-        Image($r('app.media.home_brand')).width(64).height(54).objectFit(ImageFit.Contain).accessibilityText('星域');
-      }.width(WIDE_CHROME_HEIGHT).height(WIDE_CHROME_HEIGHT).borderRadius(18)
-        .backgroundColor(this.palette().surface);
-      Column() {
-        this.desktopTabs();
-        Row({ space: 2 }) {
-          this.homeButton();
-          this.historyControls();
-          LoadAction({ progress: this.selected().progress, attached: this.selected().attached,
-            dark: this.palette() === dark, onTap: () => this.navigate('refresh') });
-          this.bookmarkButton();
-          Row() {
-            this.addressBar();
-          }.layoutWeight(1).padding({ left: 6, right: 6 });
-          this.moreButton();
-        }.width('100%').height(56);
-      }.layoutWeight(1);
-    }.width('100%').height(WIDE_CHROME_HEIGHT);
+    Column() {
+      Row({ space: 8 }) {
+        Stack() {
+          Image($r('app.media.home_brand')).width(36).height(32).objectFit(ImageFit.Contain).accessibilityText('星域');
+        }.width(WIDE_TAB_ROW_HEIGHT).height(WIDE_TAB_ROW_HEIGHT).borderRadius(12)
+          .backgroundColor(this.palette().surface);
+        Row() {
+          this.desktopTabs();
+        }.layoutWeight(1);
+      }.width('100%').height(WIDE_TAB_ROW_HEIGHT);
+      Row({ space: 2 }) {
+        this.homeButton();
+        this.historyControls();
+        LoadAction({ progress: this.selected().progress, attached: this.selected().attached,
+          dark: this.palette() === dark, onTap: () => this.navigate('refresh') });
+        this.bookmarkButton();
+        Row() {
+          this.addressBar();
+        }.layoutWeight(1).padding({ left: 6, right: 6 });
+        this.moreButton();
+      }.width('100%').height(56);
+    }.width('100%');
   }
 
   @Builder
@@ -2494,10 +2490,10 @@ export struct Browser {
             Column({ space: 8 }) {
               Text('快捷功能').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text).width('100%');
               Row() {
-                this.navItem(new Destination('profile', 'user', '我的'), false);
-                this.navItem(new Destination('downloads', 'download', '下载'), false);
-                this.navItem(new Destination('privacy', 'shield', '隐私'), false);
-                this.navItem(new Destination('settings', 'settings', '设置'), false);
+                this.navItem(new Destination('profile', 'user', '我的'));
+                this.navItem(new Destination('downloads', 'download', '下载'));
+                this.navItem(new Destination('privacy', 'shield', '隐私'));
+                this.navItem(new Destination('settings', 'settings', '设置'));
               }.width('100%');
             }.width('100%').padding(12).backgroundColor(this.palette().surface).borderRadius(18);
           }
@@ -3189,7 +3185,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.6',
+              detail: '1.7.9',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3454,7 +3450,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.6',
+              detail: '1.7.9',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4437,7 +4433,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.6')
+            Text('版本 1.7.9')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4458,7 +4454,7 @@ export struct Browser {
             this.aboutInfoRow('应用包名', 'com.starreach.app');
             Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
               .margin({ left: 16, right: 16 });
-            this.aboutInfoRow('适配形态', '手机 / 平板（840vp 断点）');
+            this.aboutInfoRow('适配形态', '手机 / 平板（按设备类型）');
           }
           .width('100%')
           .borderRadius(20)
@@ -4809,16 +4805,6 @@ export struct Browser {
     } else {
       this.secondaryPage();
     }
-  }
-
-  @Builder
-  sidebar() {
-    Column({ space: 5 }) {
-      ForEach(destinations, (item: Destination) => { this.navItem(item, true); }, (item: Destination) => item.view);
-      this.navItem(new Destination('downloads', 'download', '下载'), true);
-      this.navItem(new Destination('settings', 'settings', '设置'), true);
-      Blank();
-    }.height('100%').width(190).padding({ left: 10, right: 10, top: 10, bottom: 10 + this.navInset() }).backgroundColor(this.palette().toolbar);
   }
 
   @Builder
@@ -5352,7 +5338,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.6',
+          detail: '1.7.9',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5598,7 +5584,7 @@ export struct Browser {
       GlassSurface({ dark: this.incognitoHomeActive() || this.palette() === dark }) {
         Row({ space: 2 }) {
           ForEach(destinations, (item: Destination) => {
-            this.navItem(item, false, true, this.incognitoHomeActive());
+            this.navItem(item, true, this.incognitoHomeActive());
           }, (item: Destination) => item.view);
         }.width('100%').height('100%').padding({ left: 10, right: 10 }).alignItems(VerticalAlign.Center);
       };
@@ -5622,9 +5608,6 @@ export struct Browser {
           Blank().height(this.webTopInset());
         }
         Row() {
-          if (this.wide && this.screen !== 'web' && this.screen !== 'tabs' && this.screen !== 'home') {
-            this.sidebar();
-          }
           Stack({ alignContent: Alignment.Top }) {
             ForEach(this.tabs.filter(tab => tab.source), (tab: BrowserTab) => {
               WebPane({ tab: tab, fullscreen: this.fullscreenTab === tab.id, pageDark: this.palette() === dark, forceDark: this.forceDarkWeb && this.palette() === dark,
@@ -5824,7 +5807,6 @@ export struct Browser {
         this.viewportHeight = Number(newArea.height);
         this.viewportX = Number(newArea.globalPosition.x);
         this.viewportY = Number(newArea.globalPosition.y);
-        this.wide = this.viewportWidth >= 840;
       });
   }
 }
