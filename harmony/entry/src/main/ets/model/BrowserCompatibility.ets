@@ -54,6 +54,18 @@ export function removeUserAgent(list: CustomUserAgent[], ua: string): CustomUser
   return list.filter(item => item.ua !== ua);
 }
 
+/** 原位修改；UA 无效、与另一项重复或原项不存在时原样返回传入的列表。 */
+export function editUserAgent(list: CustomUserAgent[], previous: string, title: string,
+  ua: string): CustomUserAgent[] {
+  const value = cleanUserAgent(ua);
+  const current = list.find(item => item.ua === previous);
+  if (!value || !current || (value !== previous && list.some(item => item.ua === value))) {
+    return list;
+  }
+  const entry: CustomUserAgent = { title: title.trim().slice(0, MAX_USER_AGENT_TITLE) || current.title, ua: value };
+  return list.map(item => item.ua === previous ? entry : item);
+}
+
 /** raw 为空表示还没有列表，把旧版保存的单个自定义 UA 迁进来。 */
 export function parseUserAgentList(raw: string, legacy: string): CustomUserAgent[] {
   const migrated = addUserAgent([], '', legacy);
@@ -127,6 +139,22 @@ export function unbindHost(list: HostUserAgent[], host: string): HostUserAgent[]
 
 export function unbindUserAgent(list: HostUserAgent[], ua: string): HostUserAgent[] {
   return list.filter(item => item.profile !== 'custom' || item.ua !== ua);
+}
+
+/** 自定义 UA 改了内容后，绑定它的网站跟着改。 */
+export function rebindUserAgent(list: HostUserAgent[], previous: string, ua: string): HostUserAgent[] {
+  return list.map((item): HostUserAgent => item.profile === 'custom' && item.ua === previous ?
+    { host: item.host, profile: item.profile, ua } : item);
+}
+
+/** 修改一条绑定，可以连域名一起改；新值无效时原样返回传入的列表。 */
+export function replaceHostBinding(list: HostUserAgent[], previous: string, input: string, profile: string,
+  ua: string): HostUserAgent[] {
+  const host = normalizeHost(input);
+  const merged = list.filter(item => item.host === previous || item.host !== host)
+    .map((item): HostUserAgent => item.host === previous ? { host, profile: item.profile, ua: item.ua } : item);
+  const next = bindHostUserAgent(merged, input, profile, ua);
+  return next === merged ? list : next;
 }
 
 /** 返回新列表；域名或 UA 无效、数量已满时原样返回传入的列表。 */

@@ -50,7 +50,7 @@ test('bindings are applied before the session loads and reachable from the UA po
   const browser = source('components/Browser.ets')
   assert.match(browser, /setUserAgentForHosts\(item\.ua, item\.hosts\)/)
   assert.ok(browser.indexOf('this.restoreHostUserAgents()') < browser.indexOf('this.restoreSession()'))
-  assert.match(browser, /'为此网站设置 UA' : '按域名设置 UA', false/)
+  assert.match(browser, /screen === 'web'\) \{\s*this\.settingsPopupChoice\('为此网站设置 UA'/)
   assert.match(browser.split('  private removeCustomUa(')[1].slice(0, 800), /unbindUserAgent/)
   assert.match(source('components/HostUserAgentEditor.ets'), /同一域名会覆盖/)
 })
