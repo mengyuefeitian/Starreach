@@ -11,7 +11,7 @@ import { LoadAction, LoadIndicator } from './LoadIndicator';
 import { CompactCheckRow } from './CompactCheckRow';
 import { PreferenceChoice } from './PreferenceChoice';
 import {
-  addUserAgent, cleanUserAgent, CustomUserAgent, parseUserAgentList, removeUserAgent, userAgentFor
+  addUserAgent, cleanUserAgent, CustomUserAgent, externalAppName, parseUserAgentList, removeUserAgent, userAgentFor
 } from '../model/BrowserCompatibility';
 import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
@@ -55,6 +55,11 @@ class Destination {
 }
 const WEB_TOOLBAR_HEIGHT = 58;
 const WEB_TOOLBAR_MARGIN = 4;
+
+interface ExternalLink {
+  tabId: number;
+  address: string;
+}
 const HIDDEN_GLASS_OPACITY = 0.01;
 // 首页向上滚：按钮快碰到状态栏时垫一条底色，滚过壁纸后换成页面底色
 const HOME_SCROLL_COVER = 8;
@@ -117,6 +122,7 @@ export struct Browser {
   @State private uaDraft: string = '';
   @State private uaTitleDraft: string = '';
   @State private uaList: CustomUserAgent[] = [];
+  @State private externalLink: ExternalLink | undefined = undefined;
   private uaDialogId: number = -1;
   private openingUaDialog: boolean = false;
   @State private linkAddress: string = '';
@@ -636,8 +642,30 @@ export struct Browser {
     this.popupBurstTimestamps.set(sourceKey, list);
   }
 
+  private askExternalApp(tab: BrowserTab, address: string): void {
+    if (this.active === tab.id && this.screen === 'web') {
+      this.externalLink = { tabId: tab.id, address };
+    }
+  }
+
+  private openExternalLink(address: string): void {
+    this.externalLink = undefined;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    const failed = () => this.toast('没有可以打开此链接的应用');
+    try {
+      context?.openLink(address).catch(failed);
+    } catch {
+      failed();
+    }
+  }
+
   private openSiteWindow(source: BrowserTab, event: OnWindowNewEvent, committed: string): void {
     const target = event.targetUrl || 'about:blank';
+    if (event.isUserTrigger && externalAppName(target)) {
+      event.handler.setWebController(null);
+      this.askExternalApp(source, target);
+      return;
+    }
     if (this.active !== source.id || this.screen !== 'web' ||
       (!isWebAddress(target) && !(event.isUserTrigger && target === 'about:blank'))) {
       event.handler.setWebController(null);
@@ -3280,7 +3308,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.8.1',
+              detail: '1.8.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3544,7 +3572,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.8.1',
+              detail: '1.8.2',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4527,7 +4555,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.8.1')
+            Text('版本 1.8.2')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5497,7 +5525,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.8.1',
+          detail: '1.8.2',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -5738,6 +5766,25 @@ export struct Browser {
   }
 
   @Builder
+  externalAppPrompt(address: string) {
+    Row({ space: 8 }) {
+      Column({ space: 2 }) {
+        Text('此网站请求打开 App').fontSize(15).fontWeight(FontWeight.Medium).fontColor(this.palette().text);
+        Text(externalAppName(address)).fontSize(13).fontColor(this.palette().secondary);
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+      Button('打开').height(40).backgroundColor(this.palette().selected).fontColor(this.palette().text)
+        .onClick(() => this.openExternalLink(address));
+      Button({ type: ButtonType.Circle }) {
+        SymbolGlyph($r('sys.symbol.xmark')).fontSize(16).fontColor([this.palette().secondary]);
+      }.width(40).height(40).backgroundColor(Color.Transparent).accessibilityText('关闭')
+        .onClick(() => { this.externalLink = undefined; });
+    }.width('94%').constraintSize({ maxWidth: 460 }).padding({ left: 16, right: 8, top: 10, bottom: 10 })
+      .borderRadius(20).backgroundColor(this.palette().surface)
+      .shadow({ radius: 16, color: '#33000000', offsetY: 4 })
+      .margin({ bottom: this.wide ? 24 : WEB_TOOLBAR_MARGIN + WEB_TOOLBAR_HEIGHT + 12 });
+  }
+
+  @Builder
   floatingNavigation() {
     Stack() {
       GlassSurface({ dark: this.incognitoHomeActive() || this.palette() === dark }) {
@@ -5798,6 +5845,7 @@ export struct Browser {
                 onPopupBlocked: (item, address) => this.recordBlockStat(item, address, 'popups', 1),
                 onNewWindow: (item, event, committed) => this.openSiteWindow(item, event, committed),
                 onWindowExit: item => this.closeTab(item),
+                onExternalApp: (item, address) => this.askExternalApp(item, address),
                 genericAdSlots: this.hasAdRule('easylist') && !this.hasAdRule('acceptable'),
                 supplementalAdSlots: this.hasAdRule('local'),
                 activePage: this.screen === 'web' && tab.id === this.active,
@@ -5818,6 +5866,9 @@ export struct Browser {
                 onFullscreenEnter: (item, handler) => this.enterWebFullscreen(item, handler),
                 onFullscreenExit: item => this.finishWebFullscreen(item.id),
                 onNavigating: item => {
+                  if (this.externalLink?.tabId === item.id) {
+                    this.externalLink = undefined;
+                  }
                   if (item.id === this.active) {
                     this.exitWebFullscreen();
                     this.resetChrome();
@@ -5885,6 +5936,10 @@ export struct Browser {
             .enabled(!(this.chromeHidden && !this.selected().error))
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }
+      }
+      if (this.externalLink && this.externalLink.tabId === this.active && this.screen === 'web' &&
+        this.fullscreenTab === 0 && !this.panel) {
+        this.externalAppPrompt(this.externalLink.address);
       }
       PasswordLayer({
         mode: this.passwordMode,

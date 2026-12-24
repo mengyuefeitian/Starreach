@@ -1,7 +1,7 @@
 import { blockSiteNavigation } from '../model/SitePermissions';
 import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
 import { shouldAcceptAdBlockReport } from '../model/AdBlockStats';
-import { isChallengeHttpError, shouldDisplayHttpError, transientErrorDelayMs } from '../model/BrowserCompatibility';
+import { isChallengeHttpError, shouldDisplayHttpError, transientErrorDelayMs, externalAppName } from '../model/BrowserCompatibility';
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
@@ -52,6 +52,7 @@ export struct WebPane {
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
+  onExternalApp: (tab: BrowserTab, address: string) => void = () => {};
   @Prop passwordMode: string = 'local';
   onPasswordSubmit: (tab: BrowserTab, origin: string, submitted: Submitted) => void = () => {};
   onPasswordField: (tabId: number, field: Field | undefined) => void = () => {};
@@ -97,6 +98,10 @@ export struct WebPane {
     }
     const destination = request.getRequestUrl();
     if (!isWebAddress(destination)) {
+      // 网页本身打不开这类链接；用户点出来的才询问是否交给其他应用
+      if (request.isRequestGesture() && externalAppName(destination)) {
+        this.onExternalApp(this.tab, destination);
+      }
       return !(this.tab.pendingWindow && destination === 'about:blank');
     }
     const source = this.committedAddress;

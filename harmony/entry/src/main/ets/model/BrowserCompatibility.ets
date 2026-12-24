@@ -5,6 +5,20 @@ export function cleanUserAgent(value: string): string {
   return value.trim();
 }
 
+// 网页内部协议和能读本地内容、执行脚本的协议，一律不交给系统
+const INTERNAL_SCHEMES: string[] = ['http', 'https', 'about', 'javascript', 'data', 'file', 'blob', 'content',
+  'resource', 'chrome', 'arkweb', 'view-source', 'ws', 'wss', 'intent'];
+
+/** 链接要交给其他应用时返回用于提示的应用名称，否则返回空串。 */
+export function externalAppName(address: string): string {
+  const match = address.match(/^([a-z][a-z0-9+.-]*):/i);
+  const scheme = match ? match[1].toLowerCase() : '';
+  if (!scheme || INTERNAL_SCHEMES.includes(scheme)) {
+    return '';
+  }
+  return scheme === 'store' ? '应用市场' : scheme === 'tel' ? '电话' : scheme === 'mailto' ? '邮件' : '其他应用';
+}
+
 export interface CustomUserAgent {
   title: string;
   ua: string;
