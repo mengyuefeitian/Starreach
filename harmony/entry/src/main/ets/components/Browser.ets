@@ -3233,7 +3233,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.11',
+              detail: '1.7.12',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3498,7 +3498,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.7.11',
+              detail: '1.7.12',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4481,7 +4481,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.7.11')
+            Text('版本 1.7.12')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4937,7 +4937,9 @@ export struct Browser {
             .fontColor(this.palette().text)
             .placeholderColor(this.palette().secondary)
             .backgroundColor(Color.Transparent)
-            .defaultFocus(true)
+            // defaultFocus 只在页面首次显示时生效，搜索层要自己请求焦点才会弹键盘
+            .id('search-input')
+            .onAppear(() => { this.getUIContext().getFocusController().requestFocus('search-input'); })
             .enterKeyType(EnterKeyType.Go)
             .onChange(value => { this.query = value; this.problem = ''; })
             .onSubmit(() => this.go(this.query));
@@ -5421,7 +5423,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.7.11',
+          detail: '1.7.12',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

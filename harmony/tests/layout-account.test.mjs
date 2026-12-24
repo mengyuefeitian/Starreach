@@ -173,3 +173,9 @@ test('tablet chrome ignores the keyboard and the suggestion list follows the add
   const navigate = browser.split('  private navigate(command: string): boolean {')[1].split('\n  private ')[0]
   assert.match(navigate, /if \(this\.inlineSearch\(\)\) \{\s*this\.panel = '';/)
 })
+
+test('the phone search page focuses its input when it appears so the keyboard opens', () => {
+  const overlay = source('components/Browser.ets').split('  searchOverlay() {')[1].split('\n  private copyCurrentAddress')[0]
+  assert.match(overlay, /\.id\('search-input'\)/)
+  assert.match(overlay, /\.onAppear\(\(\) => \{ this\.getUIContext\(\)\.getFocusController\(\)\.requestFocus\('search-input'\); \}\)/)
+})
