@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.9.1 (1000166)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.9.4 (1000167)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,12 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.9.4 (1000167)
+
+- 修复：在无法单独绑定的网站（如 IPv6 地址、带下划线的域名）上会打开全部域名的管理框，现在改为提示暂不支持。
+- 修复：按域名绑定保存失败时显示真实原因。
+- 修复：单条损坏的绑定记录不再导致其余绑定丢失。
 
 ### v1.9.1 (1000166)
 

@@ -144,12 +144,26 @@ export function bindHostUserAgent(list: HostUserAgent[], input: string, profile:
   return list.length >= MAX_HOST_BINDINGS ? list : list.concat([entry]);
 }
 
+/** 保存失败时给用户看的原因。 */
+export function hostBindingProblem(list: HostUserAgent[], input: string): string {
+  const host = normalizeHost(input);
+  if (!host) {
+    return '请输入一个域名，例如 appgallery.huawei.com';
+  }
+  if (list.length >= MAX_HOST_BINDINGS && !list.some(item => item.host === host)) {
+    return `最多绑定 ${MAX_HOST_BINDINGS} 个域名，请先解除不用的`;
+  }
+  return '当前无法保存';
+}
+
 export function parseHostUserAgents(raw: string): HostUserAgent[] {
   try {
     const stored = JSON.parse(raw) as HostUserAgent[];
     let list: HostUserAgent[] = [];
     for (const item of stored) {
-      list = bindHostUserAgent(list, item?.host ?? '', item?.profile ?? '', item?.ua ?? '');
+      if (typeof item?.host === 'string' && typeof item.profile === 'string' && typeof item.ua === 'string') {
+        list = bindHostUserAgent(list, item.host, item.profile, item.ua);
+      }
     }
     return list;
   } catch {

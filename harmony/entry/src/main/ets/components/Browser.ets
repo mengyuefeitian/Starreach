@@ -3390,7 +3390,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.9.1',
+              detail: '1.9.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3654,7 +3654,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.9.1',
+              detail: '1.9.4',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4637,7 +4637,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.9.1')
+            Text('版本 1.9.4')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5440,6 +5440,11 @@ export struct Browser {
   }
 
   private async openUaDialog(byHost: boolean): Promise<void> {
+    // 编辑框用空域名表示“从设置打开”，网页上识别不出域名时不能落到那里
+    if (byHost && this.screen === 'web' && !normalizeHost(this.selected().address)) {
+      this.toast('此网站暂不支持单独设置 UA');
+      return;
+    }
     if (this.openingUaDialog || this.uaDialogId >= 0) {
       return;
     }
@@ -5622,7 +5627,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.9.1',
+          detail: '1.9.4',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

@@ -1,4 +1,4 @@
-import { HostUserAgent } from '../model/BrowserCompatibility';
+import { HostUserAgent, hostBindingProblem } from '../model/BrowserCompatibility';
 import { Palette } from '../model/Theme';
 
 export interface UserAgentChoice {
@@ -42,7 +42,7 @@ export struct HostUserAgentEditor {
 
   private bind(): void {
     if (!this.onBind(this.siteHost || this.host, this.choices[this.selected])) {
-      this.problem = this.siteHost ? '当前无法保存' : '请输入一个域名，例如 appgallery.huawei.com';
+      this.problem = hostBindingProblem(this.bindings, this.siteHost || this.host);
       return;
     }
     this.onClose();

@@ -66,3 +66,27 @@ test('on a web page only that site is set; saving closes; typing a domain is onl
   assert.match(bind, /this\.onClose\(\)/)
   assert.match(source('components/Browser.ets'), /siteHost: this\.screen === 'web' \? normalizeHost\(this\.selected\(\)\.address\) : ''/)
 })
+
+test('a web page whose host cannot be bound never opens the all-domains editor', () => {
+  const open = source('components/Browser.ets').split('private async openUaDialog(')[1].split('builder:')[0]
+  assert.match(open, /byHost && this\.screen === 'web' && !normalizeHost\(this\.selected\(\)\.address\)/)
+  assert.match(open, /此网站暂不支持单独设置 UA[\s\S]*return;/)
+})
+
+test('a failed save names the real reason', async () => {
+  const { hostBindingProblem, bindHostUserAgent } = await compat()
+  let full = []
+  for (let i = 0; i < 200; i++) full = bindHostUserAgent(full, `h${i}.com`, 'chrome', '')
+  assert.match(hostBindingProblem([], 'bad host'), /请输入一个域名/)
+  assert.match(hostBindingProblem(full, 'new.com'), /最多绑定 200 个域名/)
+  assert.equal(hostBindingProblem(full, 'h0.com'), '当前无法保存')
+  assert.equal(hostBindingProblem([], 'a.com'), '当前无法保存')
+  assert.match(source('components/HostUserAgentEditor.ets'), /hostBindingProblem\(this\.bindings, this\.siteHost \|\| this\.host\)/)
+})
+
+test('one malformed stored entry does not discard the other bindings', async () => {
+  const { parseHostUserAgents } = await compat()
+  const good = { host: 'a.com', profile: 'chrome', ua: '' }
+  const raw = JSON.stringify([good, { host: 5, profile: 'chrome', ua: '' }, { host: 'b.com', profile: 'custom', ua: 7 }, null])
+  assert.deepEqual(parseHostUserAgents(raw), [good])
+})
