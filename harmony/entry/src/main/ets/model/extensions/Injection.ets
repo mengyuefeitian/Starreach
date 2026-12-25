@@ -1,0 +1,243 @@
+// 生成注入网页的脚本。系统没有隔离环境，扩展脚本和网页脚本在同一个环境里，所以假定网页有敌意。
+//
+// 每个扩展一段脚本，用 runJavaScriptOnDocumentStart 注入，scriptRules 为 ['*']：是否运行由脚本按网址判断，
+// 因为系统的规则不支持路径和排除，而且一条写错就全部失效。
+//
+// 垫片（shim.js）的约定：
+// - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, modulePassword }。
+// - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
+// - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
+// - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
+// - moduleName、modulePassword 由原生侧为每次握手随机生成（字母开头的字母、数字、下划线），
+//   并用 modulePrologue 生成一次性模块地址的开头一行，见 Resources.ets 的 ModuleUrls。
+//
+// 已知限制：
+// - 某个文件有语法错误时，本扩展的页面脚本全部不运行，不影响其他扩展。网页 CSP 禁止 eval，无法逐个文件隔离。
+// - 同一条目的文件共享 var 和普通 function，但不共享 let、const、class、async function 和生成器函数；不同条目之间只共享写到 window 上的内容。
+// - 多个文件的条目里，文件开头的 'use strict' 不生效。
+// - ISOLATED 脚本读取没有声明的名字得到 undefined，不抛 ReferenceError。import() 的模块里，没写 window. 的名字直接取自网页。
+// - 非严格模式的函数直接调用时 this 是网页真正的 window，this.x = 1 会写到网页；window.f = 函数之后直接调用 f()，this 不等于 window。
+// - 需要真正 window 的原生接口不接受代理，例如 new MouseEvent('click', { view: window })。
+// - document.defaultView、event.view 和主页面里的 event.source 是真正的 window，与 window 比较为 false；window.onxxx = f 只存在扩展这边，不会触发，要用 addEventListener。
+// - MAIN 脚本的顶层 var 和 function 不会成为网页的全局变量。
+// - 样式用 adoptedStyleSheets，不受网页 CSP 限制；网页可以移除它，@import 不生效，
+//   相对地址按网页地址解析，__MSG_@@extension_id__ 不替换。
+import type { ContentScript, SitePattern } from './MatchPattern'
+
+// js、css 是文件内容，顺序与 script.js、script.css 相同
+export interface InjectionSource {
+  script: ContentScript
+  js: string[]
+  css: string[]
+}
+
+interface Rule {
+  matches: SitePattern[]
+  excludeMatches: SitePattern[]
+  includeGlobs: string[]
+  excludeGlobs: string[]
+  allFrames: boolean
+  runAt: string
+  main: boolean
+  scripted: boolean
+  css: string[]
+}
+
+const SECRET = /^[A-Za-z0-9]{16,64}$/
+const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+const PASSWORD = /^[A-Za-z0-9_-]{16,64}$/
+
+// 网页脚本开始运行之后才执行的代码（代理、延后的脚本）只能用这里先保存的函数和语法本身，
+// 不能调用 Array、Map、Function 原型上的方法，网页可能已经改写它们。
+const CORE = `(key, rules, shim) => {
+'use strict';
+const W = window, D = W.document, L = W.location, isTop = W === W.top;
+const apply = Reflect.apply, getValue = Reflect.get, setValue = Reflect.set, define = Reflect.defineProperty;
+const describe = Reflect.getOwnPropertyDescriptor, keysOf = Reflect.ownKeys, protoOf = Reflect.getPrototypeOf, remove = Reflect.deleteProperty;
+const unscopables = Symbol.unscopables, Proxy0 = Proxy, listen = W.addEventListener, unlisten = W.removeEventListener;
+const hasOwn = Object.prototype.hasOwnProperty, isEnumerable = Object.prototype.propertyIsEnumerable, valueOf0 = Object.prototype.valueOf;
+const later = W.setTimeout, output = console, error = console.error;
+const wrapped = new WeakMap(), getWrapped = wrapped.get, setWrapped = wrapped.set;
+const report = e => { try { apply(error, output, ['[extension]', e]) } catch {} };
+
+const scheme = L.protocol === 'https:' ? 'https' : L.protocol === 'http:' ? 'http' : '';
+const host = scheme && L.hostname.replace(/[.]$/, ''), port = scheme && (L.port || (scheme === 'https' ? '443' : '80'));
+const path = scheme && L.pathname + L.search, href = L.href;
+const isAddress = host[0] === '[' || /(^|[.])[0-9]+$/.test(host);
+const glob = (g, text) => {
+  let at = 0, star = -1, resume = 0, next = 0;
+  while (next < text.length) {
+    if (g[at] === '*') { star = at++; resume = next }
+    else if (at < g.length && g[at] === text[next]) { at++; next++ }
+    else if (star >= 0) { at = star + 1; next = ++resume }
+    else return false;
+  }
+  while (g[at] === '*') at++;
+  return at === g.length;
+};
+const matches = p => (p.scheme === '*' || p.scheme === scheme) && (p.port === '*' || p.port === port) &&
+  (p.subdomains ? !isAddress && (host === p.host || host.endsWith('.' + p.host)) : p.host === '*' || p.host === host) &&
+  (glob(p.path, path) || p.path === path + '/*');
+const active = rules.map(r => scheme !== '' && (isTop || r.allFrames) && r.matches.some(matches) && !r.excludeMatches.some(matches) &&
+  (r.includeGlobs.length === 0 || r.includeGlobs.some(g => glob(g, href))) && !r.excludeGlobs.some(g => glob(g, href)));
+
+// 不用 new 也常被直接调用的内置函数：没被改写时原样返回，保持 x.constructor === Object 成立
+const callable = { __proto__: null };
+for (const k of ['Object', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'BigInt', 'Date', 'RegExp', 'Function', 'Error',
+  'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError']) callable[k] = W[k];
+
+// G 是扩展看到的 window：读取穿透到网页，写入留在 own。S 只用于 with，让没声明的名字也归扩展
+let G, S;
+const createScope = chrome => {
+  const own = { __proto__: null, chrome, browser: undefined };
+  const wrap = f => {
+    let p = apply(getWrapped, wrapped, [f]);
+    if (p === undefined) {
+      // 原生函数要求 this 是真正的 window；网页的函数也不能从 this 拿到代理。只有这三个查的是对象本身，要看扩展这边
+      const target = f === hasOwn || f === isEnumerable || f === valueOf0 ? G : W;
+      p = new Proxy0(f, { __proto__: null, apply: (t, self, args) => apply(t, self === G || self === S ? target : self, args) });
+      apply(setWrapped, wrapped, [f, p]);
+    }
+    return p;
+  };
+  const read = k => {
+    const v = W[k];
+    if (v === W) return G;
+    if (typeof v !== 'function') return v;
+    const isClass = typeof k === 'string' && k[0] >= 'A' && k[0] <= 'Z' && 'prototype' in v;
+    return isClass && (!(k in callable) || callable[k] === v) ? v : wrap(v);
+  };
+  G = new Proxy0(own, {
+    __proto__: null,
+    get: (t, k) => k in t ? getValue(t, k, G) : read(k),
+    set: (t, k, v) => { if (k === 'location') { W.location = v; return true } return setValue(t, k, v) },
+    has: (t, k) => k in t || k in W,
+    deleteProperty: (t, k) => remove(t, k),
+    defineProperty: (t, k, d) => define(t, k, d),
+    getOwnPropertyDescriptor: (t, k) => {
+      if (k in t) return describe(t, k);
+      const d = describe(W, k);
+      return d && { __proto__: null, value: read(k), writable: true, enumerable: d.enumerable, configurable: true };
+    },
+    ownKeys: t => {
+      const keys = keysOf(t), page = keysOf(W);
+      for (let i = 0; i < page.length; i++) if (!(page[i] in t)) keys[keys.length] = page[i];
+      return keys;
+    },
+    getPrototypeOf: () => protoOf(W), setPrototypeOf: () => false, preventExtensions: () => false
+  });
+  own.window = own.self = own.globalThis = own.frames = G;
+  if (isTop) own.top = own.parent = G;
+  S = new Proxy0({ __proto__: null }, {
+    __proto__: null,
+    has: () => true,
+    get: (t, k) => k === unscopables ? undefined : G[k],
+    set: (t, k, v) => setValue(G, k, v),
+    deleteProperty: (t, k) => remove(G, k)
+  });
+};
+
+let ready = false;
+if (rules.some((r, i) => active[i] && r.scripted && !r.main)) {
+  try {
+    const made = shim(key), chrome = made && made.chrome;
+    if (typeof chrome === 'object' && chrome !== null) {
+      createScope(chrome);
+      const name = made.moduleName, password = made.modulePassword;
+      if (name && password) {
+        const pack = Object.freeze({ __proto__: null, chrome, globalThis: G, window: G, self: G });
+        if (name in W || !define(W, name, { __proto__: null, value: given => given === password ? pack : undefined }))
+          throw new Error('module accessor is taken');
+      }
+      ready = true;
+    }
+  } catch (e) { report(e) }
+}
+
+const files = { __proto__: null };
+const run = phase => {
+  for (let i = 0; i < rules.length; i++) {
+    if (files[i] === undefined || rules[i].runAt !== phase) continue;
+    try { apply(apply(files[i], S, []), rules[i].main ? W : G, [report]) } catch (e) { report(e) }
+  }
+};
+const finish = () => { run('document_end'); apply(later, W, [() => run('document_idle'), 0]) };
+return {
+  __proto__: null,
+  on: i => active[i] && (rules[i].main || ready),
+  add: (i, file) => { files[i] = file },
+  start: () => {
+    rules.forEach((r, i) => active[i] && r.css.forEach(text => {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(text);
+        D.adoptedStyleSheets = [...D.adoptedStyleSheets, sheet];
+      } catch (e) { report(e) }
+    }));
+    run('document_start');
+    if (!rules.some((r, i) => files[i] !== undefined && r.runAt !== 'document_start')) return;
+    if (D.readyState !== 'loading') return finish();
+    // window 的捕获阶段最先收到，网页拦不住；网页自己派发的事件不算
+    const loaded = event => {
+      if (!event.isTrusted) return;
+      apply(unlisten, W, ['DOMContentLoaded', loaded, true]);
+      finish();
+    };
+    apply(listen, W, ['DOMContentLoaded', loaded, true]);
+  }
+};
+}`
+
+function toRule(source: InjectionSource): Rule {
+  const script = source.script
+  const rule: Rule = {
+    matches: script.matches,
+    excludeMatches: script.excludeMatches,
+    includeGlobs: script.includeGlobs,
+    excludeGlobs: script.excludeGlobs,
+    allFrames: script.allFrames,
+    runAt: script.runAt,
+    main: script.world === 'MAIN',
+    scripted: source.js.length > 0,
+    css: source.css
+  }
+  return rule
+}
+
+// 每段内容后面都要换行，免得被末尾的 // 注释掉
+function body(files: string[]): string {
+  if (files.length === 1) {
+    return files[0] + '\n'
+  }
+  return files.map((text: string): string => 'try{' + text + '\n}catch(e){arguments[0](e)}').join('\n')
+}
+
+// 扩展文件里多写几个括号就能跳出外层函数，在没声明的网页上运行。所以每个条目放进一个标签带密钥的代码块，
+// 末尾有 break：跳出代码块后标签不存在，整段脚本成为语法错误，什么都不运行。末尾不能出现 */ 或反引号。
+function gated(source: InjectionSource, index: number, key: string): string {
+  if (source.js.length === 0) {
+    return ''
+  }
+  const label = 'L' + key + '_' + index
+  const code = 'return function(){' + body(source.js) + '}'
+  const file = source.script.world === 'MAIN' ? code : 'with(this){' + code + '}'
+  return label + ':{if(!this.on(' + index + '))break ' + label + ';this.add(' + index + ',function(){' + file + '});break ' +
+    label + ';}\n'
+}
+
+// key 由原生侧为每个扩展、每个网页组件随机生成，16 到 64 个字母和数字；格式不对时返回空，不注入。
+// 扩展代码要非严格模式，而核心是严格模式，所以分开写；外层函数里没有任何变量，扩展代码不会碰到。
+export function buildInjection(scripts: InjectionSource[], shim: string, key: string): string {
+  if (scripts.length === 0 || !SECRET.test(key)) {
+    return ''
+  }
+  const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, key)).join('')
+  return '(function(){\n' + files + 'this.start();}).call((' + CORE + ')(' + JSON.stringify(key) + ',' +
+    JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source))) + ',(' + shim + '\n)));'
+}
+
+// 加在一次性模块开头的一行，交给 ModuleUrls.issue。参数不合格时返回空，此时不要发出地址
+export function modulePrologue(name: string, password: string): string {
+  return NAME.test(name) && PASSWORD.test(password) ?
+    'const {chrome,globalThis,window,self}=' + name + '("' + password + '");' : ''
+}

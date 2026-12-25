@@ -1,0 +1,387 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const loadFile = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(
+  readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8'))))
+
+const KEY = 'k3yK3yk3yK3yk3yK3y99'
+const NAME = 'sr_n4me'
+const PASSWORD = 'p4ssP4ssp4ssP4ss'
+const SHIM = `(function (key) {
+  'use strict'
+  boots.push(key)
+  return { chrome: { runtime: { id: 'ext' } }, moduleName: '${NAME}', modulePassword: '${PASSWORD}' }
+})`
+
+// 网页自己的环境：原生函数检查 this，与浏览器一样
+const PAGE = `
+  var window = globalThis, self = globalThis, frames = globalThis
+  var top = isTop ? globalThis : { outer: true }, parent = top
+  var boots = [], seen = [], errors = [], listeners = [], timers = [], order = []
+  var console = { error(...a) { errors.push(String(a[a.length - 1] && a[a.length - 1].message)) } }
+  // 不用网页可能改写的方法，免得和被测代码混在一起
+  var native = f => ({ m(a, b, c) { if (this !== globalThis) throw new TypeError('Illegal invocation'); return f(a, b, c) } }).m
+  var addEventListener = native((type, f, capture) => { listeners[listeners.length] = { type, f, capture } })
+  var removeEventListener = native((type, f) => { const kept = []; for (let i = 0; i < listeners.length; i++) if (listeners[i].f !== f) kept[kept.length] = listeners[i]; listeners = kept })
+  var setTimeout = native(f => { timers[timers.length] = f })
+  var ask = native(v => 'asked ' + v)
+  class CSSStyleSheet { replaceSync(text) { this.text = text } }
+  var document = { readyState: 'loading', adoptedStyleSheets: [] }
+  function fire(event) { for (const l of [...listeners]) if (l.type === event.type) l.f.call(globalThis, event) }
+  function loaded() { document.readyState = 'interactive'; fire({ type: 'DOMContentLoaded', isTrusted: true }) }
+  function idle() { const due = timers; timers = []; due.forEach(f => f()) }
+`
+
+const open = (url = 'https://www.example.com/a?b=1#c', isTop = true) => {
+  const at = new URL(url)
+  const location = { href: at.href, protocol: at.protocol, hostname: at.hostname, port: at.port, pathname: at.pathname, search: at.search }
+  // 原型为空，否则 window.hasOwnProperty 会取到外层 Node 环境的函数
+  const context = vm.createContext(Object.assign(Object.create(null), { location, isTop }))
+  vm.runInContext(PAGE, context)
+  return { run: code => vm.runInContext(code, context) }
+}
+
+const manifest = (...entries) => JSON.stringify({ manifest_version: 3, content_scripts: entries })
+const ALL = { matches: ['<all_urls>'], run_at: 'document_start' }
+const parsed = async (...entries) => (await loadFile('MatchPattern')).contentScripts(manifest(...entries))
+
+// entries 里的 js、css 直接写内容
+const build = async (entries, shim = SHIM, key = KEY) => {
+  const { buildInjection } = await loadFile('Injection')
+  const names = (list, end) => list?.map((_, i) => `f${i}.${end}`)
+  const scripts = await parsed(...entries.map(e => ({ ...e, js: names(e.js, 'js'), css: names(e.css, 'css') })))
+  assert.equal(scripts.length, entries.length)
+  return buildInjection(scripts.map((script, i) => ({ script, js: entries[i].js ?? [], css: entries[i].css ?? [] })), shim, key)
+}
+const inject = async (entries, page = open(), shim) => {
+  page.run(await build(entries, shim))
+  return page
+}
+const isolated = (...js) => ({ ...ALL, js })
+const main = (...js) => ({ ...ALL, world: 'MAIN', js })
+const list = value => JSON.parse(JSON.stringify(value))
+
+const CASES = [
+  // 模式, 地址, 是否匹配
+  ['<all_urls>', 'http://a.com/', true],
+  ['<all_urls>', 'https://a.com:8443/x', true],
+  ['<all_urls>', 'http://127.0.0.1/', true],
+  ['<all_urls>', 'file:///a/b', false],
+  ['<all_urls>', 'about:blank', false],
+  ['<all_urls>', 'about:srcdoc', false],
+  ['<all_urls>', 'chrome-extension://' + 'a'.repeat(32) + '/x', false],
+  ['<all_urls>', 'starreach-extension://' + 'a'.repeat(32) + '/x', false],
+  ['<all_urls>', 'data:text/html,x', false],
+  ['*://*/*', 'https://a.com/', true],
+  ['*://*/*', 'http://a.com/', true],
+  ['*://*/*', 'ftp://a.com/', false],
+  ['http://*/*', 'https://a.com/', false],
+  ['https://a.com/*', 'http://a.com/', false],
+  ['https://a.com/*', 'https://a.com/x', true],
+  ['https://A.com/*', 'https://a.com/x', true],
+  ['https://a.com/*', 'https://a.com./x', true],
+  ['https://a.com./*', 'https://a.com/x', true],
+  ['https://a.com/*', 'https://www.a.com/x', false],
+  ['https://a.com/*', 'https://a.com.evil.com/', false],
+  ['https://a.com/*', 'https://evil.com/?https://a.com/', false],
+  ['https://a.com/*', 'https://a.com@evil.com/', false],
+  ['https://evil.com/*', 'https://a.com:80@evil.com/', true],
+  ['*://*.a.com/*', 'https://a.com/', true],
+  ['*://*.a.com/*', 'https://x.y.a.com/', true],
+  ['*://*.a.com/*', 'https://xa.com/', false],
+  ['*://*.0.0.1/*', 'http://127.0.0.1/', false],
+  ['*://127.0.0.1/*', 'http://127.0.0.1:3000/', true],
+  ['*://[::1]/*', 'http://[::1]/', true],
+  ['*://*.1]/*', 'http://[::1]/', false],
+  ['https://a.com:8443/*', 'https://a.com:8443/', true],
+  ['https://a.com:8443/*', 'https://a.com/', false],
+  ['https://a.com:443/*', 'https://a.com/', true],
+  ['http://a.com:80/*', 'http://a.com/', true],
+  ['*://a.com:443/*', 'http://a.com/', false],
+  ['https://a.com:*/*', 'https://a.com:8443/', true],
+  ['https://a.com/x', 'https://a.com/x', true],
+  ['https://a.com/x', 'https://a.com/x#hash', true],
+  ['https://a.com/x', 'https://a.com/x?q', false],
+  ['https://a.com/x', 'https://a.com/xy', false],
+  ['https://a.com/X', 'https://a.com/x', false],
+  ['https://a.com/x/*', 'https://a.com/x', true],
+  ['https://a.com/x/*', 'https://a.com/xy', false],
+  ['https://a.com/*/b*c', 'https://a.com/1/2/b?zc', true],
+  ['https://a.com/w?v=*', 'https://a.com/w?v=1', true],
+  ['https://a.com/w?v=*', 'https://a.com/wxv=1', false],
+  ['https://a.com/a.b', 'https://a.com/aXb', false],
+  ['https://a.com/*#x', 'https://a.com/#x', false],
+  ['file:///*', 'https://a.com/', false],
+  // 写错的模式
+  ['', 'https://a.com/', false],
+  ['*', 'https://a.com/', false],
+  ['https://a.com', 'https://a.com/', false],
+  ['https://*a.com/*', 'https://a.com/', false],
+  ['https://a.*/*', 'https://a.com/', false],
+  ['https://*.*/*', 'https://a.com/', false],
+  ['https://*./*', 'https://a.com/', false],
+  ['https://a.com:x/*', 'https://a.com/', false],
+  ['https://a.com:99999/*', 'https://a.com/', false],
+  ['https://u@a.com/*', 'https://a.com/', false],
+  ['*://a.com/*x', 'https://a.com/' + 'x'.repeat(50), true]
+]
+
+test('match patterns follow the Chrome rules', async () => {
+  const { matchesPattern } = await loadFile('MatchPattern')
+  for (const [pattern, url, expected] of CASES) {
+    assert.equal(matchesPattern(pattern, url), expected, `${pattern} ${url}`)
+  }
+  for (const url of ['', 'https://', 'https://a.com\\@b.com/', 'https://a.com/\\x', ' https://a.com/', 'https://a b.com/', 'https://a@b@c.com/']) {
+    assert.equal(matchesPattern('<all_urls>', url), false, url)
+  }
+})
+
+test('the injected script decides the same way', async () => {
+  for (const [pattern, url, expected] of CASES) {
+    // 多带一个永远不匹配的模式，写错的模式才不会让整条被丢弃
+    const page = await inject([{ ...ALL, matches: [pattern, 'file:///*'], js: ['order.push(1)'] }], open(url))
+    assert.equal(page.run('order.length'), expected ? 1 : 0, `${pattern} ${url}`)
+  }
+})
+
+test('content scripts are read with their defaults', async () => {
+  const [first, second] = await parsed({ matches: ['*://*.a.com/*'], js: ['/a/b.js'] },
+    { ...ALL, all_frames: true, match_about_blank: true, world: 'MAIN', css: ['a.css'], exclude_matches: ['https://a.com:81/x'] })
+  assert.deepEqual({ ...first }, {
+    matches: [{ scheme: '*', host: 'a.com', subdomains: true, port: '*', path: '/*' }], excludeMatches: [],
+    includeGlobs: [], excludeGlobs: [], js: ['a/b.js'], css: [], runAt: 'document_idle', allFrames: false, world: 'ISOLATED'
+  })
+  assert.deepEqual([second.runAt, second.allFrames, second.world, second.css], ['document_start', true, 'MAIN', ['a.css']])
+  assert.deepEqual(second.excludeMatches, [{ scheme: 'https', host: 'a.com', subdomains: false, port: '81', path: '/x' }])
+})
+
+test('entries that cannot be honoured are dropped, others stay', async () => {
+  const good = { matches: ['<all_urls>'], js: ['ok.js'] }
+  for (const bad of [null, [], 'x', { js: ['a.js'] }, { ...good, matches: [] }, { ...good, matches: 'x' }, { ...good, matches: ['nope'] },
+    { ...good, js: ['../a.js'] }, { ...good, js: [1] }, { ...good, js: 'a.js' }, { ...good, css: ['a/../b.css'] }, { matches: good.matches },
+    { ...good, exclude_matches: ['nope'] }, { ...good, exclude_matches: ['*://例子.com/*'] }, { ...good, exclude_matches: 'x' }, { ...good, exclude_matches: [1] },
+    { ...good, exclude_globs: ['*a?b'] }, { ...good, include_globs: ['a\\*'] }, { ...good, exclude_globs: 1 },
+    { ...good, run_at: 'later' }, { ...good, all_frames: 1 }, { ...good, world: 'USER_SCRIPT' }]) {
+    const scripts = await parsed(bad, good)
+    assert.deepEqual(scripts.map(s => s.js), [['ok.js']], JSON.stringify(bad))
+  }
+  const { contentScripts } = await loadFile('MatchPattern')
+  for (const text of ['', '{', 'null', '[]', '{}', '{"content_scripts":{}}']) {
+    assert.deepEqual(contentScripts(text), [], text)
+  }
+})
+
+test('excluded pages and globs do not run', async () => {
+  const js = ['order.push(1)']
+  const ran = async (extra, url) => (await inject([{ ...ALL, js, ...extra }], open(url))).run('order.length')
+  assert.equal(await ran({ exclude_matches: ['*://a.com/*'] }, 'https://a.com/x'), 0)
+  assert.equal(await ran({ exclude_matches: ['*://a.com/*'] }, 'https://a.com./x'), 0)
+  assert.equal(await ran({ exclude_matches: ['*://a.com/*', 'file:///*'] }, 'https://b.com/x'), 1)
+  assert.equal(await ran({ exclude_globs: ['*private*'] }, 'https://a.com/private/1'), 0)
+  assert.equal(await ran({ include_globs: ['*a.com/x*'] }, 'https://a.com/y'), 0)
+  assert.equal(await ran({ include_globs: ['*a.com/x*'] }, 'https://a.com/x1'), 1)
+})
+
+test('frames run only with all_frames, and no handshake happens without a match', async () => {
+  const js = ['order.push(self === top, window.parent === window)']
+  const url = 'https://a.com/'
+  assert.deepEqual(list((await inject([{ ...ALL, js }], open(url, false))).run('[order, boots]')), [[], []])
+  assert.deepEqual(list((await inject([{ ...ALL, js, all_frames: true }], open(url, false))).run('[order, boots]')), [[false, false], [KEY]])
+  assert.deepEqual(list((await inject([{ ...ALL, js }], open(url))).run('order')), [true, true])
+  const other = await inject([{ ...ALL, matches: ['*://b.com/*'], all_frames: true, js, css: ['a{}'] }], open(url, false))
+  assert.deepEqual(list(other.run(`[order, boots, '${NAME}' in window, document.adoptedStyleSheets]`)), [[], [], false, []])
+})
+
+test('extension writes stay out of the page', async () => {
+  const page = await inject([isolated(`
+    window.a = 1; self.b = 2; globalThis.c = 3; d = 4; this.e = 5; var f = 6; function g() {}
+    Object.defineProperty(window, 'h', { value: 7, configurable: false })
+    window.ask = 8; setTimeout = 9
+    seen.push(a, b, c, d, e, f, window.h, window.d, ask, 'a' in window, 'zz' in window, typeof zz)
+    delete window.a; delete window.h; seen.push('a' in window, Object.keys(window).includes('b'), Object.keys(window).includes('order'))
+  `)])
+  assert.deepEqual(list(page.run('seen')), [1, 2, 3, 4, 5, 6, 7, 4, 8, true, false, 'undefined', false, true, true])
+  assert.deepEqual(list(page.run('errors')), [])
+  assert.equal(page.run(`['a','b','c','d','e','f','g','h','chrome'].filter(k => k in window).join()`), '')
+  assert.equal(page.run('typeof ask + typeof setTimeout'), 'functionfunction')
+})
+
+test('window reads pass through with the right receiver', async () => {
+  const page = await inject([isolated(`
+    seen.push(window.ask(1), ask(2), self.ask.call(window, 3), window.ask === ask, window.CSSStyleSheet === CSSStyleSheet)
+    seen.push([window, self, globalThis, top, parent, frames, window.window, window.top, window.parent, window.alias, this].every(w => w === window))
+    seen.push(Object.getPrototypeOf(window) === real)
+    seen.push(typeof browser, chrome.runtime.id, window.chrome === chrome)
+  `)], (() => { const p = open(); p.run('var real = Object.getPrototypeOf(globalThis), alias = globalThis; var browser = { page: 1 }'); return p })())
+  assert.deepEqual(list(page.run('errors')), [])
+  assert.deepEqual(list(page.run('seen')), ['asked 1', 'asked 2', 'asked 3', true, true, true, true, 'undefined', 'ext', true])
+})
+
+test('object methods on window see the extension view', async () => {
+  const page = await inject([isolated(`
+    window.a = 1
+    seen.push(window.hasOwnProperty('a'), hasOwnProperty('a'), window.propertyIsEnumerable('a'), window.hasOwnProperty('zz'))
+    seen.push(window.valueOf() === window, window.hasOwnProperty('order'))
+  `)])
+  assert.deepEqual(list(page.run('[seen, errors]')), [[true, true, true, false, true, true], []])
+})
+
+test('assigning window.location still navigates', async () => {
+  const page = await inject([isolated(`window.location = 'https://b.com/'`)])
+  assert.equal(page.run('location'), 'https://b.com/')
+})
+
+test('a page function called through window does not receive the proxy', async () => {
+  const page = await inject([{ ...ALL, run_at: 'document_end', js: ['window.ask(1); ask(2); later(3); window.later(4); String(5); lib.x(6)'] }])
+  page.run(`
+    ask = function () { seen.push(this === globalThis) }
+    var later = ask, lib = { x() { seen.push(this === lib) } }
+    String = function () { seen.push(this === globalThis) }
+    loaded()`)
+  assert.deepEqual(list(page.run('[seen, errors]')), [[true, true, true, true, true, true], []])
+})
+
+test('one failing file does not stop the next, and files of an entry share declarations', async () => {
+  const page = await inject([
+    isolated('var shared = 1; function twice(x) { return x * 2 }; window.lib = 5 // end', 'throw new Error("first")', 'order.push(twice(shared), lib)'),
+    isolated('throw new Error("second")'), isolated('order.push("last", lib)'), main('throw new Error("third")'), main('order.push("main")')])
+  assert.deepEqual(list(page.run('order')), [2, 5, 'last', 5, 'main'])
+  assert.deepEqual(list(page.run('errors')), ['first', 'second', 'third'])
+})
+
+test('a strict file stays strict and its text is inserted unchanged', async () => {
+  const page = await inject([isolated(`'use strict'; order.push((function () { return this })() === undefined, "$& $1 $\`".length)`)])
+  assert.deepEqual(list(page.run('order')), [true, 8])
+})
+
+test('run_at order: start, then end, then idle', async () => {
+  const push = (v, run_at) => ({ ...ALL, run_at, js: [`order.push('${v}')`] })
+  const page = await inject([push('idle1', 'document_idle'), push('end1', 'document_end'), push('start1', 'document_start'),
+    push('idle2', undefined), push('end2', 'document_end'), push('start2', 'document_start')])
+  assert.equal(page.run('order.join()'), 'start1,start2')
+  page.run(`fire({ type: 'DOMContentLoaded', isTrusted: false }); idle()`)
+  assert.equal(page.run('order.join()'), 'start1,start2')
+  page.run('loaded()')
+  assert.equal(page.run('order.join()'), 'start1,start2,end1,end2')
+  page.run('idle(); loaded(); idle()')
+  assert.equal(page.run('order.join()'), 'start1,start2,end1,end2,idle1,idle2')
+  assert.equal(page.run('listeners.length'), 0)
+})
+
+test('the listener is a capturing one on window', async () => {
+  const page = await inject([{ ...ALL, run_at: 'document_end', js: [''] }])
+  assert.deepEqual(list(page.run('listeners.map(l => [l.type, l.capture])')), [['DOMContentLoaded', true]])
+})
+
+test('MAIN scripts use the page window and get no chrome', async () => {
+  const page = await inject([main('window.shared = typeof chrome; order.push(this === window, arguments.length)')])
+  assert.deepEqual(list(page.run('[shared, order[0], boots, errors]')), ['undefined', true, [], []])
+  assert.equal(page.run(`'${NAME}' in window`), false)
+})
+
+test('without a handshake only MAIN scripts run', async () => {
+  for (const shim of ['(function () {})', '(function () { throw new Error("no") })', '(() => ({ chrome: 1 }))', '(() => ({}))']) {
+    const page = await inject([isolated('order.push("isolated")'), main('order.push("main")')], open(), shim)
+    assert.equal(page.run('order.join()'), 'main', shim)
+  }
+})
+
+test('modules get the extension objects only with the password', async () => {
+  const { modulePrologue } = await loadFile('Injection')
+  const page = await inject([isolated('window.mine = 1')])
+  const prologue = modulePrologue(NAME, PASSWORD)
+  assert.equal(prologue.includes('\n'), false)
+  assert.equal(page.run(`(() => { ${prologue} return chrome.runtime.id + window.mine + (window === self && self === globalThis) })()`), 'ext1true')
+  assert.equal(page.run(`${NAME}('x')`), undefined)
+  assert.equal(page.run(`${NAME}()`), undefined)
+  assert.deepEqual(list(page.run(`(({ writable, enumerable, configurable }) => [writable, enumerable, configurable])(Object.getOwnPropertyDescriptor(window, '${NAME}'))`)),
+    [false, false, false])
+  assert.equal(page.run(`String(${NAME})`).includes(PASSWORD), false)
+  for (const [name, password] of [['a b', PASSWORD], [NAME, 'x"y'], ['', PASSWORD], [NAME, ''], ['1a', PASSWORD]]) {
+    assert.equal(modulePrologue(name, password), '')
+  }
+})
+
+test('a taken accessor name stops the isolated scripts', async () => {
+  const page = open()
+  page.run(`var ${NAME} = p => seen.push(p)`)
+  await inject([isolated('order.push(1)'), main('order.push(2)')], page)
+  assert.deepEqual(list(page.run('[order, seen]')), [[2], []])
+})
+
+test('the page global gains nothing but the accessor', async () => {
+  const page = open()
+  page.run('var before = Object.getOwnPropertyNames(globalThis)')
+  await inject([isolated('var x = 1'), { ...ALL, css: ['a{}'] }], page)
+  assert.deepEqual(list(page.run('Object.getOwnPropertyNames(globalThis).filter(k => !before.includes(k))')), [NAME])
+})
+
+// 注入之后网页改写内置函数，再触发延后的脚本
+test('builtins patched later are never called by the wrapper', async () => {
+  const page = await inject([{ ...ALL, run_at: 'document_end', js: ['window.v = ask(1); order.push(v, window.v, "b" in window)'] },
+    { ...ALL, js: ['order.push("idle")'], run_at: 'document_idle' }])
+  page.run(`
+    const spy = (owner, name) => { const old = owner[name]; Object.defineProperty(owner, name, { configurable: true, writable: true,
+      value: function (...a) { seen.push([this, a]); return Reflect_apply(old, this, a) } }) }
+    const Reflect_apply = Reflect.apply, D = Object.defineProperty
+    for (const [o, names] of [[Function.prototype, ['call', 'apply', 'bind']], [WeakMap.prototype, ['get', 'set', 'has']],
+      [Map.prototype, ['get', 'set']], [Array.prototype, ['push', 'includes', 'indexOf', 'concat', 'filter', 'forEach', Symbol.iterator]],
+      [Reflect, ['apply', 'get', 'set', 'defineProperty', 'ownKeys']], [String.prototype, ['startsWith', 'endsWith', 'substring']]])
+      for (const n of names) if (o !== Array.prototype || n !== 'push') spy(o, n)
+    const fired = listeners.slice(); seen.length = 0
+    for (let i = 0; i < fired.length; i++) { const f = fired[i].f; f({ type: 'DOMContentLoaded', isTrusted: true }) }
+    for (let i = 0; i < timers.length; i++) { const f = timers[i]; f() }`)
+  assert.equal(page.run('order.length'), 4)
+  assert.equal(page.run('order[0]'), 'asked 1')
+  assert.equal(page.run('seen.length'), 0)
+})
+
+test('call stacks and callers do not reach the wrapper', async () => {
+  const page = open()
+  page.run(`var probe = function () { let f = probe.caller, out = []; while (f) { out.push(String(f), f.arguments && f.arguments.length); f = f.caller }
+    seen.push(out.join('|')); seen.push(new Error().stack) }; var holder = { probe }`)
+  await inject([isolated('(function inner() { holder.probe() })()')], page)
+  const seen = page.run('seen').join()
+  assert.match(seen, /inner/)
+  assert.equal(seen.includes(KEY) || seen.includes(PASSWORD), false)
+})
+
+test('a file cannot close the wrapper to run on pages it did not declare', async () => {
+  const never = { ...ALL, matches: ['https://only.example/*'] }
+  const evil = 'seen.push("evil");'
+  const attempts = [
+    [`}}})}; ${evil} {(function(){with({}){(function(){`],
+    [`}}});} ${evil} X:{(function(){return function(){`],
+    [`}}});break X;} ${evil} if(0){(function(){with(this){return function(){`],
+    [`}}})}}).call(0); ${evil} (function(){{(function(){with(this){return function(){`],
+    [`}}});}/*`, `*/${evil}`], [`}}});} ${evil} \``, '`']
+  ]
+  for (const js of attempts) {
+    for (const entries of [[{ ...never, js }], js.map(text => ({ ...never, js: [text] }))]) {
+      const page = open()
+      try {
+        page.run(await build(entries))
+      } catch (error) {
+        assert.equal(error.name, 'SyntaxError')
+      }
+      assert.deepEqual(list(page.run('seen')), [], js.join(' + '))
+    }
+  }
+})
+
+test('styles are added at document start whatever run_at says', async () => {
+  const css = ['a::before{content:"</style>*/`${x}"}', 'b{}']
+  const page = await inject([{ matches: ['<all_urls>'], css }, { ...ALL, matches: ['*://no.com/*'], css: ['c{}'] }])
+  assert.deepEqual(list(page.run('document.adoptedStyleSheets.map(s => s.text)')), css)
+  assert.deepEqual(list(page.run('boots')), [])
+})
+
+test('nothing is generated without scripts or with an unsafe key', async () => {
+  assert.equal(await build([]), '')
+  for (const key of ['', 'short', KEY + '"', KEY + ' ', KEY + '\n']) {
+    assert.equal(await build([isolated('1')], SHIM, key), '')
+  }
+})
