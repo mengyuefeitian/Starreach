@@ -251,14 +251,14 @@ export class NativeHandlers {
     if (method === 'alarms.clear') {
       return success(String(work.clear(id, name as string)))
     }
-    return this.createAlarm(work, id, name as string, parseObject(data))
+    return method === 'alarms.create' ? this.createAlarm(work, id, name as string, parseObject(data)) : invalid()
   }
 
   private createAlarm(work: AlarmsWork, id: string, name: string, info: Args | undefined): Outcome {
     const when = positive(info?.['when'])
     const delay = positive(info?.['delayInMinutes'])
     const period = positive(info?.['periodInMinutes'])
-    if (info === undefined || (when === undefined && delay === undefined && period === undefined) ||
+    if ((when === undefined && delay === undefined && period === undefined) ||
       (when !== undefined && delay !== undefined)) {
       return invalid()
     }

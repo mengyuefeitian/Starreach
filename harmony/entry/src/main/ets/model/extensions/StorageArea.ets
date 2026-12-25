@@ -3,6 +3,8 @@
 // 全部内容放在内存里，读取不碰文件。local 和 sync 同时写进每个扩展一个的日志文件：
 // 每次改动在末尾追加一条记录，旧内容太多时整个重写。写入成功后才答复扩展，同时到达的改动合并成一次写入。
 // 写入失败时答复失败，但改动仍留在内存里，会随下一次写入再保存一次。
+// 等待写入的记录比全部内容还多时不再保留，改为整个重写。
+// 文件有读不懂的部分时，重写之前先留一份副本。
 //
 // 值是垫片 JSON.stringify 的结果，这里不解析，读取 580 KB 的配置只是取一段文本。
 // 恶意网页可以直接调桥写入不是 JSON 的内容，由读取方忽略。
@@ -28,6 +30,9 @@ export interface StorageFiles {
   append: (id: string, text: string) => Promise<void>
   // 先写临时文件再改名，中断时保留原来的内容
   replace: (id: string, parts: string[]) => Promise<void>
+  // 把现在的文件另存一份副本，替换上一份
+  keep: (id: string) => Promise<void>
+  // 连同副本一起删除
   remove: (id: string) => void
 }
 
@@ -36,13 +41,16 @@ export type EmitEvent = (id: string, event: string, data: string, toPages: boole
 
 interface Entry {
   text: string
+  // chrome.storage 的算法：键和值的字节数
   bytes: number
+  // 不小于在文件里占的字节数，用于计算额度
+  cost: number
 }
 
 // text 为 undefined 表示删除
 interface Change {
   key: string
-  text?: string
+  entry?: Entry
 }
 
 interface Slot {
@@ -66,23 +74,32 @@ interface Shelf {
   local: Map<string, Entry>
   sync: Map<string, Entry>
   session: Map<string, Entry>
+  // local 和 sync 合计、session 的 cost 总和
+  diskCost: number
+  sessionCost: number
   loaded: boolean
   loading?: Promise<void>
   // 还没写进文件的记录
   pending: string[]
+  pendingCost: number
   // 上一次写入，不会 reject
   writing: Promise<void>
   // 已经排好、还没开始的写入
   next?: Promise<void>
-  logSize: number
-  // 文件末尾可能不完整，不能再追加
-  torn: boolean
+  // 不小于文件的字节数
+  logCost: number
+  // 下一次写入必须整个重写：文件末尾可能不完整，或者 pending 不全
+  rewrite: boolean
+  // 文件里有读不懂的部分
+  damaged: boolean
   removed: boolean
 }
 
 const QUOTA = 10 * 1024 * 1024
 const MIN_LOG = 1024 * 1024
 const PART = 256 * 1024
+// 每个键的固定开销，不小于记录里除键和值以外的部分
+const ENTRY_COST = 64
 const EVENT = 'storage.onChanged'
 // JSON 文本里不会有未转义的控制字符
 const CONTROL = /[\x00-\x1f]/
@@ -115,6 +132,16 @@ function utf8Length(text: string): number {
     bytes += unit < 0x800 || (unit >= 0xD800 && unit <= 0xDFFF) ? 2 : 3
   }
   return bytes
+}
+
+function keyCost(key: string): number {
+  return utf8Length(JSON.stringify(key)) + ENTRY_COST
+}
+
+function entryOf(key: string, text: string): Entry {
+  const bytes = utf8Length(text)
+  const entry: Entry = { text: text, bytes: utf8Length(key) + bytes, cost: keyCost(key) + bytes }
+  return entry
 }
 
 function parseList(text: string): Object[] | undefined {
@@ -161,7 +188,7 @@ function parseItems(data: string): Change[] | undefined {
     return undefined
   }
   return Array.from(found.keys()).map((key: string): Change => {
-    const change: Change = { key: key, text: found.get(key) }
+    const change: Change = { key: key, entry: entryOf(key, found.get(key) as string) }
     return change
   })
 }
@@ -241,9 +268,13 @@ export class ExtensionStorage {
     return this.run(shelf, area as AreaName, method, data)
   }
 
-  // 扩展停用或更新、应用重建后台时调用：session 只保留到扩展停止运行，不发事件
+  // 扩展停用或更新时调用，不发事件。只是重建后台时不能调用：session 的内容要比后台活得久
   endSession(id: string): void {
-    this.shelves.get(id)?.session.clear()
+    const shelf = this.shelves.get(id)
+    if (shelf !== undefined) {
+      shelf.session.clear()
+      shelf.sessionCost = 0
+    }
   }
 
   // 删除扩展时调用，同步完成，不抛错。之后这个扩展不能再读写，直到重新安装
@@ -254,7 +285,8 @@ export class ExtensionStorage {
     this.removeFile(id)
     if (shelf !== undefined) {
       shelf.removed = true
-      const left: Promise<void> = shelf.writing.then((): void => {
+      const earlier = this.leaving.get(id)
+      const left: Promise<void> = Promise.all([earlier ?? Promise.resolve(), shelf.writing]).then((): void => {
         this.removeFile(id)
         if (this.leaving.get(id) === left) {
           this.leaving.delete(id)
@@ -264,7 +296,7 @@ export class ExtensionStorage {
     }
   }
 
-  // 安装成功后调用
+  // 安装成功后调用。原来没有登记的扩展，安装前先调用 remove 清掉中断的卸载留下的数据
   installed(id: string): void {
     this.removed.delete(id)
   }
@@ -286,8 +318,8 @@ export class ExtensionStorage {
       return known
     }
     const shelf: Shelf = {
-      id: id, local: new Map(), sync: new Map(), session: new Map(), loaded: false, pending: [],
-      writing: Promise.resolve(), logSize: 0, torn: false, removed: false
+      id: id, local: new Map(), sync: new Map(), session: new Map(), diskCost: 0, sessionCost: 0, loaded: false,
+      pending: [], pendingCost: 0, writing: Promise.resolve(), logCost: 0, rewrite: false, damaged: false, removed: false
     }
     this.shelves.set(id, shelf)
     return shelf
@@ -315,10 +347,12 @@ export class ExtensionStorage {
     const text = await this.files.read(shelf.id)
     const log = readLog(text)
     for (const slot of log.slots) {
-      this.put(this.entries(shelf, slot.area), slot.key, slot.text)
+      const entry = slot.text === undefined ? undefined : entryOf(slot.key, slot.text)
+      this.put(shelf, slot.area, slot.key, entry)
+      shelf.logCost += entry?.cost ?? keyCost(slot.key)
     }
-    shelf.logSize = text.length
-    shelf.torn = !log.whole
+    shelf.rewrite = !log.whole
+    shelf.damaged = !log.whole
     shelf.loaded = true
   }
 
@@ -326,11 +360,17 @@ export class ExtensionStorage {
     return area === 'local' ? shelf.local : area === 'sync' ? shelf.sync : shelf.session
   }
 
-  private put(entries: Map<string, Entry>, key: string, text: string | undefined): void {
-    if (text === undefined) {
+  private put(shelf: Shelf, area: AreaName, key: string, entry: Entry | undefined): void {
+    const entries = this.entries(shelf, area)
+    const growth = (entry?.cost ?? 0) - (entries.get(key)?.cost ?? 0)
+    if (area === 'session') {
+      shelf.sessionCost += growth
+    } else {
+      shelf.diskCost += growth
+    }
+    if (entry === undefined) {
       entries.delete(key)
     } else {
-      const entry: Entry = { text: text, bytes: utf8Length(key) + utf8Length(text) }
       entries.set(key, entry)
     }
   }
@@ -382,51 +422,37 @@ export class ExtensionStorage {
     return total
   }
 
-  private total(entries: Map<string, Entry>): number {
-    let total = 0
-    entries.forEach((entry: Entry): void => { total += entry.bytes })
-    return total
-  }
-
-  private diskBytes(shelf: Shelf): number {
-    return this.total(shelf.local) + this.total(shelf.sync)
-  }
-
-  // 没有变化的键不写文件，也不发事件
-  private async change(shelf: Shelf, area: AreaName, wanted: Change[]): Promise<Outcome> {
+  // 没有变化的键不写文件，也不发事件。不用 async：等待写入期间不能占着这次的内容，它可能有 4 MB
+  private change(shelf: Shelf, area: AreaName, wanted: Change[]): Promise<Outcome> {
     const entries = this.entries(shelf, area)
     const seen: Set<string> = new Set()
     const changes = wanted.filter((item: Change): boolean => {
       const isNew = !seen.has(item.key)
       seen.add(item.key)
-      return isNew && entries.get(item.key)?.text !== item.text
+      return isNew && entries.get(item.key)?.text !== item.entry?.text
     })
     if (changes.length === 0) {
-      return success('')
+      return Promise.resolve(success(''))
     }
     if (this.exceeds(shelf, area, changes)) {
-      return failure('failed', 'QUOTA_BYTES quota exceeded')
+      return Promise.resolve(failure('failed', 'QUOTA_BYTES quota exceeded'))
     }
     const event = this.changeEvent(entries, area, changes)
-    changes.forEach((item: Change): void => this.put(entries, item.key, item.text))
+    changes.forEach((item: Change): void => this.put(shelf, area, item.key, item.entry))
     // 先排好写入再发事件，事件里的后续改动排在它后面
-    const saved = area === 'session' ? Promise.resolve(true) : this.save(shelf, record(changes.map((item: Change): Slot => {
-      const slot: Slot = { area: area, key: item.key, text: item.text }
-      return slot
-    })))
+    const answer = area === 'session' ? Promise.resolve(success('')) : this.save(shelf, area, changes)
     this.emit(shelf.id, EVENT, event, area !== 'session')
-    return await saved ? success('') : failure('failed', 'The changes could not be saved.')
+    return answer
   }
 
-  // local 和 sync 合计 10 MB，session 单独 10 MB。变小的改动总是允许
+  // local 和 sync 合计 10 MB，session 单独 10 MB，都包括每个键的固定开销。变小的改动总是允许
   private exceeds(shelf: Shelf, area: AreaName, changes: Change[]): boolean {
     const entries = this.entries(shelf, area)
     let growth = 0
     for (const item of changes) {
-      growth += (item.text === undefined ? 0 : utf8Length(item.key) + utf8Length(item.text)) -
-        (entries.get(item.key)?.bytes ?? 0)
+      growth += (item.entry?.cost ?? 0) - (entries.get(item.key)?.cost ?? 0)
     }
-    return growth > 0 && growth + (area === 'session' ? this.total(entries) : this.diskBytes(shelf)) > QUOTA
+    return growth > 0 && growth + (area === 'session' ? shelf.sessionCost : shelf.diskCost) > QUOTA
   }
 
   private changeEvent(entries: Map<string, Entry>, area: AreaName, changes: Change[]): string {
@@ -434,48 +460,95 @@ export class ExtensionStorage {
     const texts: string[] = []
     for (const item of changes) {
       const before = entries.get(item.key)?.text
-      const row: Row = [item.key, before?.length ?? -1, item.text?.length ?? -1]
+      const row: Row = [item.key, before?.length ?? -1, item.entry?.text.length ?? -1]
       rows.push(row)
-      texts.push(before ?? '', item.text ?? '')
+      texts.push(before ?? '', item.entry?.text ?? '')
     }
     return JSON.stringify(rows) + '\n' + texts.join('')
   }
 
-  // 一次只有一个写入在进行，期间的改动合并到下一次。返回是否已写进文件
-  private async save(shelf: Shelf, text: string): Promise<boolean> {
-    shelf.pending.push(text)
+  // 一次只有一个写入在进行，期间的改动合并到下一次。写进文件后才有结果
+  private save(shelf: Shelf, area: AreaName, changes: Change[]): Promise<Outcome> {
+    this.queue(shelf, area, changes)
     if (shelf.next === undefined) {
       const next = shelf.writing.then((): Promise<void> => this.write(shelf))
       shelf.next = next
       shelf.writing = next.catch((): void => {})
     }
+    return this.saved(shelf.next)
+  }
+
+  private async saved(write: Promise<void>): Promise<Outcome> {
     try {
-      await shelf.next
-      return true
+      await write
+      return success('')
     } catch (error) {
-      return false
+      return failure('failed', 'The changes could not be saved.')
     }
+  }
+
+  private queue(shelf: Shelf, area: AreaName, changes: Change[]): void {
+    if (shelf.rewrite) {
+      return
+    }
+    shelf.pendingCost += changes.reduce((sum: number, item: Change): number =>
+      sum + (item.entry?.cost ?? keyCost(item.key)), 0)
+    if (shelf.pendingCost > MIN_LOG + shelf.diskCost) {
+      shelf.rewrite = true
+      this.dropPending(shelf)
+      return
+    }
+    shelf.pending.push(record(changes.map((item: Change): Slot => {
+      const slot: Slot = { area: area, key: item.key, text: item.entry?.text }
+      return slot
+    })))
+  }
+
+  private dropPending(shelf: Shelf): void {
+    shelf.pending = []
+    shelf.pendingCost = 0
   }
 
   private async write(shelf: Shelf): Promise<void> {
     const text = shelf.pending.join('')
-    shelf.pending = []
+    const cost = shelf.pendingCost
+    this.dropPending(shelf)
     shelf.next = undefined
     if (shelf.removed) {
       throw new Error('The extension was removed')
     }
-    const isLong = shelf.logSize + text.length > MIN_LOG + 2 * this.diskBytes(shelf)
-    const parts = shelf.torn || isLong ? this.snapshot(shelf) : undefined
-    // 中途失败时文件末尾可能不完整，下一次整个重写
-    shelf.torn = true
-    if (parts === undefined) {
-      await this.files.append(shelf.id, text)
-      shelf.logSize += text.length
-    } else {
-      await this.files.replace(shelf.id, parts)
-      shelf.logSize = parts.reduce((sum: number, part: string): number => sum + part.length, 0)
+    const isLong = shelf.logCost + cost > MIN_LOG + 2 * shelf.diskCost
+    const parts = shelf.rewrite || isLong ? this.snapshot(shelf) : undefined
+    const size = parts === undefined ? shelf.logCost + cost : shelf.diskCost
+    // 写入期间的改动照常排队
+    shelf.rewrite = false
+    try {
+      if (parts === undefined) {
+        await this.files.append(shelf.id, text)
+      } else {
+        await this.keepDamaged(shelf)
+        await this.files.replace(shelf.id, parts)
+      }
+      shelf.logCost = size
+    } catch (error) {
+      // 文件末尾可能不完整，这次的记录也没有保留
+      shelf.rewrite = true
+      this.dropPending(shelf)
+      throw error as Error
     }
-    shelf.torn = false
+  }
+
+  // 副本只供事后排查，存不下来不妨碍保存
+  private async keepDamaged(shelf: Shelf): Promise<void> {
+    if (!shelf.damaged) {
+      return
+    }
+    shelf.damaged = false
+    try {
+      await this.files.keep(shelf.id)
+    } catch (error) {
+      console.error('Keeping damaged extension storage failed')
+    }
   }
 
   private snapshot(shelf: Shelf): string[] {

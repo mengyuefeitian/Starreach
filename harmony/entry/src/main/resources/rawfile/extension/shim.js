@@ -14,6 +14,7 @@
 // - 网页给 Object、Array 的原型加了 toJSON 时（旧版 Prototype.js），消息和存储的内容会被它改变。
 // - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 总是返回“无法识别”。
 // - 监听者返回 Promise 时，得到的值作为回复，undefined 按不回复处理；Chrome 144 不看返回的 Promise。
+//   有监听者返回 true 时只等 sendResponse，与 Chrome 相同。
 (function (key, kind) {
   'use strict'
   const W = window
@@ -26,7 +27,7 @@
   const Promise0 = Promise, then = Promise.prototype.then, Error0 = Error, TypeError0 = TypeError, String0 = String
   const sliceText = String.prototype.slice, findText = String.prototype.indexOf
   const output = console, logError = console.error
-  const listen = W.addEventListener
+  const listen = W.addEventListener, unlisten = W.removeEventListener
 
   const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
   const CLOSED = 'The message port closed before a response was received.'
@@ -282,7 +283,7 @@
       else if (isObject(value) && typeof value.then === 'function') {
         promises++
         apply(then, new Promise0(resolve => resolve(value)), [result => {
-          if (result !== undefined) respond(result)
+          if (result !== undefined && !forever) respond(result)
           settle()
         }, error => {
           report(error)
@@ -405,7 +406,6 @@
 
   // ---- runtime ----
   const own = target => target === undefined || target === null || target === ID
-  // 与 Chrome 相同：两个参数且第一个是文本时，它是扩展 ID
   const runtime = {
     id: ID,
     getURL(path) {
@@ -420,7 +420,9 @@
     },
     getManifest: () => parse(manifestText),
     sendMessage: method(args => {
-      const targeted = args.length > 2 || (args.length === 2 && typeof args[0] === 'string')
+      // 与 Chrome 相同：去掉回调后有两个参数，且第一个是文本或为空时，它是扩展 ID
+      const targeted = args.length > 2 ||
+        (args.length === 2 && (typeof args[0] === 'string' || args[0] === null || args[0] === undefined))
       if (args.length === 0) throw new TypeError0('No message given.')
       if (targeted && !own(args[0])) throw new Error0(NO_RECEIVER)
       return send('runtime.sendMessage', { __proto__: null }, args[targeted ? 1 : 0])
@@ -767,8 +769,10 @@
   if (!isPage) extensionApis(chrome)
 
   // ---- 离开和返回网页 ----
-  // 网页进入往返缓存后不会收到推送，所以离开时结束会话，回来时重新握手。只认浏览器发出的事件
-  let lost = list()
+  // 网页进入往返缓存后不会收到推送，所以离开时结束会话，回来时重新握手。只认浏览器发出的事件。
+  // 扩展常在 pagehide 和随后的 visibilitychange 里保存数据，会话要等它们都执行完才能结束：
+  // 捕获阶段才加上冒泡阶段的监听，就排在已有的监听者之后。被网页截住时，到返回时再结束。
+  let lost = list(), leaving = false
   const leave = () => {
     if (token === '') return
     tell('session.close', { __proto__: null })
@@ -788,8 +792,11 @@
     portsById = { __proto__: null }
   }
   const comeBack = () => {
+    if (!leaving) return
+    leaving = false
+    leave()
     const accessor = W[moduleName], password = modulePassword
-    if (token !== '' || handshake() === undefined) return
+    if (handshake() === undefined) return
     // 注入脚本只装了第一次握手的取用函数，新的名字转给它
     const name = moduleName, expected = modulePassword
     if (typeof accessor === 'function') {
@@ -806,7 +813,20 @@
   const guarded = run => shown => {
     try { if (shown.isTrusted) run() } catch (error) { report(error) }
   }
-  apply(listen, W, ['pagehide', guarded(leave), true])
+  const listenLast = (type, run) => {
+    apply(unlisten, W, [type, run, false])
+    apply(listen, W, [type, run, false])
+  }
+  const isHidden = () => W.document.visibilityState === 'hidden'
+  const afterHidden = guarded(() => { if (leaving && isHidden()) leave() })
+  const afterPagehide = guarded(() => {
+    if (isHidden()) leave()
+    else listenLast('visibilitychange', afterHidden)
+  })
+  apply(listen, W, ['pagehide', guarded(() => {
+    leaving = true
+    listenLast('pagehide', afterPagehide)
+  }), true])
   apply(listen, W, ['pageshow', guarded(comeBack), true])
 
   return { chrome, moduleName, modulePassword }

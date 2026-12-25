@@ -8,6 +8,7 @@ import { EmitEvent, ExtensionStorage, StorageFiles } from './StorageArea';
 // 与安装目录分开：更新会整个替换安装目录
 const FOLDER = '/extension-data';
 const TEMPORARY_SUFFIX = '.new';
+const DAMAGED_SUFFIX = '.damaged';
 const FILE_NAME = /^[a-p]{32}$/;
 
 async function writeText(fd: number, text: string): Promise<void> {
@@ -72,9 +73,19 @@ class PlatformFiles implements StorageFiles {
     }
   }
 
+  keep: (id: string) => Promise<void> = async (id: string): Promise<void> => {
+    try {
+      const path = this.path(id);
+      await fileIo.copyFile(path, path + DAMAGED_SUFFIX);
+    } catch (error) {
+      logFailure('keeping damaged extension storage', error as Error);
+      throw error as Error;
+    }
+  }
+
   remove: (id: string) => void = (id: string): void => {
     const path = this.path(id);
-    for (const name of [path, path + TEMPORARY_SUFFIX]) {
+    for (const name of [path, path + TEMPORARY_SUFFIX, path + DAMAGED_SUFFIX]) {
       try {
         if (fileIo.accessSync(name)) {
           fileIo.unlinkSync(name);

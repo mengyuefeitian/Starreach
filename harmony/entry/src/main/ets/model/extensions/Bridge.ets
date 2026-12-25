@@ -487,8 +487,13 @@ export class Bridge {
     if (exceedsBytes(data as string, MAX_DATA)) {
       return reply(failure('size', 'Message exceeded maximum allowed size of 4MB.'))
     }
+    return this.finish(this.run(session, method as string, values, data as string))
+  }
+
+  // 单独成函数：等待期间不占着调用的 data，它可能有 4 MB
+  private async finish(work: Promise<Outcome>): Promise<string> {
     try {
-      return reply(await this.run(session, method as string, values, data as string))
+      return reply(await work)
     } catch (error) {
       // 原因可能含本机路径，不告诉网页
       return reply(failure('failed', 'The operation failed.'))

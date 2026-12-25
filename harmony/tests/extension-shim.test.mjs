@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setFlagsFromString } from 'node:v8'
 import vm from 'node:vm'
 
 const main = new URL('../entry/src/main/', import.meta.url)
@@ -33,7 +34,7 @@ const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringi
 
 function memoryFiles(initial = {}) {
   const files = {
-    texts: new Map(Object.entries(initial)), log: [], fail: '', gate: undefined,
+    kept: new Map(), texts: new Map(Object.entries(initial)), log: [], fail: '', gate: undefined,
     read: async id => { if (files.fail === 'read') throw new Error('io'); return files.texts.get(id) ?? '' },
     append: async (id, text) => {
       files.log.push('append')
@@ -47,18 +48,57 @@ function memoryFiles(initial = {}) {
       if (files.fail === 'replace') throw new Error('io')
       files.texts.set(id, parts.join(''))
     },
-    remove: id => { files.log.push('remove'); files.texts.delete(id) }
+    keep: async id => { files.log.push('keep'); if (files.fail === 'keep') throw new Error('io'); files.kept.set(id, files.texts.get(id)) },
+    remove: id => { files.log.push('remove'); files.texts.delete(id); files.kept.delete(id) }
   }
   return files
 }
 
 const PAGE = `
   var window = globalThis, self = globalThis, frames = globalThis, top = globalThis, parent = globalThis
-  var errors = [], listeners = []
+  var errors = []
   var console = { error(...a) { errors.push(String(a[a.length - 1]?.message ?? a[a.length - 1])) } }
-  var addEventListener = (type, f) => { listeners.push({ type, f }) }
-  var removeEventListener = () => {}
-  var document = { readyState: 'loading', adoptedStyleSheets: [] }
+  // 与浏览器相同：每个阶段开始时才取监听列表，先捕获后冒泡
+  var target = () => {
+    let list = []
+    const captures = o => o === true || (typeof o === 'object' && o !== null && o.capture === true)
+    const on = {
+      addEventListener(type, f, o) {
+        if (!list.some(l => l.type === type && l.f === f && l.capture === captures(o))) list.push({ type, f, capture: captures(o), once: o?.once === true })
+      },
+      removeEventListener(type, f, o) { list = list.filter(l => !(l.type === type && l.f === f && l.capture === captures(o))) },
+      phase(e, capture) {
+        for (const l of list.filter(l => l.type === e.type && l.capture === capture)) {
+          if (e.stopped) return
+          if (!list.includes(l)) continue
+          if (l.once) list = list.filter(x => x !== l)
+          l.f(e)
+        }
+      }
+    }
+    return on
+  }
+  var onWindow = target()
+  var { addEventListener, removeEventListener } = onWindow
+  var document = { readyState: 'loading', adoptedStyleSheets: [], visibilityState: 'visible', ...target() }
+  var fire = (type, isTrusted = true) => {
+    const e = { type, isTrusted, stopped: false, stopImmediatePropagation() { this.stopped = true } }
+    onWindow.phase(e, true)
+    if (type === 'visibilitychange') { document.phase(e, true); document.phase(e, false) }
+    onWindow.phase(e, false)
+  }
+  // 浏览器离开和返回网页时的顺序
+  var hide = () => {
+    fire('pagehide')
+    if (document.visibilityState === 'hidden') return
+    document.visibilityState = 'hidden'
+    fire('visibilitychange')
+  }
+  var show = () => {
+    document.visibilityState = 'visible'
+    fire('visibilitychange')
+    fire('pageshow')
+  }
 `
 
 // 真正的桥、会话、路由、存储和一次性地址，只有网页环境是假的
@@ -92,7 +132,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     moduleUrl: (session, path) => urls.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword)),
     handle: (...args) => handlers.handle(...args)
   })
-  const native = { sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
+  const native = { bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
 
   const context = (webId, url) => {
     const at = new URL(url)
@@ -345,6 +385,169 @@ test('rewriting the same keys does not make the file grow without end', async ()
   assert.match((await (await world({ files })).extension().page.chrome.storage.local.get('config')).config, /^39x/)
 })
 
+test('a rewrite keeps local and sync', async () => {
+  const files = memoryFiles()
+  const { storage } = (await world({ files })).extension().page.chrome
+  await storage.local.set({ kept: 'local' })
+  await storage.sync.set({ kept: 'sync' })
+  files.log.length = 0
+  for (let i = 0; i < 40; i++) await storage.local.set({ config: String(i).padEnd(100000, 'x') })
+  assert.ok(files.log.includes('replace'))
+  const again = (await world({ files })).extension().page.chrome.storage
+  assert.equal((await again.local.get('kept')).kept, 'local')
+  assert.deepEqual(plain(await again.sync.get()), { kept: 'sync' })
+})
+
+test('changes waiting for a slow write are bounded', async () => {
+  const files = memoryFiles()
+  const native = await world({ files })
+  const { local } = native.extension().page.chrome.storage
+  await local.set({ first: 1 })
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  const written = []
+  const { append, replace } = files
+  files.append = (id, text) => { written.push(text.length); return append(id, text) }
+  files.replace = (id, parts) => { written.push(parts.join('').length); return replace(id, parts) }
+  const jobs = [local.set({ start: 1 })]
+  await settle()
+  for (let i = 0; i < 12; i++) jobs.push(local.set({ big: String(i).padEnd(3 * MB, 'x') }))
+  // 反复新建再删除不同的键也一样
+  for (let i = 0; i < 12; i++) jobs.push(local.set({ ['k' + i]: 'y'.repeat(2 * MB) }), local.remove('k' + i))
+  await settle()
+  const shelf = native.storage.shelves.get(A)
+  assert.ok(shelf.pending.join('').length < 5 * MB)
+  open()
+  await Promise.all(jobs)
+  assert.equal(written.length, 2)
+  assert.ok(written[1] < 3.1 * MB, String(written))
+  const saved = await (await world({ files })).extension().page.chrome.storage.local.get()
+  assert.deepEqual([Object.keys(saved).sort(), saved.big.slice(0, 3)], [['big', 'first', 'start'], '11x'])
+})
+
+test('calls waiting for a slow write do not hold their content', async () => {
+  setFlagsFromString('--expose-gc')
+  const gc = vm.runInNewContext('gc')
+  // 大段文本可能放在堆外
+  const used = () => { gc(); const { heapUsed, external } = process.memoryUsage(); return (heapUsed + external) / MB }
+  const files = memoryFiles()
+  const native = await world({ files })
+  native.content()
+  const { token, url } = [...native.router.endpoints.values()].find(item => item.session.webId === 't1').session
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  const before = used()
+  const jobs = []
+  for (let i = 0; i < 20; i++) {
+    const text = JSON.stringify(String(i).padEnd(3 * MB, 'x'))
+    // 经过 Buffer，免得各次内容共用同一段内存
+    const data = Buffer.from(`[["big",${text.length}]]\n${text}`).toString('latin1')
+    jobs.push(native.bridge.call('t1', url, token, 'storage.set', '{"area":"local"}', data))
+  }
+  await settle()
+  const held = used() - before
+  open()
+  assert.ok((await Promise.all(jobs)).every(text => text.startsWith('{"ok":true')))
+  assert.ok(held < 20, `${held} MB`)
+})
+
+test('many tiny keys count with their overhead, so the file stays within the quota', async () => {
+  const files = memoryFiles()
+  const { storage } = (await world({ files })).extension().page.chrome
+  let stored = 0
+  await assert.rejects(async () => {
+    for (let block = 0; block < 20; block++) {
+      const items = {}
+      for (let i = 0; i < 50000; i++) items[(block * 50000 + i).toString(36)] = 1
+      await storage.local.set(items)
+      stored += 50000
+    }
+  }, /QUOTA_BYTES/)
+  assert.ok(stored >= 50000 && stored <= 200000, String(stored))
+  assert.ok(files.texts.get(A).length <= 10 * MB)
+  await assert.rejects(async () => {
+    for (let block = 0; block < 20; block++) {
+      const items = {}
+      for (let i = 0; i < 50000; i++) items[(block * 50000 + i).toString(36)] = 1
+      await storage.session.set(items)
+    }
+  }, /QUOTA_BYTES/)
+  // 用满之后仍能变小，清空后额度全部回来
+  await storage.local.set({ 0: 2 })
+  await storage.local.remove('1')
+  for (let round = 0; round < 3; round++) {
+    await storage.local.clear()
+    await storage.local.set({ a: 'x'.repeat(3.9 * MB) })
+    await storage.sync.set({ a: 'x'.repeat(3.9 * MB) })
+    await assert.rejects(storage.local.set({ b: 'x'.repeat(3 * MB) }), /QUOTA_BYTES/)
+    await storage.sync.clear()
+  }
+})
+
+test('over the quota values can shrink or stay the same size but not grow', async () => {
+  // 旧文件可能已经超过上限
+  const big = JSON.stringify('x'.repeat(6 * MB))
+  const rows = JSON.stringify([['local', 'a', big.length], ['local', 'b', big.length], ['local', 'c', 1]])
+  const files = memoryFiles({ [A]: `${rows}\n${big}${big}1\n` })
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  await assert.rejects(local.set({ c: 10 }), /QUOTA_BYTES/)
+  await local.set({ c: 2 })
+  await local.set({ b: 'small' })
+  await local.set({ c: 10 })
+  assert.equal((await local.get('c')).c, 10)
+})
+
+test('clearing the session data gives its whole quota back', async () => {
+  const native = await world()
+  const { session } = native.extension().page.chrome.storage
+  for (let round = 0; round < 3; round++) {
+    for (const name of ['a', 'b', 'c']) await session.set({ [name]: 'x'.repeat(3.2 * MB) })
+    native.storage.endSession(A)
+  }
+})
+
+test('a damaged file is copied before it is rewritten', async () => {
+  const text = '[["local","a",1]]\n1\n[["local","b",1]]\nXX\n[["local","c",1]]\n3\n'
+  const files = memoryFiles({ [A]: text })
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  assert.deepEqual(plain(await local.get()), { a: 1 })
+  assert.deepEqual(files.log, [])
+  await local.set({ d: 4 })
+  assert.deepEqual(files.log, ['keep', 'replace'])
+  assert.equal(files.kept.get(A), text)
+  await local.set({ e: 5 })
+  assert.deepEqual(files.log, ['keep', 'replace', 'append'])
+  // 副本存不下来不影响保存
+  const other = memoryFiles({ [A]: text })
+  other.fail = 'keep'
+  await (await world({ files: other })).extension().page.chrome.storage.local.set({ d: 4 })
+  assert.match(other.texts.get(A), /"d"/)
+})
+
+test('reinstalling while an old write is still running keeps only the new data', async () => {
+  const native = await world()
+  const { files, storage } = native
+  const { local } = native.extension().page.chrome.storage
+  await local.set({ old: 1 })
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  local.set({ old: 2 }).catch(() => {})
+  await settle()
+  storage.remove(A)
+  storage.installed(A)
+  const first = local.set({ lost: 1 }).catch(() => {})
+  await settle()
+  // 安装前会再清一次
+  storage.remove(A)
+  storage.installed(A)
+  const saved = local.set({ fresh: 1 })
+  await settle()
+  open()
+  await Promise.all([first, saved])
+  assert.deepEqual(plain(await local.get()), { fresh: 1 })
+  assert.deepEqual(plain(await (await world({ files })).extension().page.chrome.storage.local.get()), { fresh: 1 })
+})
+
 test('removing an extension removes its data for good', async () => {
   const native = await world()
   const { files, storage } = native
@@ -373,7 +576,11 @@ test('the installer removes the data together with the extension', () => {
   const text = source('ExtensionInstaller')
   const remove = text.slice(text.indexOf('async remove('), text.indexOf('iconPath('))
   assert.ok(remove.indexOf('this.store.write') < remove.indexOf('this.storage.remove(id)'))
-  assert.match(text.slice(text.indexOf('async commit('), text.indexOf('async discard(')), /this\.storage\.installed\(id\)/)
+  // 上次卸载中断时留下的数据不能给新装的扩展；更新时要保留
+  const commit = text.slice(text.indexOf('async commit('), text.indexOf('async discard('))
+  assert.match(commit, /if \(list !== undefined && !list\.some\(\(item: InstalledExtension\): boolean => item\.id === id\)\) \{\s+this\.storage\.remove\(id\);\s+\}/)
+  assert.ok(commit.indexOf('this.storage.remove(id)') < commit.indexOf('replaceInstalled('))
+  assert.ok(commit.indexOf('replaceInstalled(') < commit.indexOf('this.storage.installed(id)'))
 })
 
 test('content written directly to the bridge cannot break readers or forge changes', async () => {
@@ -414,6 +621,12 @@ test('messages are answered by callback, by sendResponse later and by a promise'
   assert.deepEqual([sender.id, sender.frameId, sender.tab.id, sender.documentLifecycle], [A, 0, 7, 'active'])
   assert.equal(await page.runtime.sendMessage({ later: 1 }), 'late')
   assert.equal(await page.runtime.sendMessage(A, { later: 1 }), 'late')
+  for (const target of [null, undefined]) {
+    assert.deepEqual(plain(await page.runtime.sendMessage(target, { now: 3 })), { got: 3 })
+    assert.deepEqual(plain(await page.runtime.sendMessage(target, { now: 3 }, {})), { got: 3 })
+    assert.deepEqual(plain(await new Promise(resolve => page.runtime.sendMessage(target, { now: 4 }, resolve))), { got: 4 })
+  }
+  assert.deepEqual(plain(await page.runtime.sendMessage({ now: 5 }, {})), { got: 5 })
   assert.equal(await page.runtime.sendMessage({ promise: 1 }), 'promised')
   assert.equal(await page.runtime.sendMessage({ nothing: 1 }), undefined)
   assert.equal(await page.runtime.sendMessage({ empty: 1 }), undefined)
@@ -435,6 +648,16 @@ test('messages without a receiver, to other extensions or that cannot be sent fa
   const loop = {}
   loop.loop = loop
   await assert.rejects(page.runtime.sendMessage(loop), /circular/)
+})
+
+test('a listener that returned true wins over what async listeners resolve to', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  let value
+  bg.runtime.onMessage.addListener(async () => value)
+  bg.runtime.onMessage.addListener((message, from, respond) => { setImmediate(() => respond('real')); return true })
+  bg.runtime.onMessage.addListener(async () => value)
+  for (value of [null, false, 0, 'other', undefined]) assert.equal(await page.runtime.sendMessage(1), 'real')
 })
 
 test('one listener that throws does not stop the others, an unsendable answer ends the wait', async () => {
@@ -583,24 +806,23 @@ test('returning from the back-forward cache starts a new session', async () => {
   const bg = native.extension().page.chrome
   const made = native.content()
   const { chrome, page } = made
-  const show = (type, isTrusted = true) => { for (const l of [...page.listeners]) if (l.type === type) l.f({ isTrusted }) }
   const seen = []
   chrome.runtime.onMessage.addListener((message, from, respond) => respond('page ' + message))
   bg.runtime.onConnect.addListener(() => {})
   const port = chrome.runtime.connect()
   port.onDisconnect.addListener(() => seen.push('closed'))
   await settle()
-  show('pagehide', false)
+  page.fire('pagehide', false)
   assert.equal(await bg.tabs.sendMessage(7, 1), 'page 1')
-  show('pagehide')
+  page.hide()
   await settle()
   await assert.rejects(bg.tabs.sendMessage(7, 1), { message: NO_RECEIVER })
   await assert.rejects(chrome.runtime.sendMessage(1), /context invalidated/)
   assert.deepEqual(seen, [])
   native.sessions.navigated('t1', SITE, false)
-  show('pageshow', false)
+  page.fire('pageshow', false)
   await assert.rejects(chrome.runtime.sendMessage(1), /context invalidated/)
-  show('pageshow')
+  page.show()
   await settle()
   assert.deepEqual(seen, ['closed'])
   assert.throws(() => port.postMessage(1), /disconnected/)
@@ -610,6 +832,48 @@ test('returning from the back-forward cache starts a new session', async () => {
   const [, name, password] = /=(\w+)\("(\w+)"\)/.exec(native.urls.consume(native.parseExtensionUrl(url)))
   assert.equal(page[name](password).chrome, chrome)
   assert.equal(page[name]('wrong'), undefined)
+})
+
+test('what the extension saves while the page is leaving still arrives', async () => {
+  for (const [hidden, stops] of [[false, false], [true, false], [false, true]]) {
+    const native = await world()
+    const bg = native.extension().page.chrome
+    const { chrome, page } = native.content()
+    chrome.runtime.onMessage.addListener((message, from, respond) => respond('page'))
+    let closed = 0
+    bg.runtime.onConnect.addListener(() => {})
+    chrome.runtime.connect().onDisconnect.addListener(() => { closed++ })
+    await settle()
+    const { local } = chrome.storage
+    // 返回时的 visibilitychange 早于 pageshow，那时还没有新会话
+    const save = name => e => { if (e.isTrusted) local.set({ [name]: 1 }).catch(() => {}) }
+    page.addEventListener('pagehide', save('capture'), true)
+    page.addEventListener('pagehide', save('bubble'))
+    page.document.addEventListener('visibilitychange', save('document'))
+    page.addEventListener('visibilitychange', save('window'))
+    page.document.visibilityState = hidden ? 'hidden' : 'visible'
+    // 网页可以截住事件，那时会话到返回时才结束
+    if (stops) page.addEventListener('visibilitychange', e => e.stopImmediatePropagation())
+    page.hide()
+    await settle()
+    assert.deepEqual(Object.keys(await bg.storage.local.get()).sort(), hidden ? ['bubble', 'capture'] : ['bubble', 'capture', 'document', 'window'])
+    if (!stops) await assert.rejects(bg.tabs.sendMessage(7, 1), { message: NO_RECEIVER })
+    native.sessions.navigated('t1', SITE, false)
+    page.show()
+    await settle()
+    assert.equal(await bg.tabs.sendMessage(7, 1), 'page')
+    assert.equal(closed, 1)
+    // 只是切换标签页不结束会话，第二次离开照样保存
+    page.document.visibilityState = 'hidden'
+    page.fire('visibilitychange')
+    assert.equal(await bg.tabs.sendMessage(7, 1), 'page')
+    await bg.storage.local.clear()
+    // 第一次离开之后才加的监听者也排在前面
+    page.addEventListener('pagehide', save('late'))
+    page.hide()
+    await settle()
+    assert.deepEqual(Object.keys(await bg.storage.local.get()).sort(), ['bubble', 'capture', 'late'])
+  }
 })
 
 // 网页在注入之后改写所有常用的内置函数，记下经过它们的一切
@@ -656,7 +920,8 @@ test('a page that patches the built-ins afterwards never sees the key, the token
   chrome.runtime.getURL('main.js')
   chrome.i18n.getMessage('hello', ['x'])
   page.push('{bad', 'x')
-  for (const type of ['pagehide', 'pageshow']) for (const l of [...page.listeners]) if (l.type === type) l.f({ isTrusted: true })
+  page.hide()
+  page.show()
   await chrome.storage.local.get('a')
   assert.deepEqual(seen, ['changed', 'hello'])
   run(`JSON.parse('"visible"')`)
@@ -768,6 +1033,38 @@ test('alarms, offscreen documents and contexts reach their native parts', async 
   assert.equal((await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.BACKGROUND] })).length, 1)
   assert.equal((await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).length, 0)
   assert.equal((await chrome.runtime.getContexts({})).length, 1)
+})
+
+test('arguments sent past the shim are checked', async () => {
+  const { NativeHandlers } = await loadFile('NativeHandlers')
+  const { matchesPattern } = await loadFile('MatchPattern')
+  const done = []
+  const handlers = new NativeHandlers({
+    storage: async () => { throw new Error('unused') }, now: () => 0, contexts: () => [],
+    tabs: { list: () => [{ id: 7, windowId: 1, active: true }], matches: matchesPattern, create: async (id, url) => { done.push(url); return { id: 9 } } },
+    offscreen: { has: () => false, create: async (id, url) => { done.push(url) }, close: async () => { done.push('close'); return true } },
+    alarms: { set: (id, alarm) => done.push(alarm), list: () => [], clear: () => { done.push('clear'); return true } }
+  })
+  const ask = (method, args, data) => handlers.handle({ extensionId: A, caller: 'extension' }, method, args, data)
+  const wrong = [
+    ...['', 'null', '[]', '5', '"x"', '{'].flatMap(text => [['tabs.query', {}, text], ['tabs.create', {}, text], ['runtime.getContexts', {}, text],
+      ['offscreen.createDocument', {}, text], ['alarms.create', { name: 'a' }, text]]),
+    ['tabs.create', {}, '{"active":true}'], ['tabs.create', {}, '{"url":["https://x.test/"],"active":true}'],
+    ['tabs.create', {}, '{"url":"https://x.test/"}'], ['tabs.create', {}, '{"url":"https://x.test/","active":1}'],
+    ['tabs.other', {}, '{"url":"https://x.test/","active":true}'],
+    ['offscreen.createDocument', {}, '{"url":5}'], ['offscreen.other', {}, '{"url":"a.html"}'],
+    ['alarms.create', {}, '{"when":5}'], ['alarms.create', { name: 5 }, '{"when":5}'], ['alarms.clear', { name: 5 }, ''], ['alarms.get', { name: null }, ''],
+    ['alarms.create', { name: 'a' }, '{}'], ['alarms.create', { name: 'a' }, '{"when":"5"}'], ['alarms.create', { name: 'a' }, '{"when":5,"delayInMinutes":1}'],
+    ['alarms.other', { name: 'a' }, '{"when":5}']
+  ]
+  for (const [method, args, data] of wrong) assert.equal((await ask(method, args, data)).code, 'input', `${method} ${JSON.stringify(args)} ${data}`)
+  assert.deepEqual(done, [])
+  assert.equal((await ask('tabs.get', { tabId: '7' }, '')).code, 'failed')
+  assert.equal((await ask('tabs.query', {}, '{"url":[5,null]}')).data, '[]')
+  // 过去的时间和负的间隔
+  await ask('alarms.create', { name: 'a' }, '{"when":-5}')
+  await ask('alarms.create', { name: 'b' }, '{"delayInMinutes":-5,"periodInMinutes":-1}')
+  assert.deepEqual(done, [{ name: 'a', scheduledTime: 0, periodInMinutes: undefined }, { name: 'b', scheduledTime: 30000, periodInMinutes: 0.5 }])
 })
 
 test('parts that are not connected yet fail instead of throwing', async () => {

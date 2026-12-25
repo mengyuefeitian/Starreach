@@ -162,6 +162,11 @@ export class ExtensionInstaller implements InstallSteps {
     if (!isExtensionId(id)) {
       return false;
     }
+    // 没有登记却有数据，是上次卸载在中途被打断留下的
+    const list = this.store.readable();
+    if (list !== undefined && !list.some((item: InstalledExtension): boolean => item.id === id)) {
+      this.storage.remove(id);
+    }
     const done = replaceInstalled(folder, this.installedPath(id), this.filesFor((): boolean => this.saveInfo(id, info)));
     if (done) {
       this.storage.installed(id);
