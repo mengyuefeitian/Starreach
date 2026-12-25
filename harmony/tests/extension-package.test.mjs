@@ -355,3 +355,27 @@ test('names longer than the unpacker reads do not parse', async () => {
   // the limit counts bytes, not characters: 86 characters here are 258 bytes
   assert.equal(await list(zipOf([manifest, { name: '星'.repeat(86) }])), undefined)
 })
+
+test('the key type is read from the public key itself', async () => {
+  const { keyAlgorithm } = await load()
+  for (const modulusLength of [1024, 2048, 3072, 4096]) {
+    assert.equal(keyAlgorithm('rsa', keyPair('rsa', { modulusLength }).der), 'RSA' + modulusLength)
+  }
+  assert.equal(keyAlgorithm('ecdsa', curve.der), 'ECC256')
+})
+
+test('mismatched, oversized and damaged public keys have no key type', async () => {
+  const { keyAlgorithm } = await load()
+  const other = keyPair('ec', { namedCurve: 'secp256k1' }).der
+  const wide = keyPair('ec', { namedCurve: 'secp384r1' }).der
+  const pss = keyPair('rsa-pss', { modulusLength: 2048 }).der
+  const refused = [
+    ['rsa', curve.der], ['ecdsa', own.der], ['ecdsa', other], ['ecdsa', wide], ['rsa', pss], ['dsa', own.der],
+    ['rsa', new Uint8Array(0)], ['rsa', cat(own.der, [0])], ['rsa', own.der.subarray(0, 293)],
+    ['rsa', new Uint8Array(200000)], ['ecdsa', cat(curve.der, [0])],
+    ['rsa', keyPair('rsa', { modulusLength: 8192, publicExponent: 65537 }).der],
+  ]
+  for (const [index, [algorithm, der]] of refused.entries()) {
+    assert.equal(keyAlgorithm(algorithm, der), '', String(index))
+  }
+})

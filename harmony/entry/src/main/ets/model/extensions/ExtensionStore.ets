@@ -17,13 +17,21 @@ export class ExtensionStore {
     }
   }
 
-  read(): InstalledExtension[] {
+  // 读不出来时返回 undefined。要在旧列表上修改再保存时用这个，免得把读取失败当成空列表覆盖掉。
+  readable(): InstalledExtension[] | undefined {
+    if (this.storage === undefined) {
+      return undefined;
+    }
     try {
-      const raw = this.storage?.getSync(LIST_KEY, '');
+      const raw = this.storage.getSync(LIST_KEY, '');
       return typeof raw === 'string' ? parseRegistry(raw) : [];
     } catch {
-      return [];
+      return undefined;
     }
+  }
+
+  read(): InstalledExtension[] {
+    return this.readable() ?? [];
   }
 
   // 返回 false 表示没有存进去，调用方不能当作保存成功。

@@ -107,3 +107,13 @@ test('a failed save is reported to the caller and leaves the old list', () => {
   assert.match(write.slice(write.indexOf('flushSync')), /putSync\(LIST_KEY, previous\)[\s\S]*return false;/)
   assert.doesNotMatch(write, /\?\.|throw /)
 })
+
+test('an unreadable registry is not mistaken for an empty one', () => {
+  const store = readFileSync(new URL('./ExtensionStore.ets', source), 'utf8')
+  const start = store.indexOf('readable(): InstalledExtension[] | undefined {')
+  assert.ok(start > 0)
+  const readable = store.slice(start, store.indexOf('read(): InstalledExtension[] {'))
+  assert.match(readable, /if \(this\.storage === undefined\) \{\s*return undefined;/)
+  assert.match(readable, /catch \{\s*return undefined;/)
+  assert.match(store, /return this\.readable\(\) \?\? \[\];/)
+})

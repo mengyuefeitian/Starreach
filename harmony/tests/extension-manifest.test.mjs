@@ -193,3 +193,16 @@ test('name, version and description cannot crowd out the permission lines', asyn
   assert.equal(read({ description: 'd'.repeat(500) }).info.description, 'd'.repeat(132))
   assert.equal(read({ description: 'd'.repeat(131) + '\u{1F600}' }).info.description, 'd'.repeat(131))
 })
+
+test('the default locale is only accepted as a plain folder name', async () => {
+  const { defaultLocale } = await load()
+  const read = value => defaultLocale(JSON.stringify({ default_locale: value }))
+  for (const locale of ['en', 'zh_CN', 'es_419', 'fil', 'pt-BR']) {
+    assert.equal(read(locale), locale)
+  }
+  for (const locale of [undefined, '', 5, ['en'], '..', '../en', 'en/..', '/en', 'en\\x', 'en\n', 'e n', 'en%2f', 'x'.repeat(40)]) {
+    assert.equal(read(locale), '', String(locale))
+  }
+  assert.equal(defaultLocale('\uFEFF{"default_locale":"en"}'), 'en')
+  assert.equal(defaultLocale('nope'), '')
+})

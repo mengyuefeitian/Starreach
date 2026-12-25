@@ -1,0 +1,295 @@
+import { common } from '@kit.AbilityKit';
+import { taskpool } from '@kit.ArkTS';
+import { webview } from '@kit.ArkWeb';
+import { zlib } from '@kit.BasicServicesKit';
+import { fileIo } from '@kit.CoreFileKit';
+import { http } from '@kit.NetworkKit';
+import { ExtensionStore } from './ExtensionStore';
+import {
+  InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, planRecovery, replaceInstalled, settleUpdate
+} from './InstallFlow';
+import { defaultLocale, ExtensionInfo, ManifestResult, readManifest } from './Manifest';
+import { CHUNK_BYTES, logFailure, MAX_PACKAGE_BYTES } from './PackagePlatform';
+import { isUnpackedTask, verifyPackageTask } from './PackageTasksPlatform';
+import { InstalledExtension, upsert, without } from './Registry';
+
+const STAGING = '.staging';
+const BACKUP_SUFFIX = '.old';
+// manifest.json 和语言文件实际只有几十 KB
+const MAX_TEXT_BYTES = 1024 * 1024;
+// 系统的 readTimeout 算的是整个请求的总时间；十几 MB 的包在慢网络下要几分钟
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+// 恢复时只看目录是否完整，不因内核版本否定已装好的扩展
+const ANY_KERNEL = Number.MAX_SAFE_INTEGER;
+// 临时文件名带本次进程的标记：清理时只删以前留下的，不碰正在进行的安装
+const SESSION: string = Date.now().toString(36) + '-';
+let created = 0;
+
+function downloadAddress(id: string): string {
+  return 'https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&x=id%3D' + id +
+    '%26installsource%3Dondemand%26uc';
+}
+
+function archiveOf(path: string): string {
+  return path + '.zip';
+}
+
+async function removePath(path: string): Promise<void> {
+  try {
+    if (!fileIo.accessSync(path)) {
+      return;
+    }
+    if (fileIo.lstatSync(path).isDirectory()) {
+      await fileIo.rmdir(path);
+    } else {
+      await fileIo.unlink(path);
+    }
+  } catch (error) {
+    // 留在临时目录里，下次启动再删
+    logFailure('removing a temporary file', error as Error);
+  }
+}
+
+async function writePackage(path: string, content: ArrayBuffer): Promise<void> {
+  const file = await fileIo.open(path,
+    fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+  try {
+    let at = 0;
+    while (at < content.byteLength) {
+      const count = await fileIo.write(file.fd, content.slice(at, at + CHUNK_BYTES));
+      if (count <= 0) {
+        throw new Error('Nothing was written');
+      }
+      at += count;
+    }
+  } finally {
+    await fileIo.close(file);
+  }
+}
+
+// 用系统接口实现安装流程。目录：extensions/<id> 是正式安装，extensions/<id>.old 是更新时的备份，
+// extensions/.staging 放临时文件和等待删除的旧目录。
+export class ExtensionInstaller implements InstallSteps {
+  private readonly root: string;
+  private readonly store: ExtensionStore;
+
+  constructor(context: common.UIAbilityContext) {
+    this.root = context.filesDir + '/extensions';
+    this.store = new ExtensionStore(context);
+  }
+
+  async download(id: string): Promise<string> {
+    if (!isExtensionId(id)) {
+      throw new Error('Not an extension id');
+    }
+    const path = this.temporaryPath() + '.crx';
+    const request = http.createHttp();
+    try {
+      const response = await request.request(downloadAddress(id), {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER,
+        usingCache: false,
+        connectTimeout: 15000,
+        readTimeout: DOWNLOAD_TIMEOUT_MS,
+        maxLimit: MAX_PACKAGE_BYTES
+      });
+      if (response.responseCode !== 200 || !(response.result instanceof ArrayBuffer) ||
+        response.result.byteLength > MAX_PACKAGE_BYTES) {
+        throw new Error('Unexpected response ' + response.responseCode);
+      }
+      await writePackage(path, response.result);
+      return path;
+    } catch (error) {
+      logFailure('download', error as Error);
+      await removePath(path);
+      throw error as Error;
+    } finally {
+      request.destroy();
+    }
+  }
+
+  async verify(path: string, id: string): Promise<string> {
+    try {
+      return await taskpool.execute(verifyPackageTask, path, id, archiveOf(path)) as string;
+    } catch (error) {
+      logFailure('package check', error as Error);
+      throw error as Error;
+    }
+  }
+
+  // 只解压 verify 写出的压缩包，不再读下载的安装包
+  async unpack(path: string, id: string): Promise<string> {
+    const archive = archiveOf(path);
+    const folder = this.temporaryPath();
+    try {
+      fileIo.mkdirSync(folder);
+      await zlib.decompressFile(archive, folder);
+      if (!(await taskpool.execute(isUnpackedTask, archive, folder) as boolean)) {
+        throw new Error('Incomplete files for ' + id);
+      }
+      return folder;
+    } catch (error) {
+      logFailure('unpacking', error as Error);
+      await removePath(folder);
+      throw error as Error;
+    } finally {
+      await removePath(archive);
+    }
+  }
+
+  async inspect(folder: string): Promise<ManifestResult> {
+    let userAgent = '';
+    try {
+      userAgent = webview.WebviewController.getDefaultUserAgent();
+    } catch (error) {
+      logFailure('reading the user agent', error as Error);
+    }
+    return this.manifestOf(folder, kernelVersion(userAgent));
+  }
+
+  async commit(folder: string, id: string, info: ExtensionInfo): Promise<boolean> {
+    if (!isExtensionId(id)) {
+      return false;
+    }
+    return replaceInstalled(folder, this.installedPath(id), this.filesFor((): boolean => this.saveInfo(id, info)));
+  }
+
+  async discard(paths: string[]): Promise<void> {
+    for (const path of paths) {
+      await removePath(path);
+      // verify 之后没有走到 unpack 时，压缩包还在
+      await removePath(archiveOf(path));
+    }
+  }
+
+  // 先存登记表再移走文件；没存成功时什么都不删，返回 false
+  async remove(id: string): Promise<boolean> {
+    const list = isExtensionId(id) ? this.store.readable() : undefined;
+    if (list === undefined || !this.store.write(without(list, id))) {
+      return false;
+    }
+    const target = this.installedPath(id);
+    // 先移备份：中途被杀时，剩下的只会是登记表里没有的正式目录
+    for (const path of [target + BACKUP_SUFFIX, target]) {
+      try {
+        if (fileIo.accessSync(path)) {
+          this.trash(path);
+        }
+      } catch (error) {
+        logFailure('removing an extension', error as Error);
+      }
+    }
+    return true;
+  }
+
+  // ID 或路径不合规时返回空字符串
+  iconPath(id: string, icon: string): string {
+    return isExtensionId(id) && isPackagePath(icon) ? this.installedPath(id) + '/' + icon : '';
+  }
+
+  // 处理上次中断留下的备份和临时文件，可以重复调用。
+  // 登记表里没有的目录不删：读取登记表失败时看起来也是空的，那样会删掉全部扩展。
+  async cleanUp(): Promise<void> {
+    const stale: string[] = [];
+    try {
+      if (!fileIo.accessSync(this.root)) {
+        return;
+      }
+      const plan = planRecovery(fileIo.listFileSync(this.root));
+      const backups = plan.restore.concat(plan.remove).filter((name: string): boolean => name !== STAGING);
+      for (const name of backups) {
+        this.recover(name.slice(0, -BACKUP_SUFFIX.length));
+      }
+      if (plan.remove.indexOf(STAGING) >= 0) {
+        const staging = this.root + '/' + STAGING;
+        for (const name of fileIo.listFileSync(staging)) {
+          if (!name.startsWith(SESSION)) {
+            stale.push(staging + '/' + name);
+          }
+        }
+      }
+    } catch (error) {
+      logFailure('clean-up', error as Error);
+    }
+    for (const path of stale) {
+      await removePath(path);
+    }
+  }
+
+  private recover(id: string): void {
+    const list = this.store.readable();
+    if (!isExtensionId(id) || list === undefined) {
+      return;
+    }
+    const target = this.installedPath(id);
+    const listed = list.some((item: InstalledExtension): boolean => item.id === id);
+    try {
+      settleUpdate(target, listed, this.installedInfo(target) !== undefined, this.filesFor((): boolean => {
+        const info = this.installedInfo(target);
+        return info !== undefined && this.saveInfo(id, info);
+      }));
+    } catch (error) {
+      logFailure('recovering an extension', error as Error);
+    }
+  }
+
+  private installedInfo(folder: string): ExtensionInfo | undefined {
+    try {
+      return this.manifestOf(folder, ANY_KERNEL).info;
+    } catch (error) {
+      logFailure('reading an installed manifest', error as Error);
+      return undefined;
+    }
+  }
+
+  private manifestOf(folder: string, kernel: number): ManifestResult {
+    const manifest = this.readText(folder + '/manifest.json');
+    const locale = defaultLocale(manifest);
+    const messages = folder + '/_locales/' + locale + '/messages.json';
+    return readManifest(manifest, locale !== '' && fileIo.accessSync(messages) ? this.readText(messages) : '', kernel);
+  }
+
+  private readText(path: string): string {
+    const state = fileIo.lstatSync(path);
+    if (!state.isFile() || state.size > MAX_TEXT_BYTES) {
+      throw new Error('Unreadable text file');
+    }
+    return fileIo.readTextSync(path);
+  }
+
+  // 读不出登记表时按失败处理，不能拿空列表去覆盖
+  private saveInfo(id: string, info: ExtensionInfo): boolean {
+    const list = this.store.readable();
+    return list !== undefined && this.store.write(upsert(list, id, info));
+  }
+
+  private filesFor(save: () => boolean): InstalledFiles {
+    const files: InstalledFiles = {
+      exists: (path: string): boolean => fileIo.accessSync(path),
+      move: (from: string, to: string): void => fileIo.renameSync(from, to),
+      trash: (path: string): void => this.trash(path),
+      save: save
+    };
+    return files;
+  }
+
+  private installedPath(id: string): string {
+    return this.root + '/' + id;
+  }
+
+  private temporaryPath(): string {
+    const staging = this.root + '/' + STAGING;
+    if (!fileIo.accessSync(staging)) {
+      fileIo.mkdirSync(staging, true);
+    }
+    created++;
+    return staging + '/' + SESSION + created;
+  }
+
+  // 改名是一步完成的，不会留下删了一半的正式目录；真正的删除放到后面
+  private trash(path: string): void {
+    const discarded = this.temporaryPath();
+    fileIo.renameSync(path, discarded);
+    removePath(discarded);
+  }
+}

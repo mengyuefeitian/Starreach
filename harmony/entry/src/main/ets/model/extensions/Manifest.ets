@@ -32,6 +32,7 @@ const ALL_URLS = '<all_urls>'
 const MAX_NAME = 75
 const MAX_VERSION = 32
 const MAX_DESCRIPTION = 132
+const LOCALE = /^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,2}$/
 const PERMISSION_ID = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/
 
 function parseObject(text: string): Record<string, Object> | undefined {
@@ -145,6 +146,13 @@ function majorVersion(value: Object | undefined): number {
   }
   const major = parseInt(value as string, 10)
   return major > 0 ? major : 0
+}
+
+// 默认语言的目录名；会拼进文件路径，所以只接受普通的语言代码
+export function defaultLocale(text: string): string {
+  const manifest = parseObject(text)
+  const locale: Object | undefined = manifest === undefined ? undefined : manifest['default_locale']
+  return typeof locale === 'string' && LOCALE.test(locale as string) ? locale as string : ''
 }
 
 export function readManifest(text: string, messages: string, kernel: number): ManifestResult {

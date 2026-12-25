@@ -32,6 +32,15 @@ const WIRE_VARINT = 0
 const WIRE_FIXED64 = 1
 const WIRE_BYTES = 2
 const WIRE_FIXED32 = 5
+const RSA_BITS: number[] = [1024, 2048, 3072, 4096]
+// 4096 位公钥约 550 字节
+const MAX_RSA_KEY_BYTES = 600
+// AlgorithmIdentifier：rsaEncryption，参数为 NULL
+const RSA_ALGORITHM: number[] = [0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00]
+// P-256 未压缩公钥的固定开头，后面是 64 字节坐标
+const P256_PREFIX: number[] = [0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+  0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04]
+const P256_KEY_BYTES = 91
 
 interface ProtoField {
   number: number
@@ -212,6 +221,76 @@ async function hasKeyFor(crx: CrxFile, wantedId: string, crypto: CrxCrypto): Pro
     }
   }
   return false
+}
+
+interface DerValue {
+  start: number
+  end: number
+}
+
+// 读一个 DER 值，要求标签一致且正好到 end 为止（exact）或不越过 end
+function derValue(data: Uint8Array, at: number, end: number, tag: number, exact: boolean): DerValue | undefined {
+  if (end - at < 2 || data[at] !== tag) {
+    return undefined
+  }
+  let length = data[at + 1]
+  let start = at + 2
+  if (length >= 128) {
+    const count = length - 128
+    if (count < 1 || count > 2 || end - start < count) {
+      return undefined
+    }
+    length = 0
+    for (let index = 0; index < count; index++) {
+      length = length * 256 + data[start + index]
+    }
+    start += count
+  }
+  if (start + length > end || (exact && start + length !== end)) {
+    return undefined
+  }
+  const value: DerValue = { start: start, end: start + length }
+  return value
+}
+
+function hasBytes(data: Uint8Array, at: number, wanted: number[]): boolean {
+  return data.length - at >= wanted.length &&
+    wanted.every((value: number, index: number): boolean => data[at + index] === value)
+}
+
+// 模数的位数；不是普通 RSA 公钥（SubjectPublicKeyInfo）时返回 0
+function rsaBits(key: Uint8Array): number {
+  const outer = derValue(key, 0, key.length, 0x30, true)
+  if (outer === undefined || !hasBytes(key, outer.start, RSA_ALGORITHM)) {
+    return 0
+  }
+  const bits = derValue(key, outer.start + RSA_ALGORITHM.length, outer.end, 0x03, true)
+  if (bits === undefined || key[bits.start] !== 0) {
+    return 0
+  }
+  const pair = derValue(key, bits.start + 1, bits.end, 0x30, true)
+  if (pair === undefined) {
+    return 0
+  }
+  const modulus = derValue(key, pair.start, pair.end, 0x02, false)
+  if (modulus === undefined || derValue(key, modulus.end, pair.end, 0x02, true) === undefined ||
+    key[modulus.start] !== 0 || key[modulus.start + 1] < 128) {
+    return 0
+  }
+  return (modulus.end - modulus.start - 1) * 8
+}
+
+// 系统加密库使用的密钥类型名，按公钥本身的内容判断；与声明的算法不符、过大或损坏时为空。
+// 1024 位仍要接受：开发者密钥决定扩展 ID，早年发布的扩展换不了。
+export function keyAlgorithm(algorithm: string, publicKey: Uint8Array): string {
+  if (algorithm === 'ecdsa') {
+    return publicKey.length === P256_KEY_BYTES && hasBytes(publicKey, 0, P256_PREFIX) ? 'ECC256' : ''
+  }
+  if (algorithm !== 'rsa' || publicKey.length > MAX_RSA_KEY_BYTES) {
+    return ''
+  }
+  const bits = rsaBits(publicKey)
+  return RSA_BITS.indexOf(bits) >= 0 ? 'RSA' + bits : ''
 }
 
 // 返回 '' 表示可信，'id' 表示不是所要的扩展，'signature' 表示签名不符
