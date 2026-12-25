@@ -1,4 +1,6 @@
+import BuildProfile from 'BuildProfile';
 import { isWebAddress } from '../model/BrowserPolicy';
+import { registerExtensionScheme } from '../model/extensions/SchemePlatform';
 import { Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 
@@ -25,6 +27,9 @@ export default class EntryAbility extends UIAbility {
   }
 
   onCreate(want: Want): void {
+    if (BuildProfile.DEBUG) {
+      registerExtensionScheme();
+    }
     this.acceptBrowserLink(want);
   }
 

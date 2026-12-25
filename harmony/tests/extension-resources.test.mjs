@@ -1,0 +1,278 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const loadFile = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(
+  readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8'))))
+const load = () => loadFile('Resources')
+
+const A = 'a'.repeat(32)
+const B = 'bp'.repeat(16)
+const at = (path, id = A) => `starreach-extension://${id}/${path}`
+const TOKEN = 'starreach-module'
+
+const manifest = extra => JSON.stringify({ manifest_version: 3, ...extra })
+const exposing = (resources, matches) => manifest({ web_accessible_resources: [{ resources, matches }] })
+const SHARED = exposing(['main.js', 'locales/*.json'], ['https://*.example.com/*'])
+const PAGE = 'https://www.example.com/a/b?c#d'
+
+const ask = extra => ({ url: at('main.js'), frameUrl: PAGE, navigation: '', owner: '', ...extra })
+const access = async (extra, text = SHARED) => {
+  const { parseExtensionUrl, resourceAccess } = await load()
+  const asked = ask(extra)
+  return resourceAccess(parseExtensionUrl(asked.url), asked, text)
+}
+
+test('an extension address gives its id and decoded path', async () => {
+  const { parseExtensionUrl } = await load()
+  assert.deepEqual(parseExtensionUrl(at('main.js')), { id: A, path: 'main.js', token: '' })
+  assert.deepEqual(parseExtensionUrl(at('a%20b/%E4%B8%AD.js?x=1#y')), { id: A, path: 'a b/中.js', token: '' })
+})
+
+test('addresses that leave the package are refused', async () => {
+  const { parseExtensionUrl } = await load()
+  for (const path of ['', '/', '../x', 'a/../../x', '%2e%2e/x', 'a/%2E%2e/x', '%2e%2e%2fx', '..%2f' + B + '/x', 'a%2f..%2fx',
+    '%252e%252e/x', 'a%5c..%5cx', 'a\\x', '/etc/passwd', '%2fetc/passwd', 'a//b', 'a/', './a', '%00', 'a%00.js',
+    'a%3Fb', 'a%23b', '%', '%ff', 'x'.repeat(256)]) {
+    assert.equal(parseExtensionUrl(at(path)), undefined, path)
+  }
+})
+
+test('only a plain extension address is accepted', async () => {
+  const { parseExtensionUrl } = await load()
+  for (const url of ['', `https://${A}/x`, `chrome-extension://${A}/x`, `starreach-extension://${A}`,
+    `starreach-extension://${A}:1/x`, `starreach-extension://u@${A}/x`, `starreach-extension://${A}a/x`,
+    `starreach-extension://.staging/x`, `starreach-extension://${A}.old/x`, ` ${at('x')}`, `blob:${at('x')}`,
+    `starreach-extension:///${A}/x`, `starreach-extension://${A.toUpperCase()}/x`]) {
+    assert.equal(parseExtensionUrl(url), undefined, url)
+  }
+})
+
+test('paths follow the same rule as the installer', async () => {
+  const { parseExtensionUrl } = await load()
+  const { isPackagePath } = await loadFile('InstallFlow')
+  for (const path of ['a', 'a/b.js', '.a', 'a..b', '...', '..', '.', 'a/..', 'a//b', '/a', 'a/', 'a\\b', 'a%b', 'a?b',
+    'a#b', 'a\0b', '中 文.js', '']) {
+    assert.equal(parseExtensionUrl(at(encodeURIComponent(path))) !== undefined, isPackagePath(path), path)
+  }
+})
+
+test('extensionUrl and parseExtensionUrl agree on awkward names', async () => {
+  const { extensionUrl, parseExtensionUrl } = await load()
+  assert.equal(extensionUrl(A, 'a b/中&=+.js'), at('a%20b/%E4%B8%AD%26%3D%2B.js'))
+  assert.equal(parseExtensionUrl(extensionUrl(A, 'a b/中&=+.js')).path, 'a b/中&=+.js')
+})
+
+test('only installed and enabled extensions are served', async () => {
+  const { isServed } = await load()
+  const list = [{ id: A, enabled: true, incognito: false }, { id: B, enabled: false, incognito: true }]
+  assert.equal(isServed(list, A, false), true)
+  assert.equal(isServed(list, B, false), false)
+  assert.equal(isServed(list, B, true), false)
+  assert.equal(isServed(list, 'c'.repeat(32), false), false)
+})
+
+test('incognito needs the incognito switch', async () => {
+  const { isServed } = await load()
+  assert.equal(isServed([{ id: A, enabled: true, incognito: false }], A, true), false)
+  assert.equal(isServed([{ id: A, enabled: true, incognito: true }], A, true), true)
+})
+
+test('a web page needs both a matching resource and a matching site', async () => {
+  const { webAccessible } = await load()
+  assert.equal(webAccessible(SHARED, 'main.js', PAGE), true)
+  assert.equal(webAccessible(SHARED, 'locales/a/zh.json', 'http://example.com/'), false)
+  assert.equal(webAccessible(SHARED, 'locales/a/zh.json', 'https://example.com'), true)
+  assert.equal(webAccessible(SHARED, 'background.js', PAGE), false)
+  assert.equal(webAccessible(SHARED, 'xmain.js', PAGE), false)
+  assert.equal(webAccessible(SHARED, 'MAIN.js', PAGE), false)
+  assert.equal(webAccessible(SHARED, 'main.js', 'https://badexample.com/'), false)
+  assert.equal(webAccessible(SHARED, 'main.js', 'https://example.com.evil.net/'), false)
+  assert.equal(webAccessible(SHARED, 'main.js', 'https://www.example.com@evil.net/'), false)
+})
+
+test('a resource and a site from different entries do not combine', async () => {
+  const { webAccessible } = await load()
+  const text = manifest({ web_accessible_resources: [
+    { resources: ['a.js'], matches: ['https://a.com/*'] }, { resources: ['b.js'], matches: ['https://b.com/*'] }] })
+  assert.equal(webAccessible(text, 'a.js', 'https://a.com/'), true)
+  assert.equal(webAccessible(text, 'a.js', 'https://b.com/'), false)
+})
+
+test('resource wildcards match any characters and nothing else is special', async () => {
+  const { webAccessible } = await load()
+  const allowed = (glob, path) => webAccessible(exposing([glob], ['<all_urls>']), path, PAGE)
+  assert.equal(allowed('*', 'a/b.js'), true)
+  assert.equal(allowed('/a.js', 'a.js'), true)
+  assert.equal(allowed('a/*/c*.js', 'a/b/d/c1.js'), true)
+  assert.equal(allowed('*.js', 'a.js.map'), false)
+  assert.equal(allowed('a*a', 'a'), false)
+  assert.equal(allowed('a.js', 'abjs'), false)
+  assert.equal(allowed('a?js', 'a.js'), false)
+  assert.equal(allowed('', 'a.js'), false)
+})
+
+test('site patterns compare scheme, host and port', async () => {
+  const { webAccessible } = await load()
+  const allowed = (pattern, page) => webAccessible(exposing(['a.js'], [pattern]), 'a.js', page)
+  assert.equal(allowed('*://*/*', 'http://a.com/'), true)
+  assert.equal(allowed('<all_urls>', 'https://a.com/'), true)
+  assert.equal(allowed('https://*/*', 'http://a.com/'), false)
+  assert.equal(allowed('https://A.com/*', 'https://a.com:444/'), true)
+  assert.equal(allowed('https://a.com:444/*', 'https://a.com:444/'), true)
+  assert.equal(allowed('https://a.com:444/*', 'https://a.com/'), false)
+  assert.equal(allowed('https://a.com:443/*', 'https://a.com/'), true)
+  assert.equal(allowed('https://a.*/*', 'https://a.com/'), false)
+  assert.equal(allowed('https://a.com/private/*', 'https://a.com/private/'), false)
+})
+
+test('pages without a web address get nothing', async () => {
+  const { webAccessible } = await load()
+  const text = exposing(['*'], ['<all_urls>', 'file:///*', '*://*/*'])
+  for (const page of ['', 'about:blank', 'about:srcdoc', 'data:text/html,x', 'file:///a.html', 'null',
+    'blob:https://a.com/1', 'https://', 'https:\\\\a.com', at('x', B)]) {
+    assert.equal(webAccessible(text, 'a.js', page), false, page)
+  }
+})
+
+test('malformed manifests expose nothing', async () => {
+  const { webAccessible } = await load()
+  for (const text of ['', '{', 'null', '[]', manifest({}), manifest({ web_accessible_resources: ['main.js'] }),
+    manifest({ web_accessible_resources: { resources: ['*'], matches: ['<all_urls>'] } }),
+    manifest({ web_accessible_resources: [null, { resources: '*', matches: ['<all_urls>'] },
+      { resources: ['*'] }, { resources: ['*'], extension_ids: ['*'] }, { resources: [1], matches: [null] }] })]) {
+    assert.equal(webAccessible(text, 'main.js', PAGE), false, text)
+  }
+})
+
+test('a page script gets web accessible files only', async () => {
+  assert.equal(await access({}), 'page')
+  assert.equal(await access({ url: at('popup.html') }), '')
+  assert.equal(await access({ frameUrl: 'https://other.net/' }), '')
+})
+
+test('an extension page gets every file of its own extension', async () => {
+  assert.equal(await access({ url: at('secret.js'), frameUrl: at('popup.html?x#y') }), 'extension')
+  assert.equal(await access({ url: at('secret.js'), frameUrl: at('popup.html', B) }), '')
+  assert.equal(await access({ url: at('main.js'), frameUrl: at('popup.html', B) }), '')
+})
+
+test('an unknown requester gets nothing', async () => {
+  for (const frameUrl of ['', 'about:blank', 'about:srcdoc', `blob:${at('x')}`, `starreach-extension://${A}.evil/x`]) {
+    assert.equal(await access({ frameUrl }), '', frameUrl)
+    assert.equal(await access({ frameUrl, owner: A }), '', frameUrl)
+  }
+})
+
+test('extension pages open in the main frame only where the app hosts them', async () => {
+  const main = { url: at('popup.html'), navigation: 'main' }
+  for (const frameUrl of ['', 'about:blank', at('popup.html')]) {
+    assert.equal(await access({ ...main, frameUrl, owner: A }), 'extension', frameUrl)
+    assert.equal(await access({ ...main, frameUrl }), '', frameUrl)
+    assert.equal(await access({ ...main, frameUrl, owner: B }), '', frameUrl)
+  }
+  // 网页触发的跳转，即使在扩展自己的网页组件里也只按网页处理
+  assert.equal(await access({ ...main, frameUrl: PAGE, owner: A }), '')
+  assert.equal(await access({ ...main, frameUrl: PAGE, url: at('main.js') }), 'page')
+})
+
+test('a frame address is not trusted as the requester of a frame navigation', async () => {
+  const sub = { url: at('popup.html'), navigation: 'sub' }
+  // 平台可能给出目标地址，或被嵌入框架原来的地址，网页都能借此冒充扩展页面
+  assert.equal(await access({ ...sub, frameUrl: at('popup.html') }), '')
+  assert.equal(await access({ ...sub, frameUrl: at('main.html') }), '')
+  assert.equal(await access({ ...sub, frameUrl: '' }), '')
+  assert.equal(await access({ ...sub, frameUrl: PAGE }), '')
+  assert.equal(await access({ ...sub, frameUrl: PAGE, url: at('main.js') }), 'page')
+  assert.equal(await access({ ...sub, frameUrl: at('offscreen.html'), owner: A }), 'extension')
+  assert.equal(await access({ ...sub, frameUrl: at('popup.html') + '#x', owner: A }), '')
+  assert.equal(await access({ ...sub, frameUrl: PAGE, owner: A }), '')
+})
+
+test('content types cover what extensions ship', async () => {
+  const { contentType } = await load()
+  const types = { 'a.js': 'text/javascript', 'a.mjs': 'text/javascript', 'a/B.HTML': 'text/html', 'a.css': 'text/css',
+    'a.json': 'application/json', 'a.wasm': 'application/wasm', 'a.svg': 'image/svg+xml', 'a.png': 'image/png',
+    'a.woff2': 'font/woff2', 'a.js/ReadMe': 'application/octet-stream', 'js': 'application/octet-stream',
+    'a.constructor': 'application/octet-stream' }
+  for (const [path, type] of Object.entries(types)) {
+    assert.equal(contentType(path), type, path)
+  }
+})
+
+test('the extension page policy always keeps the strict minimum', async () => {
+  const { extensionPageCsp } = await load()
+  const minimum = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  const standard = "script-src 'self'; object-src 'self'"
+  const policy = value => extensionPageCsp(manifest({ content_security_policy: value }))
+  assert.equal(extensionPageCsp(manifest({})), standard)
+  assert.equal(extensionPageCsp('{'), standard)
+  assert.equal(policy("script-src 'self'"), standard)
+  assert.equal(policy({ extension_pages: 1 }), standard)
+  assert.equal(policy({ extension_pages: ' ' }), standard)
+  assert.equal(policy({ extension_pages: "script-src *\r\nX: y" }), standard)
+  assert.equal(policy({ extension_pages: "default-src 'self'" }), `default-src 'self', ${minimum}`)
+  assert.equal(policy({ extension_pages: "script-src * 'unsafe-inline'" }), `script-src * 'unsafe-inline', ${minimum}`)
+})
+
+const counter = () => {
+  let count = 0
+  return () => 'token-' + String(++count).padStart(12, '0')
+}
+
+test('a one-time module address works once', async () => {
+  const { ModuleUrls, parseExtensionUrl } = await load()
+  const modules = new ModuleUrls(counter())
+  const url = modules.issue(A, 'main.js', 'const {chrome}=take("key");')
+  assert.equal(url, at(`main.js?${TOKEN}=token-000000000001`))
+  const parsed = parseExtensionUrl(url)
+  assert.deepEqual(parsed, { id: A, path: 'main.js', token: 'token-000000000001' })
+  assert.equal(modules.consume(parsed), 'const {chrome}=take("key");')
+  assert.equal(modules.consume(parsed), undefined)
+})
+
+test('a one-time address is bound to its extension and file', async () => {
+  const { ModuleUrls, parseExtensionUrl } = await load()
+  const modules = new ModuleUrls(counter())
+  const parsed = parseExtensionUrl(modules.issue(A, 'main.js', 'p'))
+  assert.equal(modules.consume({ ...parsed, id: B }), undefined)
+  assert.equal(modules.consume({ ...parsed, path: 'other.js' }), undefined)
+  assert.equal(modules.consume({ ...parsed, token: 'token-000000000009' }), undefined)
+  assert.equal(new ModuleUrls(counter()).consume(parsed), undefined)
+  assert.equal(modules.consume(parsed), 'p')
+})
+
+test('a malformed module marker never falls back to the plain file', async () => {
+  const { ModuleUrls, parseExtensionUrl } = await load()
+  for (const query of [TOKEN, `${TOKEN}=`, `${TOKEN}=%41`, `x=1&${TOKEN}=a`, `${TOKEN}=a&${TOKEN}=b`]) {
+    const parsed = parseExtensionUrl(at('main.js?' + query))
+    assert.ok(parsed === undefined || parsed.token !== '', query)
+    if (parsed !== undefined) {
+      assert.equal(new ModuleUrls(counter()).consume(parsed), undefined)
+    }
+  }
+})
+
+test('module addresses are issued only for scripts inside the package', async () => {
+  const { ModuleUrls } = await load()
+  const modules = new ModuleUrls(counter())
+  for (const [id, path] of [[A, '../x.js'], [A, 'a.html'], [A, ''], ['x', 'a.js']]) {
+    assert.equal(modules.issue(id, path, 'p'), '', path)
+  }
+})
+
+test('unused module addresses do not pile up', async () => {
+  const { ModuleUrls, parseExtensionUrl } = await load()
+  const modules = new ModuleUrls(counter())
+  const urls = Array.from({ length: 300 }, () => parseExtensionUrl(modules.issue(A, 'main.js', 'p')))
+  assert.equal(modules.consume(urls[0]), undefined)
+  assert.equal(modules.consume(urls[299]), 'p')
+  assert.equal(urls.filter(url => modules.consume(url) !== undefined).length, 255)
+})
+
+test('the scheme is registered for debug builds before any page is loaded', () => {
+  const ability = readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8')
+  assert.match(ability, /onCreate\(want: Want\): void \{\s*if \(BuildProfile\.DEBUG\) \{\s*registerExtensionScheme\(\);\s*\}/)
+  assert.equal(ability.match(/registerExtensionScheme\(/g).length, 1)
+})
