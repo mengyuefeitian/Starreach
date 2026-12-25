@@ -1,0 +1,577 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const source = name => readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8')
+const loadFile = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source(name))))
+
+const A = 'a'.repeat(32)
+const B = 'bp'.repeat(16)
+const at = (path, id = A) => `starreach-extension://${id}/${path}`
+const SITE = 'https://www.example.com/a?b'
+const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
+const CLOSED = 'The message port closed before a response was received.'
+const MB = 1024 * 1024
+
+const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve() }
+
+// 一个原生侧：后台网页 bg、标签页网页 t1（编号 7）。计时器由测试推进
+async function setup(extra = {}) {
+  const { Bridge, Sessions } = await loadFile('Bridge')
+  const { Router } = await loadFile('Messaging')
+  let count = 0
+  const timers = new Set()
+  const handled = []
+  const closed = []
+  const random = () => 'r' + String(++count).padStart(31, '0')
+  let sessions
+  const router = new Router({
+    gone: token => sessions.close(token),
+    wake: extra.wake ?? (async () => {}),
+    tab: (id, tabId) => ({ id: tabId, url: 'https://native.example/', active: true }),
+    later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
+  })
+  sessions = new Sessions(random, session => { router.leave(session.token); closed.push(session.documentId) })
+  const bridge = new Bridge(sessions, router, {
+    startData: extra.startData ?? (id => JSON.stringify({ id })),
+    moduleUrl: (session, path) => `${session.extensionId}/${path}/${session.moduleName}`,
+    handle: extra.handle ?? (async (session, method, args, data) => {
+      handled.push({ caller: session.caller, id: session.extensionId, method, args, data })
+      return { ok: true, code: '', error: '', data: '"done"' }
+    })
+  })
+  const tick = () => { for (const timer of [...timers]) { timers.delete(timer); timer.run() } }
+  const native = { bridge, sessions, router, timers, handled, closed, tick }
+  native.key = (webId, id = A) => sessions.grant(webId, id)
+  native.frame = (webId, frameUrl, key) => frame(bridge, webId, frameUrl, key)
+  sessions.addWeb('bg', -1)
+  sessions.navigated('bg', at('_background'), true)
+  sessions.addWeb('t1', 7)
+  sessions.navigated('t1', SITE, false)
+  native.bgKey = native.key('bg')
+  native.tabKey = native.key('t1')
+  return native
+}
+
+const parse = text => {
+  const cut = text.indexOf('\n')
+  return { ...JSON.parse(text.slice(0, cut)), data: text.slice(cut + 1) }
+}
+
+function frame(bridge, webId, frameUrl, key) {
+  const got = []
+  const text = bridge.open(webId, frameUrl, key, (head, data) => { got.push({ ...JSON.parse(head), data }) })
+  const opened = text === '' ? undefined : parse(text)
+  const self = { got, opened, token: opened?.token, url: frameUrl, webId }
+  self.call = async (method, args = {}, data = '') =>
+    parse(await bridge.call(webId, self.url, self.token, method, JSON.stringify(args), data))
+  self.listen = event => self.call('events.listen', { event, on: true })
+  return self
+}
+
+async function pair(extra) {
+  const native = await setup(extra)
+  const bg = native.frame('bg', at('_background'), native.bgKey)
+  const page = native.frame('t1', SITE, native.tabKey)
+  await bg.listen('runtime.onMessage')
+  await page.listen('runtime.onMessage')
+  return { ...native, bg, page }
+}
+
+test('the files have no runtime imports', () => {
+  for (const name of ['Bridge', 'Messaging']) {
+    assert.doesNotMatch(source(name), /^import (?!type )/m)
+  }
+})
+
+test('only an extension page opened by the app counts as the extension', async () => {
+  const { callerKind } = await loadFile('Bridge')
+  assert.equal(callerKind(at('x.html'), A, A), 'extension')
+  assert.equal(callerKind(at('x.html'), A, ''), 'page')
+  assert.equal(callerKind(at('x.html'), A, B), 'page')
+  assert.equal(callerKind(at('x.html', B), A, A), 'page')
+  for (const url of ['', 'about:srcdoc', 'about:blank', 'null', SITE, `blob:${at('x')}`, `data:,${at('x')}`,
+    `https://${A}/`, `starreach-extension://${A}.evil/x`, `starreach-extension://u@${A}/x`, ` ${at('x')}`]) {
+    assert.equal(callerKind(url, A, A), 'page', url)
+  }
+})
+
+test('extension addresses are read the same way as in the resource service', async () => {
+  const { callerKind } = await loadFile('Bridge')
+  const { parseExtensionUrl } = await loadFile('Resources')
+  for (const url of [at('a.html'), at('a.html?x#y'), at('a', B), SITE, `starreach-extension://${A}:1/x`,
+    `starreach-extension://${A.toUpperCase()}/x`, `starreach-extension://${A}a/x`]) {
+    assert.equal(callerKind(url, A, A) === 'extension', parseExtensionUrl(url)?.id === A, url)
+  }
+})
+
+test('pages cannot use sensitive methods, unknown names are refused for everyone', async () => {
+  const { allowed } = await loadFile('Bridge')
+  for (const method of ['tabs.query', 'tabs.get', 'tabs.create', 'tabs.sendMessage', 'tabs.connect', 'fetch', 'fetch.cancel',
+    'offscreen.createDocument', 'alarms.create', 'runtime.getContexts']) {
+    assert.equal(allowed('page', method), false, method)
+    assert.equal(allowed('extension', method), true, method)
+  }
+  for (const method of ['runtime.sendMessage', 'runtime.connect', 'storage.get', 'i18n.detectLanguage']) {
+    assert.equal(allowed('page', method), true, method)
+  }
+  for (const method of ['', 'scripting.executeScript', '__proto__', 'constructor', 'toString', 'has', 'Fetch', 'fetch ']) {
+    assert.equal(allowed('page', method), false, method)
+    assert.equal(allowed('extension', method), false, method)
+  }
+})
+
+test('a refused call never reaches the handler', async () => {
+  const { page, bg, handled } = await pair()
+  for (const method of ['fetch', 'tabs.query', 'tabs.create', 'scripting.executeScript', '__proto__']) {
+    assert.equal((await page.call(method)).code, 'method')
+  }
+  assert.equal((await page.call('tabs.sendMessage', { tabId: 7 }, '1')).code, 'method')
+  assert.equal(handled.length, 0)
+  assert.equal((await bg.call('fetch', { url: SITE }, '"x"')).data, '"done"')
+  assert.deepEqual(handled, [{ caller: 'extension', id: A, method: 'fetch', args: { url: SITE }, data: '"x"' }])
+})
+
+test('the handshake needs the key of this web view', async () => {
+  const native = await setup()
+  const good = native.frame('t1', SITE, native.tabKey)
+  assert.equal(good.opened.ok, true)
+  assert.equal(good.opened.caller, 'page')
+  assert.match(good.opened.token, /^[A-Za-z0-9]{16,64}$/)
+  assert.match(good.opened.moduleName, /^[A-Za-z_][A-Za-z0-9_]{0,63}$/)
+  assert.match(good.opened.modulePassword, /^[A-Za-z0-9_-]{16,64}$/)
+  assert.deepEqual(JSON.parse(good.opened.data), { id: A })
+  for (const key of [native.bgKey, '', undefined, null, 5, {}, 'x'.repeat(32)]) {
+    assert.equal(native.bridge.open('t1', SITE, key, () => {}), '')
+  }
+  assert.equal(native.bridge.open('t9', SITE, native.tabKey, () => {}), '')
+  assert.equal(native.bridge.open('t1', SITE, native.tabKey, 'not a function'), '')
+})
+
+test('frames without a usable address cannot open a session', async () => {
+  const native = await setup()
+  for (const url of ['', 'about:srcdoc', 'about:blank', 'null', 'file:///a.html', 'data:text/html,x', at('x', B), at('x')]) {
+    assert.equal(native.bridge.open('t1', url, native.tabKey, () => {}), '', url)
+  }
+})
+
+test('an extension address inside or in place of a web page gives no access', async () => {
+  const native = await setup()
+  assert.equal(native.frame('t1', at('shared.html'), native.tabKey).opened, undefined)
+  // 网页自己跳到可公开的扩展页面，应用没有声明过
+  native.sessions.navigated('t1', at('shared.html'), false)
+  assert.equal(native.frame('t1', at('shared.html'), native.tabKey).opened, undefined)
+  native.sessions.navigated('t1', at('options.html'), true)
+  assert.equal(native.frame('t1', at('options.html'), native.tabKey).opened.caller, 'extension')
+  // 同一个标签页离开扩展页面后资格随之失效
+  native.sessions.navigated('t1', SITE, false)
+  assert.equal(native.frame('t1', at('options.html'), native.tabKey).opened, undefined)
+})
+
+test('a website frame inside an extension page is still a page', async () => {
+  const native = await setup()
+  assert.equal(native.frame('bg', 'https://evil.example/', native.bgKey).opened.caller, 'page')
+})
+
+test('a token works by origin, not by full address', async () => {
+  const { page, bridge } = await pair()
+  const ask = async (webId, url) =>
+    parse(await bridge.call(webId, url, page.token, 'storage.get', '{}', '')).code
+  for (const url of ['https://www.example.com/other#x', 'https://www.example.com:443/', 'https://WWW.example.com']) {
+    assert.equal(await ask('t1', url), '', url)
+  }
+  for (const url of ['http://www.example.com/', 'https://example.com/', 'https://www.example.com:8443/',
+    'https://www.example.com.evil.com/', 'https://www.example.com@evil.com/', '', 'about:srcdoc', at('x')]) {
+    assert.equal(await ask('t1', url), 'session', url)
+  }
+  assert.equal(await ask('bg', SITE), 'session')
+})
+
+test('navigation, closing and disabling end old sessions; keys survive navigation', async () => {
+  const native = await pair()
+  native.sessions.navigated('t1', SITE, false)
+  assert.equal((await native.page.call('storage.get')).code, 'session')
+  const next = native.frame('t1', SITE, native.tabKey)
+  assert.equal((await next.call('storage.get')).code, '')
+  native.sessions.closeWeb('t1')
+  assert.equal((await next.call('storage.get')).code, 'session')
+  assert.equal(native.frame('t1', SITE, native.tabKey).opened, undefined)
+  native.sessions.closeExtension(A)
+  assert.equal((await native.bg.call('storage.get')).code, 'session')
+  assert.equal(native.frame('bg', at('_background'), native.bgKey).opened, undefined)
+  assert.equal(native.closed.length, 3)
+})
+
+test('a frame can end only its own session', async () => {
+  const native = await pair()
+  const other = native.frame('t1', 'https://ads.example/', native.tabKey)
+  assert.equal((await other.call('session.close', { token: native.page.token })).ok, true)
+  assert.equal((await other.call('storage.get')).code, 'session')
+  assert.equal((await native.page.call('storage.get')).code, '')
+})
+
+test('hostile arguments are refused without throwing', async () => {
+  const { page, bridge, handled } = await pair()
+  const raw = async (token, method, args, data) => parse(await bridge.call('t1', SITE, token, method, args, data)).code
+  for (const token of [undefined, null, 1, {}, [], '', 'x']) {
+    assert.equal(await raw(token, 'storage.get', '{}', ''), 'session')
+  }
+  for (const method of [undefined, null, 1, ['storage.get'], { toString: () => 'storage.get' }]) {
+    assert.equal(await raw(page.token, method, '{}', ''), 'method')
+  }
+  for (const args of [undefined, null, 1, {}, '', '[]', 'null', '1', '{', '"x"', `{"a":"${'x'.repeat(9000)}"}`]) {
+    assert.equal(await raw(page.token, 'storage.get', args, ''), 'input', String(args).slice(0, 20))
+  }
+  for (const data of [undefined, null, 1, {}, []]) {
+    assert.equal(await raw(page.token, 'storage.get', '{}', data), 'input')
+  }
+  assert.equal(handled.length, 0)
+})
+
+test('a message may have 4 MB, counted in UTF-8', async () => {
+  const { page, bg } = await pair()
+  const send = data => page.call('runtime.sendMessage', {}, data)
+  assert.equal((await send('x'.repeat(4 * MB + 1))).code, 'size')
+  assert.equal((await send('中'.repeat(4 * MB / 3 + 1))).code, 'size')
+  assert.equal((await send('😀'.repeat(MB) + 'x')).code, 'size')
+  assert.equal(bg.got.length, 0)
+  send('x'.repeat(4 * MB))
+  send('😀'.repeat(MB))
+  await flush()
+  assert.equal(bg.got.length, 2)
+})
+
+test('a failing handler gives a plain error', async () => {
+  for (const handle of [async () => { throw new Error('/data/secret') }, () => { throw new Error('/data/secret') }]) {
+    const { page } = await pair({ handle })
+    const reply = await page.call('storage.get')
+    assert.equal(reply.code, 'failed')
+    assert.doesNotMatch(JSON.stringify(reply), /secret/)
+  }
+  const native = await setup({ startData: () => { throw new Error('x') } })
+  assert.equal(native.bridge.open('t1', SITE, native.tabKey, () => {}), '')
+})
+
+test('module addresses are issued only to a valid session', async () => {
+  const { page, bridge } = await pair()
+  assert.equal(bridge.moduleUrl('t1', SITE, page.token, 'main.js'), `${A}/main.js/${page.opened.moduleName}`)
+  assert.equal(bridge.moduleUrl('t1', 'https://evil.example/', page.token, 'main.js'), '')
+  assert.equal(bridge.moduleUrl('t1', SITE, 'x', 'main.js'), '')
+  for (const path of [undefined, 1, 'x'.repeat(2000)]) {
+    assert.equal(bridge.moduleUrl('t1', SITE, page.token, path), '')
+  }
+})
+
+test('a message reaches the background with a native sender and gets its reply', async () => {
+  const { page, bg } = await pair()
+  page.url = 'https://www.example.com/pushed'
+  const reply = page.call('runtime.sendMessage', { sender: { id: B }, tabId: 99, extensionId: B }, '{"a":1}')
+  await flush()
+  const message = bg.got[0]
+  assert.equal(message.type, 'message')
+  assert.equal(message.data, '{"a":1}')
+  assert.deepEqual(message.sender, {
+    id: A, url: 'https://www.example.com/pushed', origin: 'https://www.example.com', documentId: page.opened.documentId,
+    frameId: 0, tab: { id: 7, url: 'https://native.example/', active: true }
+  })
+  assert.notEqual(message.sender.documentId, page.token)
+  assert.equal(page.got.length, 0)
+  await bg.call('message.reply', { id: message.id }, '{"b":2}')
+  assert.deepEqual(await reply, { ok: true, code: '', error: '', data: '{"b":2}' })
+})
+
+test('a sender without a tab has no tab and no frame number', async () => {
+  const { bg, sessions, frame: open, key } = await pair()
+  sessions.addWeb('off', -1)
+  sessions.navigated('off', at('offscreen.html'), true)
+  const offscreen = open('off', at('offscreen.html'), key('off'))
+  offscreen.call('runtime.sendMessage', {}, '1')
+  await flush()
+  assert.equal('tab' in bg.got[0].sender || 'frameId' in bg.got[0].sender, false)
+})
+
+test('only the main document gets frame number 0', async () => {
+  const native = await pair()
+  const child = native.frame('t1', 'https://ads.example/', native.tabKey)
+  const again = native.frame('t1', SITE, native.tabKey)
+  child.call('runtime.sendMessage', { frameId: 0 }, '1')
+  again.call('runtime.sendMessage', {}, '2')
+  await flush()
+  const numbers = native.bg.got.map(item => item.sender.frameId)
+  assert.equal(numbers.includes(0), false)
+  assert.notEqual(numbers[0], numbers[1])
+  // 网页脚本没有在主页面运行时，子框架也不能冒充主页面
+  native.sessions.navigated('t1', SITE + '#x', false)
+  native.frame('t1', 'https://www.example.com/frame', native.tabKey).call('runtime.sendMessage', {}, '3')
+  await flush()
+  assert.notEqual(native.bg.got[2].sender.frameId, 0)
+})
+
+test('without a listener the sender gets the browser error text', async () => {
+  const { page, bg } = await pair()
+  await bg.call('events.listen', { event: 'runtime.onMessage', on: false })
+  const reply = await page.call('runtime.sendMessage', {}, '1')
+  assert.equal(reply.ok, false)
+  assert.equal(reply.error, NO_RECEIVER)
+  assert.equal((await bg.call('tabs.sendMessage', { tabId: 8 }, '1')).error, NO_RECEIVER)
+})
+
+test('messages stay inside one extension and never go from page to page', async () => {
+  const native = await pair()
+  native.sessions.addWeb('bgB', -1)
+  native.sessions.navigated('bgB', at('_background', B), true)
+  const bgB = native.frame('bgB', at('_background', B), native.key('bgB', B))
+  const pageB = native.frame('t1', SITE, native.key('t1', B))
+  const child = native.frame('t1', 'https://ads.example/', native.tabKey)
+  for (const item of [bgB, pageB, child]) {
+    await item.listen('runtime.onMessage')
+  }
+  native.page.call('runtime.sendMessage', {}, '1')
+  native.bg.call('tabs.sendMessage', { tabId: 7 }, '2')
+  await flush()
+  assert.deepEqual(native.bg.got.map(item => item.data), ['1'])
+  assert.deepEqual(native.page.got.map(item => item.data), ['2'])
+  assert.deepEqual(child.got.map(item => item.data), ['2'])
+  assert.equal(bgB.got.length + pageB.got.length, 0)
+})
+
+test('tabs.sendMessage can pick a frame or a document', async () => {
+  const native = await pair()
+  const child = native.frame('t1', 'https://ads.example/', native.tabKey)
+  await child.listen('runtime.onMessage')
+  native.bg.call('tabs.sendMessage', { tabId: 7, frameId: 0 }, '1')
+  native.bg.call('tabs.sendMessage', { tabId: 7, documentId: child.opened.documentId }, '2')
+  await flush()
+  assert.deepEqual(native.page.got.map(item => item.data), ['1'])
+  assert.deepEqual(child.got.map(item => item.data), ['2'])
+  assert.equal((await native.bg.call('tabs.sendMessage', { tabId: 7, documentId: native.page.token }, '3')).error, NO_RECEIVER)
+  for (const args of [{}, { tabId: '7' }, { tabId: -1 }, { tabId: 1.5 }, { tabId: 7, frameId: 'x' }, { tabId: 7, documentId: 1 }]) {
+    assert.equal((await native.bg.call('tabs.sendMessage', args, '4')).code, 'input', JSON.stringify(args))
+  }
+})
+
+test('a frame that was not asked cannot answer', async () => {
+  const native = await pair()
+  const evil = native.frame('t1', 'https://ads.example/', native.tabKey)
+  const reply = native.page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  const id = native.bg.got[0].id
+  assert.equal((await evil.call('message.reply', { id }, '"forged"')).ok, false)
+  assert.equal((await evil.call('message.ack', { id, later: false })).ok, false)
+  await native.bg.call('message.reply', { id }, '"real"')
+  assert.equal((await reply).data, '"real"')
+  assert.equal((await native.bg.call('message.reply', { id }, '"twice"')).ok, false)
+})
+
+test('when every listener declines the reply is empty and marked', async () => {
+  const { page, bg } = await pair()
+  const reply = page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  await bg.call('message.ack', { id: bg.got[0].id, later: false })
+  assert.deepEqual(await reply, { ok: true, code: 'none', error: '', data: '' })
+})
+
+test('closing either side settles a pending reply', async () => {
+  const first = await pair()
+  const toBackground = first.page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  first.sessions.closeWeb('bg')
+  assert.equal((await toBackground).error, CLOSED)
+
+  const second = await pair()
+  const toTab = second.bg.call('tabs.sendMessage', { tabId: 7 }, '1')
+  const fromTab = second.page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  await second.page.call('message.ack', { id: second.page.got[0].id, later: true })
+  second.sessions.closeWeb('t1')
+  assert.equal((await toTab).error, CLOSED)
+  assert.equal((await fromTab).error, CLOSED)
+  assert.equal(second.timers.size, 0)
+})
+
+test('a removed frame that never confirms is dropped after two checks', async () => {
+  const native = await pair()
+  const lost = native.bg.call('tabs.sendMessage', { tabId: 7 }, '1')
+  await flush()
+  native.tick()
+  assert.equal(native.closed.length, 0)
+  assert.deepEqual(native.page.got[1], { type: 'ping', id: native.page.got[0].id, data: '' })
+  native.tick()
+  assert.equal((await lost).error, CLOSED)
+  assert.deepEqual(native.closed, [native.page.opened.documentId])
+  assert.equal(native.timers.size, 0)
+  assert.equal((await native.page.call('storage.get')).code, 'session')
+  assert.equal((await native.bg.call('tabs.sendMessage', { tabId: 7 }, '2')).error, NO_RECEIVER)
+})
+
+test('a frame removed after promising an answer does not hang the sender', async () => {
+  const native = await pair()
+  const lost = native.bg.call('tabs.sendMessage', { tabId: 7 }, '1')
+  await flush()
+  await native.page.call('message.ack', { id: native.page.got[0].id, later: true })
+  for (let i = 0; i < 3; i++) {
+    native.tick()
+  }
+  assert.equal((await lost).error, CLOSED)
+  assert.equal(native.closed.length, 1)
+})
+
+test('a slow answer has no time limit while the frame keeps confirming', async () => {
+  const native = await pair()
+  const slow = native.bg.call('tabs.sendMessage', { tabId: 7 }, '1')
+  await flush()
+  const id = native.page.got[0].id
+  for (let i = 0; i < 20; i++) {
+    // 每隔一次才确认，模拟刚从后台恢复
+    if (i % 2 === 0) {
+      await native.page.call('message.ack', { id, later: true })
+    }
+    native.tick()
+  }
+  await native.page.call('message.reply', { id }, '"late"')
+  assert.equal((await slow).data, '"late"')
+  assert.equal(native.closed.length, 0)
+  assert.equal(native.timers.size, 0)
+})
+
+test('a callback that throws ends its session', async () => {
+  const native = await pair()
+  const text = native.bridge.open('t1', 'https://ads.example/', native.tabKey, () => { throw new Error('gone') })
+  await native.bridge.call('t1', 'https://ads.example/', parse(text).token, 'events.listen',
+    '{"event":"runtime.onMessage","on":true}', '')
+  const reply = native.bg.call('tabs.sendMessage', { tabId: 7, documentId: parse(text).documentId }, '1')
+  assert.equal((await reply).error, CLOSED)
+  assert.deepEqual(native.closed, [parse(text).documentId])
+})
+
+test('a message wakes the background first, in order, and gives up after a time limit', async () => {
+  let started
+  const native = await setup({ wake: () => new Promise(resolve => { started = resolve }) })
+  const page = native.frame('t1', SITE, native.tabKey)
+  page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  const bg = native.frame('bg', at('_background'), native.bgKey)
+  await bg.listen('runtime.onMessage')
+  assert.equal(bg.got.length, 0)
+  started()
+  await flush()
+  assert.deepEqual(bg.got.map(item => item.data), ['1'])
+
+  const stuck = await setup({ wake: () => new Promise(() => {}) })
+  const reply = stuck.frame('t1', SITE, stuck.tabKey).call('runtime.sendMessage', {}, '1')
+  await flush()
+  stuck.tick()
+  assert.equal((await reply).error, NO_RECEIVER)
+  for (const wake of [async () => { throw new Error('x') }, () => { throw new Error('x') }]) {
+    const broken = await setup({ wake })
+    assert.equal((await broken.frame('t1', SITE, broken.tabKey).call('runtime.sendMessage', {}, '1')).error, NO_RECEIVER)
+    assert.equal(broken.timers.size, 0)
+  }
+})
+
+test('waiting messages are limited in total size', async () => {
+  const native = await setup({ wake: () => new Promise(() => {}) })
+  const page = native.frame('t1', SITE, native.tabKey)
+  const child = native.frame('t1', 'https://ads.example/', native.tabKey)
+  const codes = []
+  for (let i = 0; i < 6; i++) {
+    (i % 2 ? page : child).call('runtime.sendMessage', {}, 'x'.repeat(4 * MB)).then(reply => codes.push(reply.code))
+  }
+  await flush()
+  assert.deepEqual(codes, ['busy', 'busy'])
+})
+
+test('pending messages are limited', async () => {
+  const native = await pair()
+  let busy = 0
+  for (let i = 0; i < 1005; i++) {
+    native.page.call('runtime.sendMessage', {}, '1').then(reply => { busy += reply.code === 'busy' ? 1 : 0 })
+  }
+  await flush()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(busy, 5)
+})
+
+test('open ports and sessions are limited, the main document is kept', async () => {
+  const native = await pair()
+  await native.bg.listen('runtime.onConnect')
+  const codes = []
+  for (let i = 0; i < 101; i++) {
+    codes.push((await native.page.call('runtime.connect', { name: '', ref: i })).code)
+  }
+  assert.deepEqual(codes.filter(code => code !== ''), ['busy'])
+
+  const children = []
+  for (let i = 0; i < 100; i++) {
+    children.push(native.frame('t1', 'https://ads.example/', native.tabKey))
+  }
+  assert.equal((await children[0].call('storage.get')).code, 'session')
+  assert.equal((await children[1].call('storage.get')).code, '')
+  assert.equal((await native.page.call('storage.get')).code, '')
+})
+
+test('only known events can be subscribed to', async () => {
+  const { page, bg } = await pair()
+  for (const event of ['tabs.onUpdated', 'alarms.onAlarm', 'runtime.onInstalled', '__proto__', '', 1]) {
+    assert.equal((await page.call('events.listen', { event, on: true })).code, 'input', String(event))
+  }
+  assert.equal((await bg.listen('tabs.onUpdated')).ok, true)
+  assert.equal((await bg.listen('tabs.onNothing')).code, 'input')
+})
+
+test('events go to subscribers of one extension, private ones skip pages', async () => {
+  const { page, bg, router } = await pair()
+  await page.listen('storage.onChanged')
+  await bg.listen('storage.onChanged')
+  router.emit(A, 'storage.onChanged', '1', true)
+  router.emit(A, 'storage.onChanged', '2', false)
+  router.emit(B, 'storage.onChanged', '3', true)
+  assert.deepEqual(page.got, [{ type: 'event', event: 'storage.onChanged', data: '1' }])
+  assert.deepEqual(bg.got.map(item => item.data), ['1', '2'])
+  assert.equal(router.push(bg.token, 'fetch', '5', 'abc'), true)
+  assert.deepEqual(bg.got[2], { type: 'fetch', id: '5', data: 'abc' })
+  assert.equal(router.push('gone', 'fetch', '5', 'abc'), false)
+})
+
+test('a port carries messages both ways until one side closes it', async () => {
+  const { page, bg, sessions } = await pair()
+  assert.equal((await page.call('runtime.connect', { name: 'p', ref: 3 })).error, NO_RECEIVER)
+  await bg.listen('runtime.onConnect')
+  const port = JSON.parse((await page.call('runtime.connect', { name: 'p', ref: 3 })).data)
+  assert.equal(bg.got[0].type, 'connect')
+  assert.equal(bg.got[0].port, port)
+  assert.equal(bg.got[0].name, 'p')
+  assert.equal(bg.got[0].sender.tab.id, 7)
+  await page.call('port.post', { port }, '1')
+  await bg.call('port.post', { port }, '2')
+  assert.deepEqual(bg.got[1], { type: 'port', port, data: '1' })
+  assert.deepEqual(page.got[0], { type: 'port', port, ref: 3, data: '2' })
+  await bg.call('port.close', { port })
+  assert.deepEqual(page.got[1], { type: 'disconnect', port, ref: 3, data: '' })
+  assert.equal((await page.call('port.post', { port }, '3')).ok, false)
+
+  const next = JSON.parse((await page.call('runtime.connect', { name: 'q', ref: 4 })).data)
+  sessions.closeWeb('t1')
+  assert.deepEqual(bg.got.at(-1), { type: 'disconnect', port: next, data: '' })
+})
+
+test('a port belongs to its two ends', async () => {
+  const native = await pair()
+  await native.bg.listen('runtime.onConnect')
+  const evil = native.frame('t1', 'https://ads.example/', native.tabKey)
+  const port = JSON.parse((await native.page.call('runtime.connect', { name: '', ref: 1 })).data)
+  assert.equal((await evil.call('port.post', { port }, '"x"')).ok, false)
+  assert.equal((await evil.call('port.close', { port })).ok, false)
+  assert.equal((await native.page.call('port.post', { port }, '1')).ok, true)
+  for (const args of [{ name: 1, ref: 1 }, { name: 'x'.repeat(1025), ref: 1 }, { name: '', ref: 'x' }, { name: '' }]) {
+    assert.equal((await native.page.call('runtime.connect', args)).code, 'input')
+  }
+})
+
+test('the background can open a port to a tab', async () => {
+  const { page, bg } = await pair()
+  await page.listen('runtime.onConnect')
+  assert.equal((await bg.call('tabs.connect', { tabId: 7, name: 'n', ref: 1, frameId: 0 })).ok, true)
+  assert.equal(page.got[0].type, 'connect')
+})
