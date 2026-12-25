@@ -160,3 +160,189 @@ test('a malformed header does not parse', async () => {
   for (const [name, header] of Object.entries(bad)) assert.equal(parseCrx(crxOf(header, zip)), undefined, name)
   assert.ok(parseCrx(crxOf(cat(proof, signed, [4 * 8 + 1], new Uint8Array(8), [5 * 8 + 5], new Uint8Array(4), [6 * 8, 1]), zip)))
 })
+
+const zipSource = new URL('../entry/src/main/ets/model/extensions/ZipEntries.ets', import.meta.url)
+const loadZip = async () => import('data:text/javascript,' +
+  encodeURIComponent(stripTypeScriptTypes(readFileSync(zipSource, 'utf8'))))
+
+const u16 = n => {
+  const out = Buffer.alloc(2)
+  out.writeUInt16LE(n)
+  return out
+}
+const EMPTY = Buffer.alloc(0)
+// Builds stored entries with matching local headers; every field can be overridden to damage it.
+const zipOf = (files, options = {}) => {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const file of files) {
+    const name = Buffer.from(file.name)
+    const data = Buffer.from(file.data ?? 'x')
+    const flags = file.flags ?? 0
+    const method = file.method ?? 0
+    const sizes = [u32(file.crc ?? 7), u32(file.compressed ?? data.length), u32(file.size ?? data.length)]
+    const streamed = (flags & 8) !== 0
+    const localName = Buffer.from(file.localName ?? file.name)
+    const localExtra = Buffer.from(file.localExtra ?? EMPTY)
+    const extra = Buffer.from(file.extra ?? EMPTY)
+    const local = cat(u32(0x04034b50), u16(20), u16(file.localFlags ?? flags), u16(file.localMethod ?? method), u32(0),
+      ...(streamed ? [u32(0), u32(0), u32(0)] : file.localSizes?.map(u32) ?? sizes),
+      u16(localName.length), u16(localExtra.length), localName, localExtra, data,
+      file.descriptor ?? (streamed ? cat(u32(0x08074b50), ...sizes) : EMPTY), file.gap ?? EMPTY)
+    centrals.push(cat(u32(0x02014b50), u16(20), u16(20), u16(flags), u16(method), u32(0), ...sizes,
+      u16(name.length), u16(extra.length), u16(0), u16(file.disk ?? 0), u16(0), u16(0), u16(file.mode ?? 0),
+      u32(file.offset ?? offset), name, extra))
+    locals.push(local)
+    offset += local.length
+  }
+  const directory = cat(EMPTY, ...centrals)
+  const comment = Buffer.from(options.comment ?? EMPTY)
+  const count = options.count ?? files.length
+  return cat(options.prefix ?? EMPTY, ...locals, directory, u32(0x06054b50), u16(options.disk ?? 0), u16(0),
+    u16(options.diskCount ?? count), u16(count), u32(options.directorySize ?? directory.length),
+    u32(options.directoryOffset ?? offset), u16(options.commentLength ?? comment.length), comment)
+}
+
+const utf8 = bytes => new TextDecoder().decode(bytes)
+const list = async (bytes, decode = utf8) => (await loadZip()).listEntries(bytes, decode)
+const manifest = { name: 'manifest.json', data: '{}' }
+const problemOf = async entries => (await loadZip()).entriesProblem(entries)
+const problemWith = async (...files) => problemOf(await list(zipOf([manifest, ...files])))
+const entry = (name, size = 0) => ({ name, size, unixMode: 0 })
+
+test('a normal archive lists names and sizes', async () => {
+  const bytes = zipOf([manifest, { name: 'js/', data: '' }, { name: 'js/a..b.js', data: 'abc', mode: 0o100644 },
+    { name: 'z', method: 8, data: 'abcd', size: 90, flags: 0x802, extra: cat(u16(0x5455), u16(1), [0]) }])
+  const entries = await list(bytes)
+  assert.deepEqual(entries.map(e => [e.name, e.size, e.unixMode]),
+    [['manifest.json', 2, 0], ['js/', 0, 0], ['js/a..b.js', 3, 0o100644], ['z', 90, 0]])
+  assert.equal(await problemOf(entries), '')
+  // the archive may be a view into a larger buffer, as it is inside a CRX
+  assert.equal((await list(cat([1, 2, 3], bytes).subarray(3))).length, 4)
+})
+
+test('data descriptors are accepted only when they match the directory', async () => {
+  const streamed = { name: 'a', data: 'abc', flags: 8 }
+  const plain = cat(u32(7), u32(3), u32(3))
+  assert.equal((await list(zipOf([streamed, manifest]))).length, 2)
+  assert.equal((await list(zipOf([{ ...streamed, descriptor: plain }, manifest]))).length, 2)
+  for (const descriptor of [EMPTY, cat(u32(7), u32(3), u32(4)), cat(u32(1), plain), cat(plain, [0, 0, 0, 0])]) {
+    assert.equal(await list(zipOf([{ ...streamed, descriptor }, manifest])), undefined)
+  }
+})
+
+test('paths that climb out, start at root or use backslashes are rejected', async () => {
+  for (const name of ['../a', 'a/../../b', '..', '/etc/x', 'a\\b', 'a//b', './a', 'a/.', 'a\x00b', '', 'a//']) {
+    assert.equal(await problemWith({ name }), 'path', JSON.stringify(name))
+  }
+})
+
+test('symbolic links are rejected', async () => {
+  for (const mode of [0o120000, 0o120777, 0o010644, 0o020000, 0o140000]) {
+    assert.equal(await problemWith({ name: 'a', mode }), 'link', mode.toString(8))
+  }
+  assert.equal(await problemWith({ name: 'd/', mode: 0o040755 }), '')
+})
+
+test('too many entries or too much data are rejected', async () => {
+  const many = n => Array.from({ length: n }, (_, i) => entry(String(i)))
+  assert.equal(await problemOf([entry('manifest.json'), ...many(4999)]), '')
+  assert.equal(await problemOf(many(5001)), 'count')
+  const limit = 200 * 1024 * 1024
+  assert.equal(await problemOf([entry('manifest.json'), entry('a', limit)]), '')
+  assert.equal(await problemOf([entry('a', limit), entry('b', 1)]), 'size')
+})
+
+test('an archive without a top level manifest is rejected', async () => {
+  for (const name of ['a/manifest.json', 'Manifest.json', 'manifest.json/']) {
+    assert.equal(await problemOf([entry(name)]), 'manifest', name)
+  }
+  assert.equal(await problemOf(await list(zipOf([]))), 'manifest')
+})
+
+test('the largest real package fits', async () => {
+  const entries = Array.from({ length: 939 }, (_, i) => entry('f' + i, 58000))
+  assert.equal(await problemOf([entry('manifest.json', 2000), ...entries]), '')
+})
+
+test('a missing end record does not parse', async () => {
+  const good = zipOf([manifest, { name: 'a', flags: 8 }])
+  for (let end = 0; end < good.length; end++) assert.equal(await list(good.slice(0, end)), undefined, String(end))
+})
+
+test('a directory that disagrees with the end record or the file does not parse', async () => {
+  const files = [manifest, { name: 'a' }]
+  const directorySize = 46 * 2 + 'manifest.json'.length + 1
+  const locator = cat(u32(0x07064b50), new Uint8Array(16))
+  const record = zipOf([])
+  const bad = {
+    'count too low': { count: 1 },
+    'count too high': { count: 3 },
+    'counts differ': { diskCount: 1 },
+    'zip64 count': { count: 0xffff },
+    'zip64 size': { directorySize: 0xffffffff },
+    'zip64 offset': { directoryOffset: 0xffffffff },
+    'directory too small': { directorySize: directorySize - 1 },
+    'directory too large': { directorySize: directorySize + 1 },
+    'second disk': { disk: 1 },
+    'prefixed bytes': { prefix: Buffer.from('junk') },
+    'comment too long': { commentLength: 1 },
+    'trailing bytes': { comment: 'abc', commentLength: 0 },
+    'end record in the comment': { comment: cat(record, [0]) },
+    'zip64 locator in the comment': { comment: locator },
+  }
+  assert.ok(await list(zipOf(files)))
+  assert.ok(await list(zipOf(files, { comment: 'hello' })))
+  for (const [name, options] of Object.entries(bad)) assert.equal(await list(zipOf(files, options)), undefined, name)
+})
+
+test('entries the directory does not describe exactly do not parse', async () => {
+  const hidden = zipOf([{ name: '../evil' }]).slice(0, 30 + 7 + 1)
+  const unicodePath = cat(u16(0x7075), u16(1), [1])
+  const bad = {
+    'local name differs': [{ name: 'a', localName: 'b' }],
+    'local name longer': [{ name: 'a', localName: 'ab' }],
+    'local method differs': [{ name: 'a', localMethod: 8 }],
+    'local flags differ': [{ name: 'a', localFlags: 8 }],
+    'local sizes differ': [{ name: 'a', localSizes: [7, 2, 1] }],
+    'stored sizes differ': [{ name: 'a', size: 2 }],
+    'unknown method': [{ name: 'a', method: 12 }],
+    'encrypted': [{ name: 'a', flags: 1 }],
+    'other disk': [{ name: 'a', disk: 1 }],
+    'data past the directory': [{ name: 'a', compressed: 1000, size: 1000 }],
+    'hidden entry in a gap': [{ name: 'a', gap: hidden }],
+    'hidden entry before the directory': [{ name: 'b' }, { name: 'a', gap: hidden }],
+    'overlapping entries': [{ name: 'a' }, { name: 'a2', offset: 0 }],
+    'offset past the file': [{ name: 'a', offset: 0xfffffff0 }],
+    'duplicate names': [{ name: 'a' }, { name: 'a' }],
+    'unicode path extra': [{ name: 'a', extra: unicodePath }],
+    'local unicode path extra': [{ name: 'a', localExtra: unicodePath }],
+    'broken extra': [{ name: 'a', extra: cat(u16(1), u16(9)) }],
+  }
+  for (const [name, files] of Object.entries(bad)) {
+    assert.equal(await list(zipOf([manifest, ...files])), undefined, name)
+  }
+})
+
+test('damaged bytes and a failing decoder never throw', async () => {
+  const good = zipOf([manifest, { name: 'd/a', flags: 8 }])
+  const { listEntries, entriesProblem } = await loadZip()
+  for (let at = 0; at < good.length; at++) {
+    for (const value of [0, 1, 0x7f, 0xff, good[at] ^ 8]) {
+      const bytes = good.slice()
+      bytes[at] = value
+      const entries = listEntries(bytes, utf8)
+      if (entries !== undefined) entriesProblem(entries)
+    }
+  }
+  assert.equal(await list(good, () => { throw new Error('bad text') }), undefined)
+})
+
+test('zip64 markers in entries and a locator just before the end record do not parse', async () => {
+  assert.equal(await list(zipOf([manifest, { name: 'a', method: 8, size: 0xffffffff }])), undefined)
+  // with the longest comment the locator sits outside the comment search window
+  const locator = cat(u32(0x07064b50), new Uint8Array(16))
+  const last = { name: 'a', extra: cat(u16(0x9999), u16(20), locator) }
+  assert.equal(await list(zipOf([manifest, last], { comment: new Uint8Array(65535) })), undefined)
+})
