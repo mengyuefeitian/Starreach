@@ -5,6 +5,7 @@ import { fileIo } from '@kit.CoreFileKit';
 import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { CrxCrypto, keyAlgorithm, parseCrx, verifyCrx } from './CrxPackage';
+import { NO_SPACE } from './InstallFlow';
 import { entriesProblem, listEntries } from './ZipEntries';
 
 export const MAX_PACKAGE_BYTES: number = 60 * 1024 * 1024;
@@ -131,11 +132,9 @@ export async function verifyPackage(path: string, id: string, archive: string): 
   try {
     writeBytes(archive, payload);
   } catch (error) {
-    // 多半是空间不足，不是包的问题：删掉残缺文件，让解压那一步报错
     logFailure('writing the archive', error as Error);
-    if (fileIo.accessSync(archive)) {
-      fileIo.unlinkSync(archive);
-    }
+    // 残缺文件由调用方的 discard 删除
+    return NO_SPACE;
   }
   return '';
 }

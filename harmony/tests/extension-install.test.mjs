@@ -79,6 +79,16 @@ test('running out of space while unpacking cleans up', async () => {
   assert.deepEqual(steps.calls.at(-1), ['discard', ['/s/1.crx']])
 })
 
+test('a full disk is told apart from a failed download', async () => {
+  const { prepareInstall, NO_SPACE } = await load()
+  const full = await prepareInstall(ID, fakeSteps({ download: fails(NO_SPACE) }))
+  assert.deepEqual([full.stage, full.problem], ['download', 'space'])
+  const steps = fakeSteps({ verify: async () => NO_SPACE })
+  assert.equal((await prepareInstall(ID, steps)).problem, 'space')
+  assert.deepEqual(named(steps, 'unpack'), [])
+  assert.deepEqual(named(steps, 'discard'), [['discard', ['/s/1.crx']]])
+})
+
 test('a failed clean-up does not change the result', async () => {
   const { prepareInstall, finishInstall } = await load()
   const discard = fails('busy')
@@ -293,7 +303,10 @@ test('the platform side keeps its safety rules', () => {
   const platform = text('PackagePlatform.ets')
   assert.match(platform, /verifyCrx\([\s\S]*bytes\.subarray\(crx\.zipOffset\)[\s\S]*listEntries\(payload[\s\S]*entriesProblem\([\s\S]*writeBytes\([^)]*payload/)
   assert.equal(platform.match(/readBytes\(path/g).length, 1)
+  // 写不下时不能当作通过
+  assert.match(platform, /writeBytes\(archive, payload\);\s*\} catch \(error\) \{[\s\S]*?return NO_SPACE;/)
   const installer = text('ExtensionInstaller.ets')
+  assert.match(installer, /throw new Error\(NO_SPACE\)/)
   assert.match(installer, /responseCode !== 200/)
   assert.match(installer, /maxLimit: MAX_PACKAGE_BYTES/)
   const remove = installer.slice(installer.indexOf('async remove('))

@@ -22,7 +22,7 @@ export interface Prepared {
   stage: InstallStage
   folder: string
   info?: ExtensionInfo
-  // 'id'、'signature'、'mv2' 等具体原因；意外出错时为 'error'
+  // 'id'、'signature'、'mv2' 等具体原因；安装包写不进存储时为 NO_SPACE，其他意外为 'error'
   problem: string
 }
 
@@ -42,6 +42,9 @@ export interface InstalledFiles {
   // 保存登记表，返回是否成功
   save: () => boolean
 }
+
+// 写文件失败的标记：作为 problem 返回，或作为 Error 的 message 抛出
+export const NO_SPACE = 'space'
 
 const EXTENSION_ID = /^[a-p]{32}$/
 const STAGING = '.staging'
@@ -108,7 +111,7 @@ export async function prepareInstall(id: string, steps: InstallSteps): Promise<P
     const ready: Prepared = { id: id, stage: 'ready', folder: folder, info: result.info, problem: '' }
     return ready
   } catch (error) {
-    return fail(id, stage, 'error', paths, steps)
+    return fail(id, stage, (error as Error).message === NO_SPACE ? NO_SPACE : 'error', paths, steps)
   }
 }
 

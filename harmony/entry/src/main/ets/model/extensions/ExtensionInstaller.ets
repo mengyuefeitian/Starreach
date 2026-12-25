@@ -6,12 +6,14 @@ import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { ExtensionStore } from './ExtensionStore';
 import {
-  InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, planRecovery, replaceInstalled, settleUpdate
+  InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, NO_SPACE, planRecovery, replaceInstalled,
+  settleUpdate
 } from './InstallFlow';
 import { defaultLocale, ExtensionInfo, ManifestResult, readManifest } from './Manifest';
 import { CHUNK_BYTES, logFailure, MAX_PACKAGE_BYTES } from './PackagePlatform';
 import { isUnpackedTask, verifyPackageTask } from './PackageTasksPlatform';
 import { InstalledExtension, upsert, without } from './Registry';
+import { downloadAddress } from './StoreSource';
 
 const STAGING = '.staging';
 const BACKUP_SUFFIX = '.old';
@@ -24,11 +26,6 @@ const ANY_KERNEL = Number.MAX_SAFE_INTEGER;
 // 临时文件名带本次进程的标记：清理时只删以前留下的，不碰正在进行的安装
 const SESSION: string = Date.now().toString(36) + '-';
 let created = 0;
-
-function downloadAddress(id: string): string {
-  return 'https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&x=id%3D' + id +
-    '%26installsource%3Dondemand%26uc';
-}
 
 function archiveOf(path: string): string {
   return path + '.zip';
@@ -47,6 +44,16 @@ async function removePath(path: string): Promise<void> {
   } catch (error) {
     // 留在临时目录里，下次启动再删
     logFailure('removing a temporary file', error as Error);
+  }
+}
+
+// 写不进去基本都是空间不足，用单独的标记和下载失败区分开
+async function savePackage(path: string, content: ArrayBuffer): Promise<void> {
+  try {
+    await writePackage(path, content);
+  } catch (error) {
+    logFailure('saving the package', error as Error);
+    throw new Error(NO_SPACE);
   }
 }
 
@@ -97,7 +104,7 @@ export class ExtensionInstaller implements InstallSteps {
         response.result.byteLength > MAX_PACKAGE_BYTES) {
         throw new Error('Unexpected response ' + response.responseCode);
       }
-      await writePackage(path, response.result);
+      await savePackage(path, response.result);
       return path;
     } catch (error) {
       logFailure('download', error as Error);

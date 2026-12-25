@@ -17,6 +17,7 @@ export struct VaultRow {
   @Prop tint: string = '#376BF0';
   @Prop trailing: VaultTrailing = 'none';
   @Prop actionLabel: string = '';
+  @Prop actionEnabled: boolean = true;
   @Prop divided: boolean = false;
   @Prop danger: boolean = false;
   onTap: () => void = () => {};
@@ -72,7 +73,7 @@ export struct VaultRow {
         } else if (this.trailing === 'action') {
           Button(this.actionLabel).height(30).fontSize(13).fontColor(this.palette.accent)
             .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').padding({ left: 14, right: 14 })
-            .onClick(() => this.onTrailing());
+            .enabled(this.actionEnabled).onClick(() => this.onTrailing());
         }
       }.width('100%').padding({ left: 14, right: 14 });
     }.width('100%');

@@ -1,0 +1,270 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const root = new URL('../entry/src/main/ets/', import.meta.url)
+const source = path => readFileSync(new URL(path, root), 'utf8')
+const load = name => import('data:text/javascript,' +
+  encodeURIComponent(stripTypeScriptTypes(source('model/extensions/' + name + '.ets'))))
+
+const ID = 'amkbmndfnliijdhojkpoglbnaaahippg'
+const OTHER = 'ifoakfbpdcdoeenechcleahebpibofpc'
+const info = (version, permissions = []) =>
+  ({ name: 'x', description: '', version, icon: '', permissions, hosts: [], minimumChrome: 0 })
+const installed = (version, id = ID) => ({ id, info: info(version), enabled: true, incognito: false })
+const ready = (id, version = '2.0', permissions = []) =>
+  ({ id, stage: 'ready', folder: '/s/' + id, info: info(version, permissions), problem: '' })
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
+
+// 假的安装能力：state.list 是登记表，calls 记录有副作用的调用
+const fixture = async (list = [], overrides = {}) => {
+  const { InstallQueue } = await load('InstallQueue')
+  const { withSwitch } = await load('Registry')
+  const calls = []
+  const state = { list }
+  const record = (name, run) => (...args) => { calls.push([name, ...args]); return (overrides[name] ?? run)(...args) }
+  const queue = new InstallQueue({
+    readable: () => state.list,
+    write: record('write', next => { state.list = next; return true }),
+    withSwitch,
+    prepare: record('prepare', async id => ready(id)),
+    finish: record('finish', async prepared => {
+      state.list = state.list.filter(item => item.id !== prepared.id)
+        .concat([{ ...installed('', prepared.id), info: prepared.info }])
+      return true
+    }),
+    discard: record('discard', async () => {}),
+    remove: record('remove', async id => { state.list = state.list.filter(item => item.id !== id); return true }),
+    allAccess: next => ['all ' + next.permissions.join()],
+    addedAccess: (before, after) => after.permissions.filter(name => !before.permissions.includes(name)),
+  })
+  const page = { changes: 0, texts: [], changed: () => { page.changes++ }, notice: text => { page.texts.push(text) } }
+  queue.attach(page)
+  const named = name => calls.filter(call => call[0] === name)
+  return { queue, calls, state, page, named }
+}
+
+test('the download address carries the id', async () => {
+  const { downloadAddress } = await load('StoreSource')
+  assert.equal(downloadAddress(ID), 'https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&x=' +
+    'id%3Damkbmndfnliijdhojkpoglbnaaahippg%26installsource%3Dondemand%26uc')
+  const installer = source('model/extensions/ExtensionInstaller.ets')
+  assert.match(installer, /import \{ downloadAddress \} from '\.\/StoreSource'/)
+  assert.doesNotMatch(installer, /edge\.microsoft\.com/)
+})
+
+test('the catalog lists the three verified extensions', async () => {
+  const { catalog } = await load('StoreSource')
+  assert.deepEqual(catalog(), [
+    { id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '暂不可运行' },
+    { id: OTHER, name: 'Dark Reader', summary: '为网站启用暗色模式', support: '暂不可运行' },
+    { id: 'cimighlppcgcoapaliogpjjdehbnofhn', name: 'uBlock Origin Lite', summary: '拦截广告和跟踪器', support: '暂不可运行' },
+  ])
+})
+
+test('a new extension waits for the user before it is installed', async () => {
+  const { queue, page, named, state } = await fixture()
+  await queue.start(ID)
+  assert.deepEqual(queue.next(), { id: ID, name: 'x', version: '2.0', update: false, lines: ['all '] })
+  assert.equal(queue.isBusy(ID), true)
+  assert.deepEqual(named('finish'), [])
+  await queue.confirm(ID)
+  assert.equal(state.list[0].info.version, '2.0')
+  assert.equal(queue.isBusy(ID), false)
+  assert.equal(queue.next(), undefined)
+  assert.deepEqual(page.texts, ['安装完成'])
+})
+
+test('a second tap while installing is ignored', async () => {
+  const { queue, named } = await fixture()
+  const first = queue.start(ID)
+  assert.equal(queue.isBusy(ID), true)
+  await Promise.all([first, queue.start(ID)])
+  await queue.start(ID)
+  assert.equal(named('prepare').length, 1)
+  await Promise.all([queue.confirm(ID), queue.confirm(ID), queue.start(ID)])
+  assert.equal(named('finish').length, 1)
+  assert.equal(named('prepare').length, 1)
+})
+
+test('cancelling discards the package once and never installs it', async () => {
+  const { queue, named, page } = await fixture()
+  await queue.start(ID)
+  await Promise.all([queue.cancel(ID), queue.cancel(ID), queue.confirm(ID)])
+  assert.equal(named('discard').length, 1)
+  assert.equal(named('discard')[0][1].folder, '/s/' + ID)
+  assert.deepEqual(named('finish'), [])
+  assert.equal(queue.isBusy(ID), false)
+  assert.deepEqual(page.texts, [])
+})
+
+test('two extensions ready together are confirmed one after the other', async () => {
+  const { queue, state } = await fixture()
+  await Promise.all([queue.start(ID), queue.start(OTHER)])
+  assert.equal(queue.next().id, ID)
+  await queue.confirm(ID)
+  assert.equal(queue.next().id, OTHER)
+  await queue.confirm(OTHER)
+  assert.deepEqual(state.list.map(item => item.id), [ID, OTHER])
+})
+
+test('the same version is thrown away and reported', async () => {
+  const { queue, named, page } = await fixture([installed('2.0')])
+  await queue.start(ID)
+  assert.equal(named('discard').length, 1)
+  assert.deepEqual(named('finish'), [])
+  assert.equal(queue.isBusy(ID), false)
+  assert.deepEqual(page.texts, ['已是最新版本'])
+})
+
+test('an update asks again only when it wants more access', async () => {
+  const quiet = await fixture([installed('1.0')])
+  await quiet.queue.start(ID)
+  assert.equal(quiet.state.list[0].info.version, '2.0')
+  assert.deepEqual(quiet.page.texts, ['更新完成'])
+
+  const more = await fixture([installed('1.0')], { prepare: async id => ready(id, '2.0', ['tabs']) })
+  await more.queue.start(ID)
+  assert.deepEqual(more.named('finish'), [])
+  assert.deepEqual(more.queue.next(), { id: ID, name: 'x', version: '2.0', update: true, lines: ['tabs'] })
+})
+
+test('an unreadable list stops the install without writing', async () => {
+  const before = await fixture(undefined)
+  before.state.list = undefined
+  await before.queue.start(ID)
+  assert.deepEqual(before.calls, [])
+  assert.deepEqual(before.page.texts, ['无法读取扩展列表，请重试'])
+
+  const during = await fixture()
+  const running = during.queue.start(ID)
+  during.state.list = undefined
+  await running
+  assert.equal(during.named('discard').length, 1)
+  assert.deepEqual(during.named('finish'), [])
+  assert.equal(during.queue.isBusy(ID), false)
+  assert.equal(during.queue.setSwitch(ID, 'enabled', false), false)
+  assert.deepEqual(during.named('write'), [])
+})
+
+test('each failure has its own message and frees the id', async () => {
+  const cases = [
+    ['download', 'error', '下载失败'],
+    ['download', 'space', '存储空间不足'],
+    ['verify', 'signature', '安装包校验未通过'],
+    ['verify', 'space', '存储空间不足'],
+    ['unpack', 'error', '解压失败（请检查存储空间）'],
+    ['manifest', 'mv2', '此扩展暂不支持'],
+  ]
+  for (const [stage, problem, message] of cases) {
+    const { queue, page } = await fixture([], { prepare: async id => ({ id, stage, folder: '', problem }) })
+    await queue.start(ID)
+    assert.deepEqual(page.texts, [message])
+    assert.equal(queue.isBusy(ID), false)
+  }
+  const thrown = await fixture([], { prepare: async () => { throw new Error('x') } })
+  await thrown.queue.start(ID)
+  assert.deepEqual(thrown.page.texts, ['下载失败'])
+  assert.equal(thrown.queue.isBusy(ID), false)
+})
+
+test('an install that is not saved says so', async () => {
+  for (const finish of [async () => false, async () => { throw new Error('io') }]) {
+    const { queue, page } = await fixture([], { finish })
+    await queue.start(ID)
+    await queue.confirm(ID)
+    assert.deepEqual(page.texts, ['没有保存成功，请重试'])
+    assert.equal(queue.isBusy(ID), false)
+  }
+})
+
+test('leaving the page keeps the install, its question and its messages', async () => {
+  const { queue, page, named } = await fixture([], {
+    prepare: async id => id === ID ? ready(id) : { id, stage: 'download', folder: '', problem: 'error' }
+  })
+  const running = Promise.all([queue.start(ID), queue.start(OTHER)])
+  queue.detach(page)
+  await running
+  assert.equal(queue.isBusy(ID), true)
+  assert.deepEqual(named('discard'), [])
+  const reopened = { texts: [], changed: () => {}, notice: text => { reopened.texts.push(text) } }
+  queue.attach(reopened)
+  assert.deepEqual([page.texts, reopened.texts], [[], ['下载失败']])
+  assert.equal(queue.next().id, ID)
+  // 旧页面晚于新页面销毁，不能把新页面摘掉
+  queue.detach(page)
+  await queue.confirm(ID)
+  assert.deepEqual(reopened.texts, ['下载失败', '安装完成'])
+})
+
+test('a switch that is not saved keeps the old state', async () => {
+  const good = await fixture([installed('1.0'), installed('1.0', OTHER)])
+  assert.equal(good.queue.setSwitch(ID, 'incognito', true), true)
+  assert.deepEqual(good.state.list.map(item => item.incognito), [true, false])
+  // 界面重建开关时可能再报一次相同的值
+  assert.equal(good.queue.setSwitch(ID, 'incognito', true), true)
+  assert.equal(good.named('write').length, 1)
+
+  const bad = await fixture([installed('1.0')], { write: () => false })
+  assert.equal(bad.queue.setSwitch(ID, 'enabled', false), false)
+  assert.equal(bad.state.list[0].enabled, true)
+  assert.deepEqual(bad.page.texts, ['没有保存成功，请重试'])
+})
+
+test('an extension is not removed while it is being updated', async () => {
+  const { queue, named, page, state } = await fixture([installed('1.0')],
+    { prepare: async id => ready(id, '2.0', ['tabs']) })
+  await queue.start(ID)
+  await queue.remove(ID)
+  assert.deepEqual(named('remove'), [])
+  await queue.cancel(ID)
+  await queue.remove(ID)
+  assert.deepEqual(state.list, [])
+  assert.deepEqual(page.texts, ['正在更新，请稍后再试', '已删除'])
+})
+
+test('a removal that is not saved says so', async () => {
+  const { queue, page, state } = await fixture([installed('1.0')], { remove: async () => false })
+  await queue.remove(ID)
+  assert.equal(state.list.length, 1)
+  assert.deepEqual(page.texts, ['没有保存成功，请重试'])
+  await settle()
+})
+
+test('the queue and the store source have no runtime imports', () => {
+  for (const name of ['InstallQueue', 'StoreSource']) {
+    assert.doesNotMatch(source('model/extensions/' + name + '.ets'), /^import (?!type )/m)
+  }
+})
+
+test('release builds keep the unavailable page', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /import BuildProfile from 'BuildProfile'/)
+  assert.equal(browser.match(/ExtensionCenter\(\{/g).length, 1)
+  const page = browser.split("this.screen === 'extensions') {")[1].split("this.screen === 'legal'")[0]
+  assert.match(page, /if \(BuildProfile\.DEBUG\) \{\s*ExtensionCenter\(\{[\s\S]*\} else \{\s*this\.empty\('extension', '扩展暂不可用', '当前版本未接入浏览器扩展'\)/)
+})
+
+test('incognito is off unless switched on and removal is confirmed', async () => {
+  const { upsert } = await load('Registry')
+  assert.equal(upsert([], ID, info('1.0'))[0].incognito, false)
+  const page = source('components/extensions/ExtensionCenter.ets')
+  assert.match(page, /'无痕标签中启用', item\.incognito/)
+  // 只有确认框里的按钮会真的删除
+  assert.equal(page.match(/\.remove\(/g).length, 1)
+  assert.match(page.split('private confirmRemove(')[1].split('\n  }')[0], /showAlertDialog\([\s\S]*value: '取消'[\s\S]*value: '删除'[\s\S]*queue\.remove\(/)
+})
+
+test('the page asks before installing and survives being closed', () => {
+  const page = source('components/extensions/ExtensionCenter.ets')
+  for (const text of ["'获取'", "'安装中…'", "'已安装'", "'检查更新'", "Button('取消')", "Button('安装')"]) {
+    assert.ok(page.includes(text), text)
+  }
+  assert.match(page, /ForEach\(this\.asking\.lines/)
+  assert.equal(page.match(/\.cleanUp\(\)/g).length, 1)
+  assert.match(page, /aboutToDisappear\(\): void \{\s*this\.shared\?\.queue\.detach\(/)
+  // 页面销毁也会触发 onDisappear，不能在那里当作用户取消
+  assert.doesNotMatch(page.split('onDisappear:')[1].split('}')[0], /cancel/)
+  assert.match(page.split('onWillDismiss:')[1].split('onDisappear:')[0], /cancel/)
+})

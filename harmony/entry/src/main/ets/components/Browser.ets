@@ -1,3 +1,5 @@
+import BuildProfile from 'BuildProfile';
+import { ExtensionCenter } from './extensions/ExtensionCenter';
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
 import { PasswordEvents, PasswordLayer, FieldAnchor } from './PasswordLayer';
 import { needsModeNotice, originOf, PageRef, parseSaveMode, Field } from '../model/PasswordPolicy';
@@ -3469,7 +3471,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.21',
+              detail: '1.10.22',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3733,7 +3735,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.21',
+              detail: '1.10.22',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4716,7 +4718,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.21')
+            Text('版本 1.10.22')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -4820,7 +4822,13 @@ export struct Browser {
         this.empty('sync', '尚未接入同步服务', '书签和浏览历史保存在此设备');
       } else if (this.screen === 'extensions') {
         this.titleBar('扩展中心');
-        this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
+        if (BuildProfile.DEBUG) {
+          ExtensionCenter({
+            palette: this.palette(), dark: this.palette() === dark, onToast: text => this.toast(text)
+          }).width('100%').layoutWeight(1);
+        } else {
+          this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
+        }
       } else if (this.screen === 'legal') {
         LegalDocumentView({
           title: this.legalTitle,
@@ -5837,7 +5845,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.21',
+          detail: '1.10.22',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
