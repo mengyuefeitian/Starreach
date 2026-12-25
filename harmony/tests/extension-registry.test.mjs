@@ -1,0 +1,94 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const source = new URL('../entry/src/main/ets/model/extensions/Registry.ets', import.meta.url)
+const load = async () => import('data:text/javascript,' +
+  encodeURIComponent(stripTypeScriptTypes(readFileSync(source, 'utf8'))))
+
+const A = 'a'.repeat(32)
+const B = 'bp'.repeat(16)
+const info = extra => ({
+  name: 'x', description: '', version: '1.0', icon: 'i/128.png',
+  permissions: ['tabs'], hosts: ['https://a.com/*'], minimumChrome: 0, ...extra
+})
+const entry = extra => ({ id: A, info: info(), enabled: true, incognito: false, ...extra })
+const freeze = value => {
+  if (typeof value === 'object' && value !== null) {
+    Object.values(value).forEach(freeze)
+    Object.freeze(value)
+  }
+  return value
+}
+
+test('a new extension starts enabled and off in incognito', async () => {
+  const { upsert } = await load()
+  assert.deepEqual(upsert(freeze([]), A, info()), [entry()])
+  assert.deepEqual(upsert(freeze([entry()]), B, info()), [entry(), entry({ id: B })])
+})
+
+test('reinstalling keeps the switches and replaces the info', async () => {
+  const { upsert } = await load()
+  const list = freeze([entry({ enabled: false, incognito: true }), entry({ id: B })])
+  assert.deepEqual(upsert(list, A, info({ version: '2.0' })), [
+    entry({ info: info({ version: '2.0' }), enabled: false, incognito: true }), entry({ id: B })
+  ])
+})
+
+test('switching and removing never change the original list', async () => {
+  const { withSwitch, without } = await load()
+  const list = freeze([entry(), entry({ id: B })])
+  assert.deepEqual(withSwitch(list, A, 'enabled', false), [entry({ enabled: false }), entry({ id: B })])
+  assert.deepEqual(withSwitch(list, B, 'incognito', true), [entry(), entry({ id: B, incognito: true })])
+  assert.deepEqual(without(list, A), [entry({ id: B })])
+  const unknown = 'c'.repeat(32)
+  for (const result of [withSwitch(list, unknown, 'enabled', false), without(list, unknown)]) {
+    assert.deepEqual(result, list)
+    assert.notEqual(result, list)
+  }
+})
+
+test('a saved registry reads back unchanged', async () => {
+  const { parseRegistry } = await load()
+  const list = [entry({ enabled: false, incognito: true }), entry({ id: B })]
+  assert.deepEqual(parseRegistry(JSON.stringify(list)), list)
+})
+
+test('a damaged registry reads as empty', async () => {
+  const { parseRegistry } = await load()
+  for (const raw of ['', 'x', 'null', '{}', '5', '"[]"', '[null,1,"a",[],{}]']) {
+    assert.deepEqual(parseRegistry(raw), [], raw)
+  }
+})
+
+test('entries without a usable id are dropped', async () => {
+  const { parseRegistry } = await load()
+  const ids = [undefined, 5, [A], '', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32), 'q'.repeat(32),
+    '../' + 'a'.repeat(29), A + '\n']
+  for (const id of ids) {
+    const raw = JSON.stringify([entry({ id }), entry({ id: B })])
+    assert.deepEqual(parseRegistry(raw), [entry({ id: B })], String(id))
+  }
+})
+
+test('entries without well-formed info are dropped', async () => {
+  const { parseRegistry } = await load()
+  const broken = [undefined, null, 'x', [],
+    info({ name: undefined }), info({ name: '' }), info({ name: 5 }), info({ description: undefined }),
+    info({ version: '' }), info({ version: 1 }), info({ icon: undefined }), info({ icon: '../x.png' }),
+    info({ icon: '/x.png' }), info({ permissions: 'tabs' }), info({ permissions: [1] }),
+    info({ hosts: undefined }), info({ hosts: [null] }), info({ minimumChrome: '1' })]
+  for (const value of broken) {
+    const raw = JSON.stringify([entry({ info: value }), entry({ id: B })])
+    assert.deepEqual(parseRegistry(raw), [entry({ id: B })], JSON.stringify(value))
+  }
+})
+
+test('a damaged switch reads as off, and one id is listed once', async () => {
+  const { parseRegistry } = await load()
+  const raw = JSON.stringify([
+    entry({ enabled: 'true', incognito: 1, extra: 'x', info: info({ extra: 'x' }) }), entry()
+  ])
+  assert.deepEqual(parseRegistry(raw), [entry({ enabled: false })])
+})
