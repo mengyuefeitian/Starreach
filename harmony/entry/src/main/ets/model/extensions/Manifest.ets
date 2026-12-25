@@ -26,7 +26,13 @@ const SITE_SEPARATOR = '、'
 const LINE_TABS = '可以查看你打开的标签页'
 const LINE_STORAGE = '在本机保存设置和数据'
 const LINE_NETWORK = '可以拦截或修改网络请求'
+const LINE_OTHER = '还申请了这些权限：'
 const ALL_URLS = '<all_urls>'
+// 名称、版本超长视为格式错误，说明超长则截断，避免把权限说明挤出确认框或在里面仿写
+const MAX_NAME = 75
+const MAX_VERSION = 32
+const MAX_DESCRIPTION = 132
+const PERMISSION_ID = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/
 
 function parseObject(text: string): Record<string, Object> | undefined {
   try {
@@ -48,6 +54,15 @@ function asObject(value: Object | null | undefined): Record<string, Object> | un
 function plainText(value: string): string {
   return value.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
     .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\s]+/g, ' ').trim()
+}
+
+function clip(value: string, max: number): string {
+  if (value.length <= max) {
+    return value
+  }
+  // 不在代理对中间切开
+  const last = value.charCodeAt(max - 1)
+  return value.substring(0, last >= 0xD800 && last <= 0xDBFF ? max - 1 : max)
 }
 
 // 扩展的消息键名不分大小写；只遍历自有键，避免命中原型上的属性
@@ -149,10 +164,14 @@ export function readManifest(text: string, messages: string, kernel: number): Ma
   const version = localise(manifest['version'], undefined)
   const permissions: string[] = []
   const hosts: string[] = []
-  if (name === '' || version === '' ||
+  if (name === '' || name.length > MAX_NAME || version === '' || version.length > MAX_VERSION ||
     !collectStrings(manifest['permissions'], permissions) ||
     !collectStrings(manifest['host_permissions'], hosts) ||
     !collectContentMatches(manifest['content_scripts'], hosts)) {
+    return format
+  }
+  // 权限名会原样显示给用户，只接受普通的 ASCII 标识符
+  if (permissions.some((entry: string): boolean => !isPattern(entry) && !PERMISSION_ID.test(entry))) {
     return format
   }
   // 确认框里显示的网站名只允许可见 ASCII（国际化域名用 punycode），否则扩展能借它伪造说明文字
@@ -167,7 +186,7 @@ export function readManifest(text: string, messages: string, kernel: number): Ma
   }
   const info: ExtensionInfo = {
     name: name,
-    description: localise(manifest['description'], table),
+    description: clip(localise(manifest['description'], table), MAX_DESCRIPTION),
     version: version,
     icon: largestIcon(manifest['icons']),
     permissions: permissions,
@@ -194,21 +213,34 @@ function siteOf(pattern: string): string {
   return host === '' ? pattern : host
 }
 
-// 任意主机，或整个顶级域（*.com）
+// 仅用于显示：任意主机，或整个顶级域（*.com），都按所有网站说
 function isAllSites(site: string): boolean {
   return site === ALL_URLS || site === '*' || /^\*\.[^.]*\.?$/.test(site)
 }
 
 // Manifest V2 把网站写在 permissions 里，这里一并算上，避免少说
+function patternsOf(permissions: string[], hosts: string[]): string[] {
+  return hosts.concat(permissions.filter((entry: string): boolean => isPattern(entry)))
+}
+
 function sitesOf(permissions: string[], hosts: string[]): string[] {
   const sites: string[] = []
-  for (const pattern of hosts.concat(permissions.filter((entry: string): boolean => isPattern(entry)))) {
+  for (const pattern of patternsOf(permissions, hosts)) {
     const site = siteOf(pattern)
     if (sites.indexOf(site) < 0) {
       sites.push(site)
     }
   }
   return sites
+}
+
+// 这两个权限不需要网站模式就能影响所有网站
+function reachesEverySite(permissions: string[]): boolean {
+  return permissions.indexOf('debugger') >= 0 || permissions.indexOf('proxy') >= 0
+}
+
+function isNetworkRule(permission: string): boolean {
+  return permission.startsWith('declarativeNetRequest')
 }
 
 function featureLines(permissions: string[]): string[] {
@@ -219,41 +251,81 @@ function featureLines(permissions: string[]): string[] {
   if (permissions.indexOf('storage') >= 0 || permissions.indexOf('unlimitedStorage') >= 0) {
     lines.push(LINE_STORAGE)
   }
-  if (permissions.some((entry: string): boolean => entry.startsWith('declarativeNetRequest'))) {
+  if (permissions.some((entry: string): boolean => isNetworkRule(entry))) {
     lines.push(LINE_NETWORK)
   }
   return lines
 }
 
-function siteLines(sites: string[]): string[] {
-  if (sites.some((site: string): boolean => isAllSites(site))) {
+// 没有专门说明的权限
+function otherPermissions(permissions: string[]): string[] {
+  const others: string[] = []
+  for (const entry of permissions) {
+    if (!isPattern(entry) && !isNetworkRule(entry) && entry !== 'tabs' && entry !== 'storage' &&
+      entry !== 'unlimitedStorage' && others.indexOf(entry) < 0) {
+      others.push(entry)
+    }
+  }
+  return others
+}
+
+function otherLines(others: string[]): string[] {
+  return others.length > 0 ? [LINE_OTHER + others.join(SITE_SEPARATOR)] : []
+}
+
+function siteLines(permissions: string[], hosts: string[]): string[] {
+  const sites = sitesOf(permissions, hosts)
+  if (reachesEverySite(permissions) || sites.some((site: string): boolean => isAllSites(site))) {
     return [LINE_ALL_SITES]
   }
   return sites.length > 0 ? [LINE_SITES + sites.join(SITE_SEPARATOR)] : []
 }
 
 export function permissionLines(permissions: string[], hosts: string[]): string[] {
-  return siteLines(sitesOf(permissions, hosts)).concat(featureLines(permissions))
+  return siteLines(permissions, hosts).concat(featureLines(permissions), otherLines(otherPermissions(permissions)))
 }
 
-function covers(granted: string, site: string): boolean {
-  if (granted === site) {
-    return true
-  }
-  if (!granted.startsWith('*.')) {
+// <all_urls> 和 http、https、* 这几种协议属于网页；file、ftp 等与网页互不覆盖
+function schemeOf(pattern: string): string {
+  const start = pattern.indexOf('://')
+  const scheme = start < 0 ? '' : pattern.substring(0, start).toLowerCase()
+  return pattern === ALL_URLS || scheme === '*' || scheme === 'http' || scheme === 'https' ? 'web' : scheme
+}
+
+// 判断更新时从严：只有真正的全部网页才算已经授权所有网站
+function grantsEveryWebSite(pattern: string): boolean {
+  return schemeOf(pattern) === 'web' && (pattern === ALL_URLS || siteOf(pattern) === '*')
+}
+
+function covers(granted: string, wanted: string): boolean {
+  if (schemeOf(granted) !== schemeOf(wanted)) {
     return false
   }
-  const domain = granted.substring(2)
+  const grantedSite = siteOf(granted)
+  const site = siteOf(wanted)
+  if (grantedSite === site || grantedSite === '*') {
+    return true
+  }
+  if (!grantedSite.startsWith('*.')) {
+    return false
+  }
+  const domain = grantedSite.substring(2)
   return site === domain || site.endsWith('.' + domain)
 }
 
 // 更新后比原来多要的权限说明；没有新要求时为空。按覆盖范围比较，而不是比较文字
 export function addedAccess(before: ExtensionInfo, after: ExtensionInfo): string[] {
-  const granted = sitesOf(before.permissions, before.hosts)
-  const wanted = sitesOf(after.permissions, after.hosts)
-  const gained = !granted.some((site: string): boolean => isAllSites(site)) &&
-    wanted.some((site: string): boolean => !granted.some((old: string): boolean => covers(old, site)))
+  const granted = patternsOf(before.permissions, before.hosts)
+  const everything = reachesEverySite(before.permissions) ||
+    granted.some((pattern: string): boolean => grantsEveryWebSite(pattern))
+  const gained = !everything && (reachesEverySite(after.permissions) ||
+    patternsOf(after.permissions, after.hosts).some((pattern: string): boolean =>
+      !granted.some((old: string): boolean => covers(old, pattern))))
   const known = featureLines(before.permissions)
   const features = featureLines(after.permissions).filter((line: string): boolean => known.indexOf(line) < 0)
-  return (gained ? siteLines(wanted) : []).concat(features)
+  const listed = otherPermissions(before.permissions)
+  const others = otherPermissions(after.permissions)
+  const newOther = others.some((entry: string): boolean => listed.indexOf(entry) < 0)
+  return (gained ? siteLines(after.permissions, after.hosts) : [])
+    .concat(features, newOther ? otherLines(others) : [])
 }

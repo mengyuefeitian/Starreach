@@ -13,6 +13,7 @@ const SITES = '可以读取和修改这些网站：'
 const TABS = '可以查看你打开的标签页'
 const STORE = '在本机保存设置和数据'
 const NET = '可以拦截或修改网络请求'
+const OTHER = '还申请了这些权限：'
 
 test('localised names come from the default messages', async () => {
   const { readManifest } = await load()
@@ -74,7 +75,7 @@ test('all-site access is stated first and plainly', async () => {
     assert.deepEqual(permissionLines([], [pattern]), [ALL], pattern)
   }
   assert.deepEqual(permissionLines(['declarativeNetRequestFeedback', 'unlimitedStorage', 'tabs', 'storage',
-    'alarms', 'declarativeNetRequest'], ['https://a.com/*', '<all_urls>']), [ALL, TABS, STORE, NET])
+    'alarms', 'declarativeNetRequest'], ['https://a.com/*', '<all_urls>']), [ALL, TABS, STORE, NET, OTHER + 'alarms'])
   assert.deepEqual(permissionLines(['<all_urls>'], []), [ALL])
 })
 
@@ -83,7 +84,7 @@ test('named sites are listed once each', async () => {
   assert.deepEqual(permissionLines([], ['https://A.com/*', 'http://a.com:8080/x', '*://*.b.com/*']),
     [SITES + 'a.com、*.b.com'])
   assert.deepEqual(permissionLines([], ['file:///*']), [SITES + 'file:///*'])
-  assert.deepEqual(permissionLines(['activeTab'], []), [])
+  assert.deepEqual(permissionLines([], []), [])
 })
 
 test('only newly requested access is reported for an update', async () => {
@@ -139,4 +140,56 @@ test('a site name that could forge dialog text is refused', async () => {
   }
   assert.equal(problem({ host_permissions: ['本扩展不会读取任何内容'] }), 'format')
   assert.equal(problem({ host_permissions: ['https://a.com/foo bar/*', 'https://xn--fsqu00a.com/*'] }), '')
+})
+
+test('permissions without their own wording are listed together', async () => {
+  const { permissionLines, addedAccess } = await load()
+  assert.deepEqual(permissionLines(['history', 'storage', 'cookies', 'history', 'https://a.com/*'], []),
+    [SITES + 'a.com', STORE, OTHER + 'history、cookies'])
+  for (const power of ['debugger', 'proxy']) {
+    assert.deepEqual(permissionLines([power], []), [ALL, OTHER + power])
+    assert.deepEqual(permissionLines([power], ['https://a.com/*']), [ALL, OTHER + power])
+  }
+  const of = (permissions, hosts = []) => ({ permissions, hosts })
+  assert.deepEqual(addedAccess(of(['history']), of(['history', 'cookies'])), [OTHER + 'history、cookies'])
+  assert.deepEqual(addedAccess(of(['history', 'cookies']), of(['cookies'])), [])
+  assert.deepEqual(addedAccess(of([]), of(['proxy'])), [ALL, OTHER + 'proxy'])
+  assert.deepEqual(addedAccess(of([], ['<all_urls>']), of(['debugger'], ['<all_urls>'])), [OTHER + 'debugger'])
+  assert.deepEqual(addedAccess(of(['debugger']), of(['debugger'], ['<all_urls>'])), [])
+})
+
+test('a permission id that could forge dialog text is refused', async () => {
+  const { readManifest } = await load()
+  const problem = id => readManifest(manifest({ permissions: [id] }), '', 144).problem
+  for (const id of ['', 'a b', 'history、cookies', '不读取内容', 'a\nb', 'x'.repeat(65)]) {
+    assert.equal(problem(id), 'format', id)
+  }
+  assert.equal(problem('system.cpu'), '')
+})
+
+test('narrow grants do not count as access to every site on update', async () => {
+  const { addedAccess } = await load()
+  const of = hosts => ({ permissions: [], hosts })
+  const added = (before, after) => addedAccess(of(before), of(after))
+  for (const narrow of ['file://*/*', 'ftp://*/*', 'file:///*', '*://*.com/*']) {
+    assert.deepEqual(added([narrow], ['<all_urls>']), [ALL], narrow)
+    assert.deepEqual(added([narrow], ['*://*/*']), [ALL], narrow)
+  }
+  assert.deepEqual(added(['file://a.com/*'], ['https://a.com/*']), [SITES + 'a.com'])
+  assert.deepEqual(added(['file://*/*'], ['https://a.com/*']), [SITES + 'a.com'])
+  assert.deepEqual(added(['*://*.com/*'], ['https://a.com/*', '*://*.b.com/*']), [])
+  assert.deepEqual(added(['*://*.com/*'], ['*://*.com/*']), [])
+  assert.deepEqual(added(['*://*.com/*'], ['https://a.org/*']), [SITES + 'a.org'])
+  assert.deepEqual(added(['file://*/*'], ['file://a.com/*']), [])
+  assert.deepEqual(added(['https://*/*'], ['<all_urls>']), [])
+})
+
+test('name, version and description cannot crowd out the permission lines', async () => {
+  const { readManifest } = await load()
+  const read = extra => readManifest(manifest(extra), '', 144)
+  assert.equal(read({ name: 'n'.repeat(75), version: '1'.repeat(32) }).problem, '')
+  assert.equal(read({ name: 'n'.repeat(76) }).problem, 'format')
+  assert.equal(read({ version: '1'.repeat(33) }).problem, 'format')
+  assert.equal(read({ description: 'd'.repeat(500) }).info.description, 'd'.repeat(132))
+  assert.equal(read({ description: 'd'.repeat(131) + '\u{1F600}' }).info.description, 'd'.repeat(131))
 })
