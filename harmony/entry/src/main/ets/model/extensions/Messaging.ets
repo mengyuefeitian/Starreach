@@ -2,7 +2,7 @@
 // 传输格式见 Bridge.ets。传进来的会话都已由 Sessions.check 核对，方法权限已由 allowed 核对。
 //
 // 向已被移除的框架推送不会报错，所以清理靠三条：会话结束时调用 leave；
-// 有消息等它回复的框架每 30 秒要确认一次，连续两次没有就结束会话；数量上限。
+// 有消息等它回复的框架每 30 秒要确认一次，连续两次没有就不再等它；数量上限。
 import type { Deliver, Outcome, OutcomeCode, Session, TabTarget } from './Bridge'
 
 // 由原生侧填写。扩展没有权限看到的字段不要填
@@ -11,6 +11,7 @@ export interface TabInfo {
   index?: number
   windowId?: number
   active?: boolean
+  // 总是以网页组件登记的为准，这里填的会被覆盖
   incognito?: boolean
   status?: string
   url?: string
@@ -32,7 +33,7 @@ export interface RouterWork {
   // 同一次启动期间的多次调用要等同一个结果，消息才能保持先后顺序
   wake: (id: string) => Promise<void>
   tab: (id: string, tabId: number) => TabInfo | undefined
-  // 框架已不存在：调用 Sessions.close(token)。后台页面的会话这样结束时要重建后台
+  // 推送时回调抛出异常，会话已不能用：调用 Sessions.close(token)。后台页面的会话这样结束时要重建后台
   gone: (token: string) => void
   // 返回取消函数
   later: (run: () => void, ms: number) => () => void
@@ -42,9 +43,13 @@ interface Endpoint {
   session: Session
   deliver: Deliver
   events: string[]
-  // 等后台启动的消息
-  waiting: number
-  waitingSize: number
+}
+
+// 一条在等后台启动的消息。单独保存，会话结束后仍计入额度，直到内容真正放开
+interface Waiting {
+  from: Session
+  size: number
+  finish: () => void
 }
 
 interface Receiver {
@@ -57,6 +62,8 @@ interface Receiver {
 interface Pending {
   id: number
   from: Session
+  // 发往哪个网页组件；发给扩展自己的页面时为空
+  target: string
   receivers: Receiver[]
   // 有接收者没有答复就消失了
   lost: boolean
@@ -67,6 +74,8 @@ interface Pending {
 interface Port {
   id: number
   opener: Session
+  // 同 Pending.target
+  target: string
   ref: number
   receivers: string[]
 }
@@ -87,9 +96,10 @@ const ON_MESSAGE = 'runtime.onMessage'
 const ON_CONNECT = 'runtime.onConnect'
 const WAKE_LIMIT = 30000
 const ACK_INTERVAL = 30000
-// 不只看一次：应用刚从后台恢复时，计时器可能先于网页的确认触发
+// 不只看一次：应用刚从后台恢复时，计时器可能先于网页的确认触发。
+// 也只放弃这一条消息，不结束会话：网页可能只是被 alert() 等挡住，之后还会继续运行
 const MAX_MISSES = 2
-// 以下都按每个网页组件里的每个扩展计算
+// 以下都按每个网页组件里的每个扩展计算。发往标签页的再按目标网页组件分开，一个标签页不能用光后台的额度
 const MAX_PENDING = 1000
 const MAX_PORTS = 100
 const MAX_WAITING_SIZE = 16 * 1024 * 1024
@@ -123,6 +133,7 @@ export class Router {
   private endpoints: Map<string, Endpoint> = new Map()
   private pending: Map<number, Pending> = new Map()
   private ports: Map<number, Port> = new Map()
+  private waiting: Set<Waiting> = new Set()
   private lastId: number = 0
 
   constructor(work: RouterWork) {
@@ -130,7 +141,7 @@ export class Router {
   }
 
   join(session: Session, deliver: Deliver): void {
-    const endpoint: Endpoint = { session: session, deliver: deliver, events: [], waiting: 0, waitingSize: 0 }
+    const endpoint: Endpoint = { session: session, deliver: deliver, events: [] }
     this.endpoints.set(session.token, endpoint)
   }
 
@@ -139,6 +150,11 @@ export class Router {
     if (!this.endpoints.delete(token)) {
       return
     }
+    this.waiting.forEach((item: Waiting): void => {
+      if (item.from.token === token) {
+        item.finish()
+      }
+    })
     for (const item of Array.from(this.pending.values())) {
       if (item.from.token === token) {
         this.settle(item, failed('closed', CLOSED))
@@ -166,12 +182,13 @@ export class Router {
     if (!await this.awake(from, data.length)) {
       return busy()
     }
-    return this.dispatch(from, this.extensionPages(from, ON_MESSAGE), sender, data)
+    return this.dispatch(from, this.extensionPages(from, ON_MESSAGE), '', sender, data)
   }
 
   // tabs.sendMessage：只发给指定标签页里本扩展的脚本和页面
   async tabsSend(from: Session, target: TabTarget, data: string): Promise<Outcome> {
-    return this.dispatch(from, this.inTab(from, target, ON_MESSAGE), this.sender(from), data)
+    const targets = this.inTab(from, target, ON_MESSAGE)
+    return this.dispatch(from, targets, targets.length === 0 ? '' : targets[0].session.webId, this.sender(from), data)
   }
 
   // 接收者声明稍后回复，或不回复。不是发给它的消息返回 false
@@ -211,12 +228,14 @@ export class Router {
     if (receivers.length === 0) {
       return failed('receiver', NO_RECEIVER)
     }
-    const open = Array.from(this.ports.values()).filter((port: Port): boolean => sameOwner(port.opener, from))
+    const web = target === undefined ? '' : receivers[0].session.webId
+    const open = Array.from(this.ports.values()).filter((port: Port): boolean =>
+      port.target === web && sameOwner(port.opener, from))
     if (open.length >= MAX_PORTS) {
       return busy()
     }
     const port: Port = {
-      id: this.nextId(), opener: from, ref: ref,
+      id: this.nextId(), opener: from, target: web, ref: ref,
       receivers: receivers.map((item: Endpoint): string => item.session.token)
     }
     this.ports.set(port.id, port)
@@ -268,9 +287,13 @@ export class Router {
   private sender(from: Session): Sender {
     const sender: Sender = { id: from.extensionId, url: from.url, origin: from.origin, documentId: from.documentId }
     if (from.tabId >= 0) {
-      const unknown: TabInfo = { id: from.tabId }
+      const info = this.work.tab(from.extensionId, from.tabId)
+      const tab: TabInfo = {
+        id: from.tabId, index: info?.index, windowId: info?.windowId, active: info?.active,
+        incognito: from.incognito, status: info?.status, url: info?.url, title: info?.title
+      }
       sender.frameId = from.frameId
-      sender.tab = this.work.tab(from.extensionId, from.tabId) ?? unknown
+      sender.tab = tab
     }
     return sender
   }
@@ -289,48 +312,51 @@ export class Router {
     return this.listeners(from, event).filter((item: Endpoint): boolean => inTarget(item.session, target))
   }
 
-  // 等后台就绪，最多 30 秒，之后照常发送，没有接收者就报错。等待中的消息太多时返回 false
+  // 等后台就绪，最多 30 秒，之后照常发送，没有接收者就报错。会话结束时立即停止等待。等待中的消息太多时返回 false
   private async awake(from: Session, size: number): Promise<boolean> {
-    const endpoint = this.endpoints.get(from.token)
-    if (endpoint === undefined) {
+    if (!this.endpoints.has(from.token)) {
       return true
     }
-    const same = Array.from(this.endpoints.values()).filter((item: Endpoint): boolean => sameOwner(item.session, from))
-    const waiting = same.reduce((sum: number, item: Endpoint): number => sum + item.waiting, 0)
-    const waitingSize = same.reduce((sum: number, item: Endpoint): number => sum + item.waitingSize, 0)
-    if (waiting + this.pendingCount(from) >= MAX_PENDING || waitingSize + size > MAX_WAITING_SIZE) {
+    let count = this.pendingCount(from, '')
+    let total = size
+    this.waiting.forEach((item: Waiting): void => {
+      if (sameOwner(item.from, from)) {
+        count++
+        total += item.size
+      }
+    })
+    if (count >= MAX_PENDING || total > MAX_WAITING_SIZE) {
       return false
     }
-    endpoint.waiting++
-    endpoint.waitingSize += size
-    await this.wakeWithin(from.extensionId)
-    endpoint.waiting--
-    endpoint.waitingSize -= size
+    const item: Waiting = { from: from, size: size, finish: (): void => {} }
+    this.waiting.add(item)
+    await this.wakeWithin(item)
+    this.waiting.delete(item)
     return true
   }
 
-  private wakeWithin(id: string): Promise<void> {
+  private wakeWithin(item: Waiting): Promise<void> {
     return new Promise<void>((resolve: () => void): void => {
       const cancel = this.work.later(resolve, WAKE_LIMIT)
-      const finish = (): void => {
+      item.finish = (): void => {
         cancel()
         resolve()
       }
       try {
-        this.work.wake(id).then(finish, finish)
+        this.work.wake(item.from.extensionId).then(item.finish, item.finish)
       } catch (error) {
-        finish()
+        item.finish()
       }
     })
   }
 
-  private pendingCount(from: Session): number {
+  private pendingCount(from: Session, target: string): number {
     let count = 0
-    this.pending.forEach((item: Pending): void => { count += sameOwner(item.from, from) ? 1 : 0 })
+    this.pending.forEach((item: Pending): void => { count += item.target === target && sameOwner(item.from, from) ? 1 : 0 })
     return count
   }
 
-  private dispatch(from: Session, targets: Endpoint[], sender: Sender, data: string): Promise<Outcome> {
+  private dispatch(from: Session, targets: Endpoint[], web: string, sender: Sender, data: string): Promise<Outcome> {
     // 等待期间发送者可能已经关闭
     if (!this.endpoints.has(from.token)) {
       return Promise.resolve(failed('closed', CLOSED))
@@ -338,13 +364,13 @@ export class Router {
     if (targets.length === 0) {
       return Promise.resolve(failed('receiver', NO_RECEIVER))
     }
-    if (this.pendingCount(from) >= MAX_PENDING) {
+    if (this.pendingCount(from, web) >= MAX_PENDING) {
       return Promise.resolve(busy())
     }
     return new Promise<Outcome>((resolve: (outcome: Outcome) => void): void => {
       const id = this.nextId()
       const item: Pending = {
-        id: id, from: from, lost: false, resolve: resolve,
+        id: id, from: from, target: web, lost: false, resolve: resolve,
         receivers: targets.map((target: Endpoint): Receiver => {
           const receiver: Receiver = { token: target.session.token, acked: false, misses: 0 }
           return receiver
@@ -373,7 +399,7 @@ export class Router {
       receiver.misses = receiver.acked ? 0 : receiver.misses + 1
       receiver.acked = false
       if (receiver.misses >= MAX_MISSES) {
-        this.end(receiver.token)
+        this.dropReceiver(item, receiver.token, true)
       } else {
         this.deliver(receiver.token, head, '')
       }

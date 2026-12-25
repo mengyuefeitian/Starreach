@@ -29,10 +29,10 @@ async function setup(extra = {}) {
   const router = new Router({
     gone: token => sessions.close(token),
     wake: extra.wake ?? (async () => {}),
-    tab: (id, tabId) => ({ id: tabId, url: 'https://native.example/', active: true }),
+    tab: extra.tab ?? ((id, tabId) => ({ id: tabId, url: 'https://native.example/', active: true })),
     later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
   })
-  sessions = new Sessions(random, session => { router.leave(session.token); closed.push(session.documentId) })
+  sessions = new Sessions(random, session => { router.leave(session.token); closed.push(session.documentId); extra.closed?.(session) })
   const bridge = new Bridge(sessions, router, {
     startData: extra.startData ?? (id => JSON.stringify({ id })),
     moduleUrl: (session, path) => `${session.extensionId}/${path}/${session.moduleName}`,
@@ -45,9 +45,9 @@ async function setup(extra = {}) {
   const native = { bridge, sessions, router, timers, handled, closed, tick }
   native.key = (webId, id = A) => sessions.grant(webId, id)
   native.frame = (webId, frameUrl, key) => frame(bridge, webId, frameUrl, key)
-  sessions.addWeb('bg', -1)
+  sessions.addWeb('bg', -1, false)
   sessions.navigated('bg', at('_background'), true)
-  sessions.addWeb('t1', 7)
+  sessions.addWeb('t1', 7, false)
   sessions.navigated('t1', SITE, false)
   native.bgKey = native.key('bg')
   native.tabKey = native.key('t1')
@@ -273,7 +273,7 @@ test('a message reaches the background with a native sender and gets its reply',
   assert.equal(message.data, '{"a":1}')
   assert.deepEqual(message.sender, {
     id: A, url: 'https://www.example.com/pushed', origin: 'https://www.example.com', documentId: page.opened.documentId,
-    frameId: 0, tab: { id: 7, url: 'https://native.example/', active: true }
+    frameId: 0, tab: { id: 7, url: 'https://native.example/', active: true, incognito: false }
   })
   assert.notEqual(message.sender.documentId, page.token)
   assert.equal(page.got.length, 0)
@@ -283,7 +283,7 @@ test('a message reaches the background with a native sender and gets its reply',
 
 test('a sender without a tab has no tab and no frame number', async () => {
   const { bg, sessions, frame: open, key } = await pair()
-  sessions.addWeb('off', -1)
+  sessions.addWeb('off', -1, false)
   sessions.navigated('off', at('offscreen.html'), true)
   const offscreen = open('off', at('offscreen.html'), key('off'))
   offscreen.call('runtime.sendMessage', {}, '1')
@@ -319,7 +319,7 @@ test('without a listener the sender gets the browser error text', async () => {
 
 test('messages stay inside one extension and never go from page to page', async () => {
   const native = await pair()
-  native.sessions.addWeb('bgB', -1)
+  native.sessions.addWeb('bgB', -1, false)
   native.sessions.navigated('bgB', at('_background', B), true)
   const bgB = native.frame('bgB', at('_background', B), native.key('bgB', B))
   const pageB = native.frame('t1', SITE, native.key('t1', B))
@@ -390,19 +390,31 @@ test('closing either side settles a pending reply', async () => {
   assert.equal(second.timers.size, 0)
 })
 
-test('a removed frame that never confirms is dropped after two checks', async () => {
+test('a removed frame that never confirms does not hang the sender', async () => {
   const native = await pair()
   const lost = native.bg.call('tabs.sendMessage', { tabId: 7 }, '1')
   await flush()
   native.tick()
-  assert.equal(native.closed.length, 0)
   assert.deepEqual(native.page.got[1], { type: 'ping', id: native.page.got[0].id, data: '' })
   native.tick()
   assert.equal((await lost).error, CLOSED)
-  assert.deepEqual(native.closed, [native.page.opened.documentId])
   assert.equal(native.timers.size, 0)
-  assert.equal((await native.page.call('storage.get')).code, 'session')
-  assert.equal((await native.bg.call('tabs.sendMessage', { tabId: 7 }, '2')).error, NO_RECEIVER)
+})
+
+test('a page that is blocked for a while and resumes keeps its session', async () => {
+  const native = await pair()
+  const lost = native.bg.call('tabs.sendMessage', { tabId: 7, frameId: 0 }, '1')
+  await flush()
+  native.tick()
+  native.tick()
+  assert.equal((await lost).error, CLOSED)
+  assert.equal(native.closed.length, 0)
+  const id = native.page.got[0].id
+  assert.equal((await native.page.call('message.ack', { id, later: true })).code, 'closed')
+  const next = native.bg.call('tabs.sendMessage', { tabId: 7, frameId: 0 }, '2')
+  await flush()
+  await native.page.call('message.reply', { id: native.page.got.at(-1).id }, '"back"')
+  assert.equal((await next).data, '"back"')
 })
 
 test('a frame removed after promising an answer does not hang the sender', async () => {
@@ -414,7 +426,7 @@ test('a frame removed after promising an answer does not hang the sender', async
     native.tick()
   }
   assert.equal((await lost).error, CLOSED)
-  assert.equal(native.closed.length, 1)
+  assert.equal(native.closed.length, 0)
 })
 
 test('a slow answer has no time limit while the frame keeps confirming', async () => {
@@ -480,6 +492,93 @@ test('waiting messages are limited in total size', async () => {
   }
   await flush()
   assert.deepEqual(codes, ['busy', 'busy'])
+})
+
+test('closing the session does not free the quota while the message is still held', async () => {
+  const native = await setup({ wake: () => new Promise(() => {}) })
+  const codes = []
+  const spam = () => {
+    const page = native.frame('t1', SITE, native.tabKey)
+    page.call('runtime.sendMessage', {}, 'x'.repeat(4 * MB)).then(reply => codes.push(reply.code))
+    page.call('session.close')
+  }
+  for (let i = 0; i < 10; i++) {
+    spam()
+  }
+  await flush()
+  assert.equal(codes.filter(code => code === 'busy').length, 6)
+  // 会话结束后等待立即中止，不占着内容等后台
+  assert.equal(codes.filter(code => code === 'closed').length, 4)
+  assert.equal(native.timers.size, 0)
+  spam()
+  await flush()
+  assert.equal(codes.at(-1), 'closed')
+})
+
+test('one tab cannot use up the quota of the background for other tabs', async () => {
+  const native = await pair()
+  native.sessions.addWeb('t2', 8, false)
+  native.sessions.navigated('t2', SITE, false)
+  const other = native.frame('t2', SITE, native.key('t2'))
+  for (const item of [other, native.page]) {
+    await item.listen('runtime.onMessage')
+    await item.listen('runtime.onConnect')
+  }
+  let busy = 0
+  for (let i = 0; i < 1001; i++) {
+    native.bg.call('tabs.sendMessage', { tabId: 7 }, '1').then(reply => { busy += reply.code === 'busy' ? 1 : 0 })
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(busy, 1)
+  native.bg.call('tabs.sendMessage', { tabId: 8 }, '2')
+  await flush()
+  assert.equal(other.got.length, 1)
+  const connect = async tabId => (await native.bg.call('tabs.connect', { tabId, name: '', ref: 1 })).code
+  for (let i = 0; i < 100; i++) {
+    assert.equal(await connect(7), '')
+  }
+  assert.equal(await connect(7), 'busy')
+  assert.equal(await connect(8), '')
+  // 发给标签页的不占用发给扩展页面的额度
+  assert.equal((await native.bg.call('runtime.sendMessage', {}, '3')).error, NO_RECEIVER)
+})
+
+test('granting again on a loaded page does not free frame number 0', async () => {
+  const native = await pair()
+  const key = native.key('t1')
+  assert.equal(native.frame('t1', SITE, native.tabKey).opened, undefined)
+  native.frame('t1', SITE, key).call('runtime.sendMessage', {}, '1')
+  await flush()
+  assert.notEqual(native.bg.got[0].sender.frameId, 0)
+})
+
+test('the private flag comes from the web view and can be ended on its own', async () => {
+  for (const tab of [() => undefined, (id, tabId) => ({ id: tabId, incognito: false, title: 't' })]) {
+    const native = await pair({ tab })
+    native.sessions.addWeb('p', 9, true)
+    native.sessions.navigated('p', SITE, false)
+    const key = native.key('p')
+    const hidden = native.frame('p', SITE, key)
+    hidden.call('runtime.sendMessage', {}, '1')
+    native.page.call('runtime.sendMessage', {}, '2')
+    await flush()
+    assert.deepEqual(native.bg.got.map(item => [item.sender.tab.id, item.sender.tab.incognito]), [[9, true], [7, false]])
+    native.sessions.closeIncognito(B)
+    assert.equal((await hidden.call('storage.get')).code, '')
+    native.sessions.closeIncognito(A)
+    assert.equal((await hidden.call('storage.get')).code, 'session')
+    assert.equal(native.frame('p', SITE, key).opened, undefined)
+    assert.equal((await native.page.call('storage.get')).code, '')
+  }
+})
+
+test('a failing cleanup callback does not stop the others', async t => {
+  t.mock.method(console, 'error', () => {})
+  const native = await pair({ closed: () => { throw new Error('x') } })
+  native.frame('t1', 'https://ads.example/', native.tabKey)
+  native.sessions.navigated('t1', at('options.html'), true)
+  assert.equal(native.closed.length, 2)
+  assert.equal(native.frame('t1', at('options.html'), native.tabKey).opened.caller, 'extension')
 })
 
 test('pending messages are limited', async () => {

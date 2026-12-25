@@ -11,12 +11,13 @@
 // 三个方法都不抛异常，call 的 Promise 不会 reject。
 //
 // 平台侧还要通知 Sessions：
-//   addWeb(webId, tabId)               组件建立时；不是标签页的（后台、offscreen）tabId 为 -1
+//   addWeb(webId, tabId, incognito)    组件建立时；不是标签页的（后台、offscreen）tabId 为 -1
 //   grant(webId, id)                   返回密钥，写进该扩展在本组件的注入脚本，跳转后仍有效
 //   navigated(webId, url, declared)    主页面换了文档时。必须早于新文档调用 open，否则新会话会被一起作废；
 //                                      pushState 和 # 变化不能调用。declared：应用自己用 ExpectedPage 声明并打开的扩展页面
 //   closeWeb(webId)                    组件销毁或渲染进程退出时。退出后重建要重新 addWeb、grant
 //   closeExtension(id)                 扩展停用、删除或更新时
+//   closeIncognito(id)                 关闭扩展的无痕开关时，只结束无痕网页里的会话
 //
 // 传输格式。应答是一段文本：第一行为 JSON，换行之后全部是数据，数据不再转义：
 //   call 的应答  {"ok":true|false,"code":"","error":""}\n<数据>
@@ -29,7 +30,8 @@
 // 推送：deliver(head, data)，head 是 JSON 文本：
 //   {"type":"message","id","sender"}         data 为消息。收到后立即调用一次 message.ack 或 message.reply
 //   {"type":"ping","id"}                    消息 id 还没有回复，每 30 秒问一次。仍在处理就调用 message.ack 的 later:true，
-//                                           已不处理用 later:false；连续两次没有确认，会话就会结束
+//                                           已不处理用 later:false；连续两次没有确认就不再等它回复这条消息，
+//                                           会话和订阅保留，之后的消息照常送达
 //   {"type":"connect","port","name","sender"}
 //   {"type":"port","port","ref"?}            data 为消息
 //   {"type":"disconnect","port","ref"?}
@@ -49,6 +51,7 @@
 //   session.close        {}                                       框架卸载（pagehide）时调用，只结束自己的会话
 //
 // 限制：
+// - 拿到密钥的框架可以反复握手，挤掉同一标签页里本扩展的其他子框架会话；影响不到主页面和其他标签页。
 // - 只有 http、https 网页和应用打开的扩展页面能握手，srcdoc、about:blank、file 等框架不能。
 // - 沙盒 iframe 的来源是 null，但平台返回的仍是它原来的地址，这里分辨不出。网页里的沙盒框架本来就只算页面；
 //   扩展页面里嵌自己的沙盒页面要靠资源服务拒绝（见 Resources.ets 的 isOwnPage）。
@@ -81,6 +84,7 @@ export interface Session {
   webId: string
   // 不是标签页时为 -1
   tabId: number
+  incognito: boolean
   extensionId: string
   caller: Caller
   origin: string
@@ -119,6 +123,7 @@ interface Grant {
 interface WebView {
   webId: string
   tabId: number
+  incognito: boolean
   mainUrl: string
   // 应用在主页面打开的是哪个扩展的页面，否则为空
   owner: string
@@ -289,19 +294,22 @@ export class Sessions {
     this.closed = closed
   }
 
-  addWeb(webId: string, tabId: number): void {
+  addWeb(webId: string, tabId: number, incognito: boolean): void {
     this.closeWeb(webId)
-    const web: WebView = { webId: webId, tabId: tabId, mainUrl: '', owner: '', grants: [] }
+    const web: WebView = {
+      webId: webId, tabId: tabId, incognito: incognito, mainUrl: '', owner: '', grants: []
+    }
     this.webs = this.webs.concat([web])
   }
 
-  // 组件没有登记时返回空
+  // 组件没有登记时返回空。再次调用会换掉旧密钥，已建立的会话不受影响
   grant(webId: string, id: string): string {
     const web = this.web(webId)
     if (web === undefined) {
       return ''
     }
-    const grant: Grant = { key: this.random(), extensionId: id, mainOpened: false }
+    const before = web.grants.find((item: Grant): boolean => item.extensionId === id)
+    const grant: Grant = { key: this.random(), extensionId: id, mainOpened: before?.mainOpened ?? false }
     web.grants = web.grants.filter((item: Grant): boolean => item.extensionId !== id).concat([grant])
     return grant.key
   }
@@ -331,7 +339,8 @@ export class Sessions {
     }
     this.makeRoom(webId, grant.extensionId)
     const session: Session = {
-      token: this.random(), webId: webId, tabId: web.tabId, extensionId: grant.extensionId, caller: caller,
+      token: this.random(), webId: webId, tabId: web.tabId, incognito: web.incognito,
+      extensionId: grant.extensionId, caller: caller,
       origin: origin, url: frameUrl, frameId: this.frameNumber(web, grant, frameUrl), documentId: this.random(),
       moduleName: 'm' + this.random(), modulePassword: this.random()
     }
@@ -360,10 +369,18 @@ export class Sessions {
   }
 
   closeExtension(id: string): void {
-    this.webs.forEach((web: WebView): void => {
+    this.revoke(id, false)
+  }
+
+  closeIncognito(id: string): void {
+    this.revoke(id, true)
+  }
+
+  private revoke(id: string, onlyIncognito: boolean): void {
+    this.webs.filter((web: WebView): boolean => web.incognito || !onlyIncognito).forEach((web: WebView): void => {
       web.grants = web.grants.filter((grant: Grant): boolean => grant.extensionId !== id)
     })
-    this.end((session: Session): boolean => session.extensionId === id)
+    this.end((session: Session): boolean => session.extensionId === id && (session.incognito || !onlyIncognito))
   }
 
   private web(webId: string): WebView | undefined {
@@ -393,7 +410,14 @@ export class Sessions {
   private end(matches: (session: Session) => boolean): void {
     const ended = this.sessions.filter(matches)
     this.sessions = this.sessions.filter((session: Session): boolean => ended.indexOf(session) < 0)
-    ended.forEach((session: Session): void => this.closed(session))
+    for (const session of ended) {
+      try {
+        this.closed(session)
+      } catch (error) {
+        // 一个会话清理失败，不能让其余会话留着，也不能打断跳转和关闭
+        console.error('Extension session cleanup failed')
+      }
+    }
   }
 }
 
