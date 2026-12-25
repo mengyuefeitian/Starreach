@@ -92,3 +92,13 @@ test('a damaged switch reads as off, and one id is listed once', async () => {
   ])
   assert.deepEqual(parseRegistry(raw), [entry({ enabled: false })])
 })
+
+test('a failed save is reported to the caller and leaves the old list', () => {
+  const store = readFileSync(new URL('./ExtensionStore.ets', source), 'utf8')
+  const write = store.slice(store.indexOf('write(list'))
+  assert.match(write, /^write\(list: InstalledExtension\[\]\): boolean \{/)
+  assert.match(write, /if \(this\.storage === undefined\) \{\s*return false;/)
+  assert.match(write, /this\.storage\.flushSync\(\);\s*return true;\s*\} catch/)
+  assert.match(write, /this\.storage\.putSync\(LIST_KEY, previous\)[\s\S]*return false;\s*\}\s*\}\s*\}\s*$/)
+  assert.doesNotMatch(write, /\?\.|throw /)
+})

@@ -26,12 +26,25 @@ export class ExtensionStore {
     }
   }
 
-  write(list: InstalledExtension[]): void {
+  // 返回 false 表示没有存进去，调用方不能当作保存成功。
+  write(list: InstalledExtension[]): boolean {
+    if (this.storage === undefined) {
+      return false;
+    }
+    let previous: preferences.ValueType = '';
     try {
-      this.storage?.putSync(LIST_KEY, JSON.stringify(list));
-      void this.storage?.flush().catch(() => {});
+      previous = this.storage.getSync(LIST_KEY, '');
+      this.storage.putSync(LIST_KEY, JSON.stringify(list));
+      this.storage.flushSync();
+      return true;
     } catch {
-      // 保存失败时沿用磁盘上的旧登记表
+      // 落盘失败时把内存里的值也改回去，免得 read() 读到没存进去的登记表
+      try {
+        this.storage.putSync(LIST_KEY, previous);
+      } catch {
+        // 连内存都写不进，仍按保存失败返回
+      }
+      return false;
     }
   }
 }
