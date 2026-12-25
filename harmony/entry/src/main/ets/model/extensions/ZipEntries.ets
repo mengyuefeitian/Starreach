@@ -48,6 +48,8 @@ const EXTRA_UNICODE_PATH = 0x7075
 const MODE_TYPE = 0xf000
 const MODE_FILE = 0x8000
 const MODE_DIRECTORY = 0x4000
+// 系统 zlib 只读文件名的前 255 字节，更长的名字会让检查和解压看到不同的路径
+const MAX_NAME_BYTES = 255
 const MAX_ENTRIES = 5000
 const MAX_TOTAL_BYTES = 200 * 1024 * 1024
 
@@ -108,7 +110,7 @@ function readRecord(zip: Uint8Array, at: number, end: number): CentralRecord | u
   const extraStart = nameStart + uint16(zip, at + 28)
   const commentStart = extraStart + uint16(zip, at + 30)
   const next = commentStart + uint16(zip, at + 32)
-  if (next > end || uint16(zip, at + 34) !== 0 || !extraAllowed(zip.subarray(extraStart, commentStart))) {
+  if (next > end || extraStart - nameStart > MAX_NAME_BYTES || uint16(zip, at + 34) !== 0 || !extraAllowed(zip.subarray(extraStart, commentStart))) {
     return undefined
   }
   const record: CentralRecord = {

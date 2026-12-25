@@ -346,3 +346,12 @@ test('zip64 markers in entries and a locator just before the end record do not p
   const last = { name: 'a', extra: cat(u16(0x9999), u16(20), locator) }
   assert.equal(await list(zipOf([manifest, last], { comment: new Uint8Array(65535) })), undefined)
 })
+
+test('names longer than the unpacker reads do not parse', async () => {
+  // the system unpacker keeps only the first 255 bytes of a name
+  assert.equal((await list(zipOf([manifest, { name: 'a'.repeat(255) }]))).length, 2)
+  assert.equal(await list(zipOf([manifest, { name: 'a'.repeat(256) }])), undefined)
+  assert.equal(await list(zipOf([manifest, { name: 'a'.repeat(252) + '/..b' }])), undefined)
+  // the limit counts bytes, not characters: 86 characters here are 258 bytes
+  assert.equal(await list(zipOf([manifest, { name: '星'.repeat(86) }])), undefined)
+})
