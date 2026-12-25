@@ -354,3 +354,18 @@ test('a pasted store link goes through the same confirmation', () => {
   assert.match(install, /storeIdFromAddress\(this\.link\)/)
   assert.match(install, /isInstalled\(id\)[\s\S]*this\.start\(id\)/)
 })
+
+test('the menu entry says unavailable only in release builds', () => {
+  const browser = source('components/Browser.ets')
+  const row = browser.split("label: '扩展中心',")[1].split('icon:')[0]
+  assert.match(row, /detail: BuildProfile\.DEBUG \? '管理浏览器扩展' : '暂不可用'/)
+})
+
+test('the paste field stays above the scrolling list, clear of the keyboard', () => {
+  const page = source('components/extensions/ExtensionCenter.ets')
+  const body = page.split('private pageBody() {')[1]
+  assert.ok(body.indexOf('this.linkCard()') >= 0)
+  assert.ok(body.indexOf('this.linkCard()') < body.indexOf('Scroll()'))
+  assert.equal(body.match(/this\.linkCard\(\)/g).length, 1)
+  assert.match(body, /\.layoutWeight\(1\)/)
+})

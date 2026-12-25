@@ -192,6 +192,17 @@ export struct ExtensionCenter {
 
   @Builder
   private pageBody() {
+    Column() {
+      // 输入框固定在标题栏下面：放在列表末尾时，键盘弹起会把整页顶到状态栏下
+      Column() {
+        this.linkCard();
+      }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 8 });
+      this.extensionList();
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  private extensionList() {
     Scroll() {
       Column({ space: 12 }) {
         this.heading('已安装');
@@ -205,9 +216,8 @@ export struct ExtensionCenter {
         }, (item: InstalledExtension) => item.id + ':' + this.dark + ':' + this.revision);
         this.heading('推荐');
         this.catalogCard();
-        this.linkCard();
       }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 16 });
     }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
-    .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
+    .width('100%').layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top);
   }
 }

@@ -177,6 +177,15 @@ export function bindHostUserAgent(list: HostUserAgent[], input: string, profile:
   return list.length >= MAX_HOST_BINDINGS ? list : list.concat([entry]);
 }
 
+/** 给内核的列表补一个用默认 UA 的域名；用户自己绑定过就不动。结果只用于下发，不保存，所以不受数量上限限制。 */
+export function withDefaultHost(list: HostUserAgent[], host: string): HostUserAgent[] {
+  if (list.some(item => item.host === host)) {
+    return list;
+  }
+  const entry: HostUserAgent = { host, profile: 'system', ua: '' };
+  return list.concat([entry]);
+}
+
 /** 保存失败时给用户看的原因。 */
 export function hostBindingProblem(list: HostUserAgent[], input: string): string {
   const host = normalizeHost(input);

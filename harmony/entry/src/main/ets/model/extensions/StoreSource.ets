@@ -21,6 +21,9 @@ export function catalog(): CatalogEntry[] {
   ]
 }
 
+// 商店会把 Android UA 引到“下载 Edge”页面，要用内核默认 UA 打开
+export const STORE_HOST: string = 'microsoftedge.microsoft.com'
+
 export function downloadAddress(id: string): string {
   return 'https://edge.microsoft.com/extensionwebstorebase/v1/crx?response=redirect&x=id%3D' + id +
     '%26installsource%3Dondemand%26uc'

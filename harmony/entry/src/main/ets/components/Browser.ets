@@ -1,5 +1,6 @@
 import BuildProfile from 'BuildProfile';
 import { ExtensionCenter } from './extensions/ExtensionCenter';
+import { STORE_HOST } from '../model/extensions/StoreSource';
 import { StoreInstallBar } from './extensions/StoreInstallBar';
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
 import { PasswordEvents, PasswordLayer, FieldAnchor } from './PasswordLayer';
@@ -15,7 +16,7 @@ import { CompactCheckRow } from './CompactCheckRow';
 import { PreferenceChoice } from './PreferenceChoice';
 import {
   addUserAgent, bindHostUserAgent, editUserAgent, rebindUserAgent, replaceHostBinding, cleanUserAgent, CustomUserAgent, externalAppName, HostUserAgent, hostUserAgentUpdates,
-  normalizeHost, sharesSiteIcon, parseHostUserAgents, parseUserAgentList, removeUserAgent, unbindHost, unbindUserAgent, userAgentFor
+  normalizeHost, sharesSiteIcon, parseHostUserAgents, parseUserAgentList, removeUserAgent, unbindHost, unbindUserAgent, userAgentFor, withDefaultHost
 } from '../model/BrowserCompatibility';
 import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
@@ -579,7 +580,7 @@ export struct Browser {
 
   private restoreHostUserAgents(): void {
     const list = parseHostUserAgents(this.data?.read('user_agent_hosts', '[]') ?? '[]');
-    if (list.length > 0 && !this.applyHostUserAgents([], list)) {
+    if (!this.applyHostUserAgents([], list) && list.length > 0) {
       this.toast('按域名设置的 UA 暂时无法应用');
     }
     this.hostUaList = list;
@@ -591,7 +592,9 @@ export struct Browser {
       if (!nativeUserAgent) {
         return false;
       }
-      for (const item of hostUserAgentUpdates(previous, next, nativeUserAgent)) {
+      const before = BuildProfile.DEBUG ? withDefaultHost(previous, STORE_HOST) : previous;
+      const after = BuildProfile.DEBUG ? withDefaultHost(next, STORE_HOST) : next;
+      for (const item of hostUserAgentUpdates(before, after, nativeUserAgent)) {
         webview.WebviewController.setUserAgentForHosts(item.ua, item.hosts);
       }
       return true;
@@ -3482,7 +3485,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.23',
+              detail: '1.10.26',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3746,7 +3749,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.23',
+              detail: '1.10.26',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4729,7 +4732,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.23')
+            Text('版本 1.10.26')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5815,7 +5818,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '扩展中心',
-          detail: '暂不可用',
+          detail: BuildProfile.DEBUG ? '管理浏览器扩展' : '暂不可用',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.puzzle'),
@@ -5856,7 +5859,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.23',
+          detail: '1.10.26',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

@@ -90,3 +90,37 @@ test('one malformed stored entry does not discard the other bindings', async () 
   const raw = JSON.stringify([good, { host: 5, profile: 'chrome', ua: '' }, { host: 'b.com', profile: 'custom', ua: 7 }, null])
   assert.deepEqual(parseHostUserAgents(raw), [good])
 })
+
+const STORE = 'microsoftedge.microsoft.com'
+const NATIVE = 'Mozilla/5.0 (Phone; OpenHarmony 6.0) ArkWeb/6.0 Chrome/132.0.0.0 Mobile'
+
+test('the store host is added with the default UA unless the user bound it', async () => {
+  const { withDefaultHost, bindHostUserAgent } = await compat()
+  assert.deepEqual(withDefaultHost([], STORE), [{ host: STORE, profile: 'system', ua: '' }])
+  const own = bindHostUserAgent([], STORE, 'chrome', '')
+  assert.equal(withDefaultHost(own, STORE), own)
+  const full = Array.from({ length: 200 }, (_, index) => ({ host: `h${index}.example.com`, profile: 'edge', ua: '' }))
+  assert.equal(withDefaultHost(full, STORE).length, 201)
+  assert.equal(full.length, 200)
+})
+
+test('other default-UA bindings keep the store host when added or removed', async () => {
+  const { withDefaultHost, bindHostUserAgent, hostUserAgentUpdates } = await compat()
+  const one = bindHostUserAgent([], 'bank.example.com', 'system', '')
+  for (const [previous, next] of [[[], one], [one, []]]) {
+    const updates = hostUserAgentUpdates(withDefaultHost(previous, STORE), withDefaultHost(next, STORE), NATIVE)
+    assert.ok(updates.find(update => update.ua === NATIVE).hosts.includes(STORE))
+  }
+})
+
+test('debug builds pin the store to the default UA without saving it as a binding', () => {
+  const browser = source('components/Browser.ets')
+  const apply = browser.split('private applyHostUserAgents(')[1].split('\n  }')[0]
+  assert.match(apply, /BuildProfile\.DEBUG \? withDefaultHost\(previous, STORE_HOST\) : previous/)
+  assert.match(apply, /BuildProfile\.DEBUG \? withDefaultHost\(next, STORE_HOST\) : next/)
+  assert.equal(browser.match(/withDefaultHost\(/g).length, 2)
+  // 用户一个网站都没绑定时也要下发
+  const restore = browser.split('private restoreHostUserAgents(')[1].split('\n  }')[0]
+  assert.match(restore, /if \(!this\.applyHostUserAgents\(\[\], list\) && list\.length > 0\)/)
+  assert.match(source('model/extensions/StoreSource.ets'), /export const STORE_HOST: string = 'microsoftedge\.microsoft\.com'/)
+})
