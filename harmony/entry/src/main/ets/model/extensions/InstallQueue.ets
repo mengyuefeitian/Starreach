@@ -233,7 +233,8 @@ export class InstallQueue {
     }
   }
 
-  private changed(): void {
+  // 安装状态、开关或后台的运行状态变了，页面要重画
+  changed(): void {
     this.page?.changed()
   }
 }

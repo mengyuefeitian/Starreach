@@ -1,0 +1,437 @@
+// 扩展的运行层：整个应用唯一的会话、路由和桥，以及后台、offscreen 和定时器的原生部分。
+// 第一次显示 ExtensionBackground 时建立；没有启用的扩展时不建立任何网页组件。
+//
+// 标签页接入时（Task 8）用 sessions、bridge 登记自己的网页组件，并补上 tabs、moduleUrl 和页面脚本要用的 modules。
+// 代发请求（Task 7）实现 NativeHandlers.ets 的 NetworkWork，交给下面的 network。
+import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
+import { webview } from '@kit.ArkWeb';
+import { preferences } from '@kit.ArkData';
+import { i18n } from '@kit.LocalizationKit';
+import { AlarmClock } from './Alarms';
+import {
+  BACKGROUND_FILE, backgroundPage, backgroundScript, besideScript, importedScripts, SHIM_FILE, WORKER_FILE
+} from './BackgroundPage';
+import { Args, Bridge, EXTENSION_BRIDGE, Outcome, Raw, Session, Sessions } from './Bridge';
+import { connectStorageEvents, extensionStorage } from './ExtensionStoragePlatform';
+import { buildPageShim } from './Injection';
+import { HostedPage, PageHost, PageKind } from './Lifecycle';
+import { defaultLocale } from './Manifest';
+import { Router } from './Messaging';
+import { AlarmInfo, ContextInfo, Handler, NativeHandlers, NetworkWork } from './NativeHandlers';
+import { logFailure } from './PackagePlatform';
+import { contentType, ExpectedPage, extensionUrl, parseExtensionUrl } from './Resources';
+import { createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
+import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
+import { localeFolders, startData } from './ShimData';
+import { InstalledExtension } from './Registry';
+
+const STORE_NAME = 'extension_runtime';
+const VERSION_KEY = 'version:';
+const ALARMS_KEY = 'alarms';
+const MAX_LOCALE_BYTES = 1024 * 1024;
+const MAX_SCRIPT_BYTES = 32 * 1024 * 1024;
+const ON_ALARM = 'alarms.onAlarm';
+
+interface WorkerOptions {
+  script: string;
+  scope: string;
+  imported: string[];
+  isNew: boolean;
+  isModule: boolean;
+}
+
+// 注册给网页的对象。约定见 Bridge.ets：每个方法第一行同步取调用方地址
+class PageBridge {
+  private readonly bridge: Bridge;
+  private readonly webId: string;
+  private readonly controller: webview.WebviewController;
+
+  constructor(bridge: Bridge, webId: string, controller: webview.WebviewController) {
+    this.bridge = bridge;
+    this.webId = webId;
+    this.controller = controller;
+  }
+
+  open(key: Raw, deliver: Raw): string {
+    const frameUrl = this.frameUrl();
+    return this.bridge.open(this.webId, frameUrl, key, deliver);
+  }
+
+  moduleUrl(token: Raw, path: Raw): string {
+    const frameUrl = this.frameUrl();
+    return this.bridge.moduleUrl(this.webId, frameUrl, token, path);
+  }
+
+  call(token: Raw, method: Raw, args: Raw, data: Raw): Promise<string> {
+    const frameUrl = this.frameUrl();
+    return this.bridge.call(this.webId, frameUrl, token, method, args, data);
+  }
+
+  private frameUrl(): string {
+    try {
+      return this.controller.getLastJavascriptProxyCallingFrameUrl();
+    } catch {
+      return '';
+    }
+  }
+}
+
+function random(): string {
+  return util.generateRandomUUID(false).replace(/-/g, '');
+}
+
+function later(run: () => void, ms: number): () => void {
+  const timer = setTimeout(run, ms);
+  return (): void => clearTimeout(timer);
+}
+
+export class ExtensionRuntime implements ExtensionWatcher {
+  readonly sessions: Sessions;
+  readonly router: Router;
+  readonly bridge: Bridge;
+  private readonly context: common.UIAbilityContext;
+  private readonly shared: SharedExtensions;
+  private readonly host: PageHost;
+  private readonly alarms: AlarmClock;
+  private readonly network: NetworkWork | undefined = undefined;
+  private readonly storage: preferences.Preferences | undefined;
+  private readonly controllers: Map<string, webview.WebviewController> = new Map();
+  // 每次启动后台时重新读取，握手时直接使用
+  private readonly startTexts: Map<string, string> = new Map();
+  private readonly builtIn: Map<string, string> = new Map();
+  private view: ((pages: HostedPage[]) => void) | undefined = undefined;
+
+  constructor(context: common.UIAbilityContext) {
+    this.context = context;
+    this.shared = sharedExtensions(context);
+    this.storage = this.openStorage();
+    const data = extensionStorage(context);
+    this.router = new Router({
+      wake: (id: string): Promise<void> => this.host.wake(id),
+      tab: () => undefined,
+      gone: (token: string): void => this.sessions.close(token),
+      later: later
+    });
+    this.sessions = new Sessions(random, (session: Session): void => {
+      this.router.leave(session.token);
+      this.network?.closed(session.token);
+      this.host.sessionEnded(session.token);
+    });
+    this.alarms = new AlarmClock({
+      now: (): number => Date.now(),
+      later: later,
+      save: (text: string): void => this.save(ALARMS_KEY, text),
+      fire: (id: string, alarm: AlarmInfo): void => { void this.fireAlarm(id, alarm); }
+    }, this.saved(ALARMS_KEY));
+    this.host = new PageHost({
+      background: (id: string): Promise<HostedPage | undefined> => this.backgroundOf(id),
+      offscreen: (id: string, url: string): Promise<HostedPage> => this.offscreenOf(id, url),
+      show: (pages: HostedPage[]): void => this.view?.(pages),
+      closeWeb: (webId: string): void => {
+        this.controllers.delete(webId);
+        this.sessions.closeWeb(webId);
+      },
+      closeExtension: (id: string): void => this.sessions.closeExtension(id),
+      ended: (id: string): void => {
+        data.endSession(id);
+        this.alarms.forget(id);
+        this.startTexts.delete(id);
+      },
+      alive: (webId: string): Promise<void> => this.isAlive(webId),
+      seen: (id: string): string => this.saved(VERSION_KEY + id),
+      remember: (id: string, version: string): void => this.save(VERSION_KEY + id, version),
+      emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
+      changed: (): void => this.shared.queue.changed(),
+      now: (): number => Date.now(),
+      later: later
+    });
+    const others: Map<string, Handler> = new Map();
+    others.set('page.ready', async (session: Session): Promise<Outcome> => {
+      const done: Outcome = { ok: true, code: '', error: '', data: '' };
+      // 只认主文档，它的子框架也可能是本扩展的页面
+      if (session.frameId === 0) {
+        this.host.ready(session.webId, session.token);
+      }
+      return done;
+    });
+    const handlers = new NativeHandlers({
+      storage: (session: Session, method: string, args: Args, text: string): Promise<Outcome> =>
+        data.handle(session, method, args, text),
+      contexts: (id: string): ContextInfo[] => this.contexts(id),
+      offscreen: this.host,
+      alarms: this.alarms,
+      network: this.network,
+      others: others,
+      now: (): number => Date.now()
+    });
+    this.bridge = new Bridge(this.sessions, this.router, {
+      startData: (id: string): string => this.startText(id),
+      // 一次性地址只给网页里的页面脚本用
+      moduleUrl: (): string => '',
+      handle: (session: Session, method: string, args: Args, text: string): Promise<Outcome> =>
+        handlers.handle(session, method, args, text)
+    });
+    connectStorageEvents((id: string, event: string, text: string, toPages: boolean): void =>
+      this.router.emit(id, event, text, toPages));
+  }
+
+  // 界面出现时调用。show 收到要建立的网页组件
+  async begin(show: (pages: HostedPage[]) => void): Promise<void> {
+    this.view = show;
+    await this.shared.recovered();
+    if (this.view === show) {
+      this.shared.watcher = this;
+      this.changed();
+      this.alarms.check();
+    }
+  }
+
+  // 新界面可能先于旧界面销毁出现，只停自己
+  end(show: (pages: HostedPage[]) => void): void {
+    if (this.view === show) {
+      this.shared.watcher = undefined;
+      this.alarms.pause();
+      this.host.shutdown();
+      this.view = undefined;
+    }
+  }
+
+  foreground(): void {
+    if (this.shared.watcher === this) {
+      this.host.check();
+      this.alarms.check();
+    }
+  }
+
+  hold(id: string): void {
+    this.host.hold(id);
+  }
+
+  release(id: string): void {
+    if (!this.shared.store.has(id)) {
+      this.save(VERSION_KEY + id, '');
+    }
+    this.host.release(id);
+    this.changed();
+  }
+
+  changed(): void {
+    const list = this.shared.store.readable();
+    // 读不出来时保持现状，不能当作全部停用
+    if (list === undefined) {
+      return;
+    }
+    list.filter((item: InstalledExtension): boolean => !item.incognito)
+      .forEach((item: InstalledExtension): void => this.sessions.closeIncognito(item.id));
+    this.host.sync(list);
+  }
+
+  isStopped(id: string): boolean {
+    return this.host.isStopped(id);
+  }
+
+  // 在 onControllerAttached 里调用，网页组件的 src 为空。桥和资源服务都要先于加载装好
+  attach(page: HostedPage, controller: webview.WebviewController): void {
+    try {
+      controller.registerJavaScriptProxy(new PageBridge(this.bridge, page.webId, controller), EXTENSION_BRIDGE,
+        ['open', 'moduleUrl', 'call']);
+      const expected = new ExpectedPage();
+      serveExtension(controller, {
+        context: this.context, pages: expected, modules: createModuleUrls(), files: page.files, preface: page.preface
+      });
+      this.controllers.set(page.webId, controller);
+      expected.expect(page.address);
+      controller.loadUrl(page.address);
+    } catch (error) {
+      logFailure('opening an extension background', error as Error);
+      this.failed(page.webId);
+    }
+  }
+
+  failed(webId: string): void {
+    this.host.failed(webId);
+  }
+
+  // 离屏文档自己调用 window.close
+  async closedItself(page: HostedPage): Promise<void> {
+    if (page.kind === 'offscreen') {
+      this.failed(page.webId);
+    }
+  }
+
+  private async backgroundOf(id: string): Promise<HostedPage | undefined> {
+    const folder = this.folder(id);
+    const manifest = await readManifestText(folder);
+    if (manifest === undefined) {
+      throw new Error('Unreadable manifest');
+    }
+    await this.prepareStart(id, folder, manifest);
+    const background = backgroundScript(manifest);
+    const script = background === undefined ? '' : extensionUrl(id, background.path);
+    if (background === undefined || parseExtensionUrl(script) === undefined) {
+      return undefined;
+    }
+    const imported = background.isModule ? [] : (await this.imports(folder, background.path))
+      .map((path: string): string => extensionUrl(id, path));
+    const options: WorkerOptions = {
+      script: script, scope: extensionUrl(id, ''), imported: imported,
+      isNew: this.saved(VERSION_KEY + id) !== this.version(id), isModule: background.isModule
+    };
+    const path = besideScript(background.path, BACKGROUND_FILE);
+    const files: Map<string, string> = new Map();
+    files.set(WORKER_FILE, '(' + this.rawFile('worker.js') + '\n)(' + JSON.stringify(options) + ')');
+    files.set(path, backgroundPage([extensionUrl(id, SHIM_FILE), extensionUrl(id, WORKER_FILE)].concat(imported),
+      script, background.isModule));
+    return this.hosted(id, 'background', extensionUrl(id, path), '', files);
+  }
+
+  private async offscreenOf(id: string, url: string): Promise<HostedPage> {
+    const parsed = parseExtensionUrl(url);
+    // 文件不存在时系统也会显示一个空页面，会被当成加载成功，所以先检查
+    if (parsed === undefined || parsed.id !== id || parsed.token !== '' || contentType(parsed.path) !== 'text/html' ||
+      await readPackaged(this.folder(id), parsed.path, MAX_SCRIPT_BYTES) === undefined) {
+      throw new Error('The offscreen document cannot be opened');
+    }
+    return this.hosted(id, 'offscreen', url,
+      '<!DOCTYPE html><script src="' + extensionUrl(id, SHIM_FILE) + '"></script>', new Map());
+  }
+
+  // 应用自己打开的页面，地址已知，不用等平台的跳转通知：它可能晚于页面握手到达
+  private hosted(id: string, kind: PageKind, address: string, preface: string, files: Map<string, string>): HostedPage {
+    const webId = kind + ':' + random();
+    this.sessions.addWeb(webId, -1, false);
+    this.sessions.navigated(webId, address, true);
+    files.set(SHIM_FILE, buildPageShim(this.rawFile('shim.js'), this.sessions.grant(webId, id), kind));
+    const page: HostedPage = {
+      webId: webId, id: id, kind: kind, address: address, preface: preface, files: files
+    };
+    return page;
+  }
+
+  private async prepareStart(id: string, folder: string, manifest: string): Promise<void> {
+    const languages = i18n.System.getPreferredLanguageList();
+    const locales: string[] = [];
+    for (const name of localeFolders(languages, defaultLocale(manifest))) {
+      const text = await readPackaged(folder, '_locales/' + name + '/messages.json', MAX_LOCALE_BYTES);
+      if (text !== undefined) {
+        locales.push(text);
+      }
+    }
+    // 页面脚本的 modules 由 Task 8 填写，扩展自己的页面用不到
+    this.startTexts.set(id, startData(id, manifest, locales, languages, []));
+  }
+
+  // 被引入的文件自己也可以引入，先执行最里层的
+  private async imports(folder: string, path: string, known: string[] = []): Promise<string[]> {
+    const source = await readPackaged(folder, path, MAX_SCRIPT_BYTES);
+    const found: string[] = [];
+    for (const file of source === undefined ? [] : importedScripts(source, path)) {
+      if (known.indexOf(file) >= 0 || file === path) {
+        continue;
+      }
+      known.push(file);
+      const inner = await this.imports(folder, file, known);
+      inner.concat([file]).forEach((one: string): void => { found.push(one); });
+    }
+    return found;
+  }
+
+  private startText(id: string): string {
+    const text = this.startTexts.get(id);
+    if (text === undefined) {
+      throw new Error('The extension is not running');
+    }
+    return text;
+  }
+
+  private contexts(id: string): ContextInfo[] {
+    return this.host.pages().filter((page: HostedPage): boolean => page.id === id).map((page: HostedPage): ContextInfo => {
+      const isDocument = page.kind === 'offscreen';
+      const context: ContextInfo = {
+        contextId: page.webId, contextType: isDocument ? 'OFFSCREEN_DOCUMENT' : 'BACKGROUND',
+        documentUrl: isDocument ? page.address : undefined,
+        documentOrigin: isDocument ? extensionUrl(id, '').slice(0, -1) : undefined,
+        tabId: -1, frameId: isDocument ? 0 : -1, windowId: -1, incognito: false
+      };
+      return context;
+    });
+  }
+
+  private async fireAlarm(id: string, alarm: AlarmInfo): Promise<void> {
+    await this.host.wake(id);
+    this.router.emit(id, ON_ALARM, JSON.stringify([alarm]), false);
+  }
+
+  private async isAlive(webId: string): Promise<void> {
+    const controller = this.controllers.get(webId);
+    if (controller === undefined) {
+      throw new Error('No web view');
+    }
+    await controller.runJavaScript('1');
+  }
+
+  private version(id: string): string {
+    return this.shared.store.read().find((item: InstalledExtension): boolean => item.id === id)?.info.version ?? '';
+  }
+
+  private folder(id: string): string {
+    return this.context.filesDir + '/extensions/' + id;
+  }
+
+  private rawFile(name: string): string {
+    const known = this.builtIn.get(name);
+    if (known !== undefined) {
+      return known;
+    }
+    const bytes = this.context.resourceManager.getRawFileContentSync('extension/' + name);
+    const text = util.TextDecoder.create('utf-8').decodeToString(bytes);
+    this.builtIn.set(name, text);
+    return text;
+  }
+
+  private openStorage(): preferences.Preferences | undefined {
+    try {
+      return preferences.getPreferencesSync(this.context, { name: STORE_NAME });
+    } catch (error) {
+      logFailure('opening the extension runtime data', error as Error);
+      return undefined;
+    }
+  }
+
+  private saved(key: string): string {
+    try {
+      const value = this.storage?.getSync(key, '');
+      return typeof value === 'string' ? value : '';
+    } catch (error) {
+      logFailure('reading the extension runtime data', error as Error);
+      return '';
+    }
+  }
+
+  // 空文字表示删除。没存进去时只影响下次启动，不打断运行
+  private save(key: string, value: string): void {
+    if (this.storage === undefined) {
+      return;
+    }
+    try {
+      if (value === '') {
+        this.storage.deleteSync(key);
+      } else {
+        this.storage.putSync(key, value);
+      }
+      this.storage.flush().catch((error: Error): void => logFailure('saving the extension runtime data', error));
+    } catch (error) {
+      logFailure('saving the extension runtime data', error as Error);
+    }
+  }
+}
+
+let runtime: ExtensionRuntime | undefined = undefined;
+
+export function extensionRuntime(context: common.UIAbilityContext): ExtensionRuntime {
+  if (runtime === undefined) {
+    runtime = new ExtensionRuntime(context);
+  }
+  return runtime;
+}

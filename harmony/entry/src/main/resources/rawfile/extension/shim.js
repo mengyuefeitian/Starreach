@@ -3,7 +3,7 @@
 //
 // - 网页里：由 buildInjection 放进注入脚本，调用方是 page，只有 runtime、storage、i18n。
 // - 扩展页面和后台：由 buildPageShim 生成一段可直接运行的脚本，调用方是 extension，接口齐全。
-//   kind 为 offscreen 时只有 runtime，与 Chrome 相同。
+//   kind 为 offscreen 时只有 runtime，与 Chrome 相同。background、offscreen 在脚本都执行过之后通知原生侧（page.ready）。
 //
 // 网页有敌意，而且握手之后随时会改写内置函数，所以：
 // - 只用开头保存的函数和语法本身，不调用原型上的方法，不用 for...of、数组解构和展开；内部的表都没有原型。
@@ -828,6 +828,12 @@
     if (!isHidden()) listenLast('visibilitychange', afterHidden)
   }), true])
   apply(listen, W, ['pageshow', guarded(comeBack), true])
+
+  // 与订阅事件走同一条通道，所以原生侧收到时监听都已登记。DOMContentLoaded 会等 module 脚本，不等图片和子框架；
+  // offscreen 文档常在 load 里才加监听，排到它们之后
+  const ready = () => tell('page.ready', { __proto__: null })
+  if (!isPage && kind === 'background') apply(listen, W, ['DOMContentLoaded', ready, { __proto__: null, once: true }])
+  if (!isPage && kind === 'offscreen') apply(listen, W, ['load', () => W.setTimeout(ready), { __proto__: null, once: true }])
 
   return { chrome, moduleName, modulePassword }
 })

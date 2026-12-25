@@ -1,4 +1,5 @@
 import BuildProfile from 'BuildProfile';
+import { ExtensionBackground } from './extensions/ExtensionBackground';
 import { ExtensionCenter } from './extensions/ExtensionCenter';
 import { STORE_HOST } from '../model/extensions/StoreSource';
 import { StoreInstallBar } from './extensions/StoreInstallBar';
@@ -3490,7 +3491,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.49',
+              detail: '1.11.50',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3754,7 +3755,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.49',
+              detail: '1.11.50',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4737,7 +4738,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.49')
+            Text('版本 1.11.50')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5864,7 +5865,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.49',
+          detail: '1.11.50',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6141,6 +6142,9 @@ export struct Browser {
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
+      if (BuildProfile.DEBUG) {
+        ExtensionBackground();
+      }
       SafeAreaBackdrop({ paint: this.edgeColor(), lightContent: this.lightStatusContent() });
       Column() {
         if (this.wide && this.screen !== 'web' && this.screen !== 'tabs') {

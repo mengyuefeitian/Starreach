@@ -130,6 +130,10 @@ export struct ExtensionCenter {
         title: item.info.name, detail: '版本 ' + item.info.version, dark: this.dark, palette: this.palette,
         symbol: $r('sys.symbol.puzzle'), siteIcon: this.iconUri(item), tint: this.symbolTint()
       });
+      if (this.shared?.watcher?.isStopped(item.id)) {
+        Text('后台多次出错，已停止运行。关闭“启用”再打开可以重试').width('100%').fontSize(13)
+          .fontColor(this.dark ? '#FF8FA3' : '#D93055').padding({ left: 14, right: 14, top: 2, bottom: 4 });
+      }
       this.switchRow('启用', item.enabled, item.info.name, (value: boolean) => this.setSwitch(item.id, 'enabled', value));
       this.switchRow('无痕标签中启用', item.incognito, item.info.name,
         (value: boolean) => this.setSwitch(item.id, 'incognito', value));

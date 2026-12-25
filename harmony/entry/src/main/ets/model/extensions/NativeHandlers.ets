@@ -16,7 +16,17 @@
 //   alarms.getAll                                                   应答 AlarmInfo[]
 //   alarms.clear               {name}                               应答是否有这个定时器
 //   alarms.clearAll                                                 应答是否有定时器
-// i18n.detectLanguage 由垫片自己回答“无法识别”，不会到这里。fetch、fetch.cancel 用 others 接入。
+//   fetch                      {id}  data 为 {url, method, headers, body?, redirect}   应答 ProxyResponse
+//   fetch.cancel               {id}
+//   page.ready                 后台和 offscreen 的脚本都执行过了，用 others 接入
+// i18n.detectLanguage 由垫片自己回答“无法识别”，不会到这里。
+//
+// 代发请求（NetworkWork 和垫片这一侧由 Task 7 实现，在此之前扩展页面用网页自己的 fetch，受 CORS 限制）：
+//   1. 垫片编一个本页内不重复的 id，调用 fetch。headers 是 [名字, 值] 的数组，body 是 base64，没有时不写。
+//   2. 收到响应头后应答 ProxyResponse；连不上、地址不允许等情况应答失败，网页得到 TypeError。
+//   3. 内容用 Router.push(token, 'fetch.data', id, base64) 分块送达，最后一次是 push(token, 'fetch.end', id, 错误)，
+//      正常结束时错误为空。push 返回 false 表示会话已结束，应停止读取。分块可能早于第 2 步的应答到达，垫片要先存着。
+//   4. 垫片在 shim.js 的 pushes 里加 'fetch.data'、'fetch.end'，按 head.id 找到请求。中止时调用 fetch.cancel。
 //
 // 原生侧触发的事件用 Router.emit(id, 事件名, JSON 数组, false)：
 //   runtime.onInstalled  [{reason, previousVersion?}]    runtime.onStartup  []
@@ -42,8 +52,9 @@ export interface ContextInfo {
   contextId: string
   // BACKGROUND、OFFSCREEN_DOCUMENT、TAB 等
   contextType: string
-  documentUrl: string
-  documentOrigin: string
+  // 后台没有这两项，与 Chrome 的 service worker 相同
+  documentUrl?: string
+  documentOrigin?: string
   documentId?: string
   // 不在标签页里时为 -1
   tabId: number
@@ -75,6 +86,34 @@ export interface AlarmsWork {
   clear: (id: string, name: string) => boolean
 }
 
+export interface ProxyRequest {
+  // 由网页编号，不同会话可能相同，要连同会话令牌一起用
+  id: string
+  // 只检查了是 http 或 https。访问范围、内网地址和每一跳重定向由实现检查
+  url: string
+  method: string
+  headers: string[][]
+  // base64
+  body?: string
+  redirect: 'follow' | 'error' | 'manual'
+}
+
+export interface ProxyResponse {
+  status: number
+  statusText: string
+  // 重定向之后的地址
+  url: string
+  headers: string[][]
+}
+
+export interface NetworkWork {
+  // 收到响应头时结束，之后的内容用推送
+  fetch: (session: Session, request: ProxyRequest) => Promise<ProxyResponse>
+  cancel: (token: string, id: string) => void
+  // 会话结束：取消它的全部请求
+  closed: (token: string) => void
+}
+
 export interface NativeWork {
   // ExtensionStorage.handle
   storage: Handler
@@ -83,7 +122,8 @@ export interface NativeWork {
   contexts?: (id: string) => ContextInfo[]
   offscreen?: OffscreenWork
   alarms?: AlarmsWork
-  // 其余方法，例如代发请求
+  network?: NetworkWork
+  // 其余方法
   others?: Map<string, Handler>
   now: () => number
 }
@@ -143,6 +183,29 @@ function positive(value: Object | null | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value as number) ? Math.max(value as number, 0) : undefined
 }
 
+// 格式不对时返回 undefined
+function proxyRequest(id: string, data: string): ProxyRequest | undefined {
+  const given = parseObject(data)
+  const url = given?.['url']
+  const method = given?.['method']
+  const headers = given?.['headers']
+  const body = given?.['body']
+  const redirect = given?.['redirect']
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url as string) ||
+    typeof method !== 'string' || !/^[A-Za-z]{1,20}$/.test(method as string) || !Array.isArray(headers) ||
+    !(headers as Object[]).every((pair: Object): boolean => Array.isArray(pair) && (pair as Object[]).length === 2 &&
+      (pair as Object[]).every((text: Object): boolean => typeof text === 'string')) ||
+    (body !== undefined && typeof body !== 'string') ||
+    (redirect !== 'follow' && redirect !== 'error' && redirect !== 'manual')) {
+    return undefined
+  }
+  const request: ProxyRequest = {
+    id: id, url: url as string, method: method as string, headers: headers as string[][],
+    body: body as string | undefined, redirect: redirect as 'follow' | 'error' | 'manual'
+  }
+  return request
+}
+
 export class NativeHandlers {
   private readonly work: NativeWork
 
@@ -171,7 +234,23 @@ export class NativeHandlers {
     if (method.startsWith('alarms.') && this.work.alarms !== undefined) {
       return this.alarms(this.work.alarms, id, method, args, data)
     }
+    if ((method === 'fetch' || method === 'fetch.cancel') && this.work.network !== undefined) {
+      return this.network(this.work.network, session, method, args, data)
+    }
     return failure('chrome.' + method + ' is not supported.')
+  }
+
+  private async network(work: NetworkWork, session: Session, method: string, args: Args, data: string): Promise<Outcome> {
+    const id = args['id']
+    if (typeof id !== 'string' || id === '') {
+      return invalid()
+    }
+    if (method === 'fetch.cancel') {
+      work.cancel(session.token, id as string)
+      return success('')
+    }
+    const request = proxyRequest(id as string, data)
+    return request === undefined ? invalid() : success(JSON.stringify(await work.fetch(session, request)))
   }
 
   private async tabs(work: TabsWork, id: string, method: string, args: Args, data: string): Promise<Outcome> {

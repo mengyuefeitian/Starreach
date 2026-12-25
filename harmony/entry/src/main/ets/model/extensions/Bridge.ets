@@ -172,7 +172,7 @@ const PAGE_METHODS: Set<string> = new Set([
 const EXTENSION_METHODS: Set<string> = new Set([
   'tabs.query', 'tabs.get', 'tabs.create', 'tabs.sendMessage', 'tabs.connect', 'fetch', 'fetch.cancel',
   'runtime.getContexts', 'offscreen.createDocument', 'offscreen.closeDocument', 'offscreen.hasDocument',
-  'alarms.create', 'alarms.get', 'alarms.getAll', 'alarms.clear', 'alarms.clearAll'
+  'alarms.create', 'alarms.get', 'alarms.getAll', 'alarms.clear', 'alarms.clearAll', 'page.ready'
 ])
 const PAGE_EVENTS: Set<string> = new Set(['runtime.onMessage', 'runtime.onConnect', 'storage.onChanged'])
 const EXTENSION_EVENTS: Set<string> = new Set([

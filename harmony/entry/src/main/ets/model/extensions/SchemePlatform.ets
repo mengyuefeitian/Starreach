@@ -27,6 +27,10 @@ export interface ExtensionServing {
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
+  // 只在这个网页组件里提供的文件：包内路径 → 内容，优先于包内文件。可能含密钥，只应答扩展自己的页面
+  files?: Map<string, string>;
+  // 加在用 pages.expect 打开的页面最前面。扩展自己的 HTML 不能改，用它让垫片最先执行
+  preface?: string;
 }
 
 // 必须在任何网页组件或 WebviewController 静态方法使用之前调用。
@@ -110,24 +114,34 @@ async function openPackaged(folder: string, path: string): Promise<fileIo.File |
   }
 }
 
-async function readManifestText(folder: string): Promise<string | undefined> {
-  const file = await openPackaged(folder, 'manifest.json');
+// 找不到、超过 limit 或没读全时返回 undefined
+export async function readPackaged(folder: string, path: string, limit: number): Promise<string | undefined> {
+  const file = await openPackaged(folder, path);
   if (file === undefined) {
     return undefined;
   }
   try {
     const size = (await fileIo.stat(file.fd)).size;
-    if (size > MAX_MANIFEST_BYTES) {
+    if (size > limit) {
       return undefined;
     }
     const bytes = new ArrayBuffer(size);
-    // 没读全时按读不出来处理
     if (await fileIo.read(file.fd, bytes) !== size) {
       return undefined;
     }
     return util.TextDecoder.create('utf-8').decodeToString(new Uint8Array(bytes));
   } finally {
     await fileIo.close(file);
+  }
+}
+
+export function readManifestText(folder: string): Promise<string | undefined> {
+  return readPackaged(folder, 'manifest.json', MAX_MANIFEST_BYTES);
+}
+
+function sendText(text: string, handler: webview.WebResourceHandler): void {
+  if (text !== '') {
+    handler.didReceiveResponseBody(new util.TextEncoder().encodeInto(text).slice().buffer as ArrayBuffer);
   }
 }
 
@@ -166,6 +180,13 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
     refuse(handler, FORBIDDEN);
     return;
   }
+  const builtIn = access === 'extension' ? serving.files?.get(url.path) : undefined;
+  if (builtIn !== undefined) {
+    handler.didReceiveResponse(accept(manifest, url.path, false));
+    sendText(builtIn, handler);
+    handler.didFinish();
+    return;
+  }
   const file = await openPackaged(folder, url.path);
   if (file === undefined) {
     refuse(handler, NOT_FOUND);
@@ -173,9 +194,7 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
   }
   try {
     handler.didReceiveResponse(accept(manifest, url.path, access === 'page'));
-    if (prologue !== '') {
-      handler.didReceiveResponseBody(new util.TextEncoder().encodeInto(prologue).slice().buffer as ArrayBuffer);
-    }
+    sendText(request.expected ? serving.preface ?? '' : prologue, handler);
     await sendFile(file, handler);
     handler.didFinish();
   } finally {

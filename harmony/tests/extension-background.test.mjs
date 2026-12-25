@@ -1,0 +1,564 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const main = new URL('../entry/src/main/', import.meta.url)
+const source = name => readFileSync(new URL(`ets/${name}.ets`, main), 'utf8')
+const loadFile = async name =>
+  import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source('model/extensions/' + name))))
+const WORKER = readFileSync(new URL('resources/rawfile/extension/worker.js', main), 'utf8')
+
+const A = 'a'.repeat(32)
+const B = 'bp'.repeat(16)
+const at = (path, id = A) => `starreach-extension://${id}/${path}`
+const item = (id = A, version = '1.0', enabled = true) => ({ id, info: { version }, enabled, incognito: false })
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+// 可以推进的时钟
+function clock() {
+  const timers = new Set()
+  const made = {
+    now: 1_000_000, timers,
+    later: (run, ms) => {
+      const timer = { run, at: made.now + ms }
+      timers.add(timer)
+      return () => timers.delete(timer)
+    },
+    advance: async ms => {
+      const end = made.now + ms
+      for (;;) {
+        const next = [...timers].filter(timer => timer.at <= end).sort((a, b) => a.at - b.at)[0]
+        if (next === undefined) break
+        timers.delete(next)
+        made.now = Math.max(made.now, next.at)
+        next.run()
+        await settle()
+      }
+      made.now = end
+      await settle()
+    }
+  }
+  return made
+}
+
+async function fixture(work = {}) {
+  const { PageHost } = await loadFile('Lifecycle')
+  const time = clock()
+  const log = []
+  const seen = new Map()
+  const state = { pages: [], alive: async () => {} }
+  let count = 0
+  const page = (id, kind, address) => ({ webId: kind[0] + ++count, id, kind, address, preface: '', files: new Map() })
+  const host = new PageHost({
+    background: async id => page(id, 'background', at('_background.html', id)),
+    offscreen: async (id, url) => page(id, 'offscreen', url),
+    show: pages => { state.pages = pages },
+    closeWeb: webId => { log.push('closeWeb ' + webId); state.onClose?.(webId) },
+    closeExtension: id => log.push('closeExtension ' + id[0]),
+    ended: id => log.push('ended ' + id[0]),
+    alive: webId => state.alive(webId),
+    seen: id => seen.get(id) ?? '',
+    remember: (id, version) => { log.push('remember ' + version); seen.set(id, version) },
+    emit: (id, event, data) => log.push(event + ' ' + data),
+    changed: () => log.push('changed'),
+    now: () => time.now, later: time.later,
+    ...work
+  })
+  const started = async (list = [item()]) => {
+    host.sync(list)
+    await settle()
+    for (const one of state.pages) host.ready(one.webId, 'token-' + one.webId)
+    await settle()
+    return state.pages[0]
+  }
+  return { host, time, log, seen, state, started }
+}
+
+test('pure files have no runtime imports', () => {
+  for (const name of ['Lifecycle', 'BackgroundPage', 'Alarms']) {
+    assert.doesNotMatch(source('model/extensions/' + name), /^import (?!type )/m)
+  }
+})
+
+test('enabled extensions are started, disabled and removed ones stopped', async () => {
+  const { plan } = await loadFile('Lifecycle')
+  assert.deepEqual(plan([item(A), item(B, '1.0', false)], []), { start: [A], stop: [] })
+  assert.deepEqual(plan([item(A), item(B, '1.0', false)], [A, B]), { start: [], stop: [B] })
+  assert.deepEqual(plan([], [A]), { start: [], stop: [A] })
+  assert.deepEqual(plan([], []), { start: [], stop: [] })
+})
+
+test('install, update and ordinary start fire different events', async () => {
+  const { startupEvents, eventData } = await loadFile('Lifecycle')
+  assert.deepEqual(startupEvents('', '1.0'), ['runtime.onInstalled'])
+  assert.deepEqual(startupEvents('1.0', '1.1'), ['runtime.onInstalled'])
+  assert.deepEqual(startupEvents('1.0', '1.0'), ['runtime.onStartup'])
+  assert.equal(eventData('runtime.onInstalled', ''), '[{"reason":"install"}]')
+  assert.equal(eventData('runtime.onInstalled', '1.0'), '[{"reason":"update","previousVersion":"1.0"}]')
+  assert.equal(eventData('runtime.onStartup', '1.0'), '[]')
+})
+
+test('three crashes within a minute stop the restarts, older ones do not count', async () => {
+  const { Failures } = await loadFile('Lifecycle')
+  const quick = new Failures()
+  assert.deepEqual([0, 20_000, 59_000].map(now => quick.record(now, true)), [true, true, false])
+  const slow = new Failures()
+  assert.deepEqual([0, 40_000, 80_000, 120_000].map(now => slow.record(now, true)), [true, true, true, true])
+  // 每次都要等满启动时限才失败的，不会落在同一分钟里，也不能一直重试
+  const stuck = new Failures()
+  assert.deepEqual([0, 100_000, 200_000].map(now => stuck.record(now, false)), [true, true, false])
+  const mixed = new Failures()
+  assert.deepEqual([[0, false], [100_000, false], [200_000, true], [300_000, false]].map(a => mixed.record(...a)),
+    [true, true, true, true])
+})
+
+test('nothing is shown and no timer runs without an enabled extension', async () => {
+  const { host, state, time, log } = await fixture()
+  host.sync([item(A, '1.0', false)])
+  host.check()
+  await settle()
+  assert.deepEqual(state.pages, [])
+  assert.equal(time.timers.size, 0)
+  assert.deepEqual(log, [])
+})
+
+test('messages wait until the listeners are registered, startup events come first', async () => {
+  const { host, state, log } = await fixture()
+  host.sync([item()])
+  const woken = []
+  host.wake(A).then(() => { woken.push(1); log.push('woken') })
+  host.wake(A).then(() => woken.push(2))
+  await settle()
+  assert.equal(state.pages.length, 1)
+  assert.deepEqual(woken, [])
+  host.ready(state.pages[0].webId, 't')
+  await settle()
+  assert.deepEqual(woken, [1, 2])
+  assert.deepEqual(log, ['runtime.onInstalled [{"reason":"install"}]', 'remember 1.0', 'woken'])
+  await host.wake(A)
+  await host.wake(B)
+  // 重复的通知不会再触发一次
+  host.ready(state.pages[0].webId, 't')
+  assert.equal(log.length, 3)
+})
+
+test('an extension without a background never keeps anyone waiting', async () => {
+  const { host, state, time } = await fixture({ background: async () => undefined })
+  host.sync([item()])
+  await host.wake(A)
+  assert.deepEqual(state.pages, [])
+  assert.equal(time.timers.size, 0)
+})
+
+test('a crash rebuilds the page under a new number and keeps session data', async () => {
+  const { host, state, log, started } = await fixture()
+  const first = await started()
+  log.length = 0
+  host.failed(first.webId)
+  let woken = false
+  host.wake(A).then(() => { woken = true })
+  await settle()
+  assert.equal(woken, false)
+  assert.equal(state.pages.length, 1)
+  assert.notEqual(state.pages[0].webId, first.webId)
+  assert.deepEqual(log, ['closeWeb ' + first.webId])
+  // 旧组件迟到的通知不影响新页面
+  host.failed(first.webId)
+  host.ready(first.webId, 'old')
+  await settle()
+  assert.equal(woken, false)
+  host.ready(state.pages[0].webId, 'new')
+  await settle()
+  assert.equal(woken, true)
+  assert.deepEqual(log.slice(1), ['runtime.onStartup []', 'remember 1.0'])
+})
+
+test('three crashes stop the background until it is switched off and on', async () => {
+  const { host, state, log, started } = await fixture()
+  await started()
+  for (let i = 0; i < 3; i++) {
+    host.failed(state.pages[0].webId)
+    await settle()
+    if (i < 2) host.ready(state.pages[0].webId, 't' + i)
+  }
+  assert.deepEqual(state.pages, [])
+  assert.equal(host.isStopped(A), true)
+  assert.equal(log.at(-1), 'changed')
+  await host.wake(A)
+  host.sync([item()])
+  await settle()
+  assert.deepEqual(state.pages, [])
+  host.sync([item(A, '1.0', false)])
+  assert.equal(host.isStopped(A), false)
+  host.sync([item()])
+  await settle()
+  assert.equal(state.pages.length, 1)
+})
+
+test('a background that never gets ready is given up after three attempts', async () => {
+  const { host, state, time } = await fixture()
+  host.sync([item()])
+  let woken = false
+  host.wake(A).then(() => { woken = true })
+  await settle()
+  await time.advance(26_000)
+  assert.equal(woken, true)
+  assert.equal(state.pages.length, 1)
+  await time.advance(120_000)
+  assert.equal(host.isStopped(A), true)
+  assert.deepEqual(state.pages, [])
+  assert.equal(time.timers.size, 0)
+})
+
+test('an unreadable package counts as a failed start', async () => {
+  const { host, state } = await fixture({ background: async () => { throw new Error('io') } })
+  host.sync([item()])
+  await host.wake(A)
+  for (let i = 0; i < 5; i++) await settle()
+  assert.equal(host.isStopped(A), true)
+  assert.deepEqual(state.pages, [])
+})
+
+test('disabling ends the sessions, the pages and the session data', async () => {
+  const { host, state, log, time, started } = await fixture()
+  const page = await started()
+  await host.create(A, at('off.html')).catch(() => {}, time.advance(0).then(() => host.ready(state.pages[1].webId, 'o')))
+  const off = state.pages[1]
+  log.length = 0
+  host.sync([item(A, '1.0', false)])
+  assert.deepEqual(state.pages, [])
+  assert.deepEqual(log, ['closeExtension a', 'closeWeb ' + page.webId, 'closeWeb ' + off.webId, 'ended a'])
+  assert.equal(time.timers.size, 0)
+})
+
+test('stopping while the package is still being read opens nothing', async () => {
+  let finish
+  const { host, state, log } = await fixture({
+    background: () => new Promise(resolve => { finish = () => resolve({ webId: 'late', id: A, kind: 'background' }) })
+  })
+  host.sync([item()])
+  const woken = host.wake(A)
+  host.sync([])
+  await woken
+  finish()
+  await settle()
+  assert.deepEqual(state.pages, [])
+  // 已经登记的组件也要清掉
+  assert.equal(log.at(-1), 'closeWeb late')
+})
+
+test('an update stops the old version before its files are replaced and reports the old version', async () => {
+  const { host, state, log, started } = await fixture()
+  const old = await started()
+  log.length = 0
+  host.hold(A)
+  assert.deepEqual(state.pages, [])
+  assert.deepEqual(log, ['closeExtension a', 'closeWeb ' + old.webId, 'ended a'])
+  // 替换期间其他变化不会把它启动起来
+  host.sync([item()])
+  await settle()
+  assert.deepEqual(state.pages, [])
+  host.release(A)
+  host.sync([item(A, '1.1')])
+  await settle()
+  host.ready(state.pages[0].webId, 't')
+  assert.ok(log.includes('runtime.onInstalled [{"reason":"update","previousVersion":"1.0"}]'))
+})
+
+test('data of an extension that is not running is ended before removal too', async () => {
+  const { host, log } = await fixture()
+  host.hold(A)
+  assert.deepEqual(log, ['closeExtension a', 'ended a'])
+})
+
+test('a hung background is rebuilt after two unanswered checks, one is forgiven', async () => {
+  const { host, state, time, started } = await fixture()
+  const page = await started()
+  let hang = 1
+  state.alive = () => hang-- > 0 ? new Promise(() => {}) : Promise.resolve()
+  await time.advance(120_000)
+  assert.equal(state.pages[0].webId, page.webId)
+  state.alive = webId => webId === page.webId ? new Promise(() => {}) : Promise.resolve()
+  await time.advance(60_000)
+  assert.notEqual(state.pages[0].webId, page.webId)
+})
+
+test('coming to the foreground checks at once and rebuilds a dead background', async () => {
+  const { host, state, started } = await fixture()
+  const page = await started()
+  let asked = 0
+  state.alive = async () => { asked++; throw new Error('gone') }
+  host.check()
+  await settle()
+  assert.equal(asked, 2)
+  assert.notEqual(state.pages[0].webId, page.webId)
+})
+
+test('an answer to an earlier check does not count for a later one', async () => {
+  const { host, state, time, started } = await fixture()
+  const page = await started()
+  const answers = []
+  state.alive = () => new Promise(resolve => answers.push(resolve))
+  host.check()
+  host.check()
+  answers[0]()
+  await time.advance(21_000)
+  assert.equal(answers.length, 3)
+  assert.notEqual(state.pages[0].webId, page.webId)
+})
+
+test('losing the session of the background page rebuilds it, closing it on purpose does not', async () => {
+  const { host, state, started } = await fixture()
+  const page = await started()
+  state.onClose = webId => host.sessionEnded('token-' + webId)
+  host.sessionEnded('some page')
+  assert.equal(state.pages[0].webId, page.webId)
+  host.sessionEnded('token-' + page.webId)
+  await settle()
+  assert.equal(state.pages.length, 1)
+  assert.notEqual(state.pages[0].webId, page.webId)
+  host.ready(state.pages[0].webId, 'token-' + state.pages[0].webId)
+  host.sync([])
+  await settle()
+  assert.deepEqual(state.pages, [])
+})
+
+test('an offscreen document resolves when loaded, survives a background crash and closes once', async () => {
+  const { host, state, log, started } = await fixture()
+  const background = await started()
+  let made = false
+  const creating = host.create(A, at('off.html')).then(() => { made = true })
+  assert.equal(host.has(A), true)
+  await assert.rejects(host.create(A, at('other.html')), /single offscreen/)
+  await settle()
+  assert.equal(made, false)
+  assert.equal(state.pages[1].kind, 'offscreen')
+  host.ready(state.pages[1].webId, 'o')
+  await creating
+  assert.equal(log.filter(line => line.startsWith('runtime.')).length, 1)
+  host.failed(background.webId)
+  await settle()
+  assert.equal(host.has(A), true)
+  assert.equal(await host.close(A), true)
+  assert.equal(await host.close(A), false)
+  assert.equal(host.has(A), false)
+  assert.equal(state.pages.length, 1)
+})
+
+test('an offscreen document that fails, hangs or is closed early rejects and can be made again', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  const crashed = assert.rejects(host.create(A, at('off.html')))
+  await settle()
+  host.failed(state.pages[1].webId)
+  await crashed
+  const slow = assert.rejects(host.create(A, at('off.html')))
+  await time.advance(26_000)
+  await slow
+  const closed = assert.rejects(host.create(A, at('off.html')))
+  await host.close(A)
+  await closed
+  await settle()
+  assert.equal(state.pages.length, 1)
+  await assert.rejects(host.create(B, at('off.html', B)))
+  // 之后退出的只是关闭，不计入后台的崩溃
+  assert.equal(host.isStopped(A), false)
+})
+
+test('closing the window drops the pages without ending the session data', async () => {
+  const { host, state, log, time, started } = await fixture()
+  const page = await started()
+  log.length = 0
+  host.shutdown()
+  assert.deepEqual(state.pages, [])
+  assert.deepEqual(log, ['closeWeb ' + page.webId])
+  assert.equal(time.timers.size, 0)
+  assert.equal((await started()).kind, 'background')
+})
+
+// ---- 定时器 ----
+async function alarms(saved = '') {
+  const { AlarmClock } = await loadFile('Alarms')
+  const time = clock()
+  const fired = []
+  const kept = { text: saved }
+  const made = new AlarmClock({
+    now: () => time.now, later: time.later, save: text => { kept.text = text },
+    fire: (id, alarm) => fired.push([id[0], alarm.name, alarm.scheduledTime])
+  }, saved)
+  return { made, time, fired, kept }
+}
+
+test('a one-time alarm fires once, a repeating one keeps its rhythm', async () => {
+  const { made, time, fired } = await alarms()
+  const start = time.now
+  made.set(A, { name: 'once', scheduledTime: start + 60_000 })
+  made.set(A, { name: 'often', scheduledTime: start + 30_000, periodInMinutes: 1 })
+  await time.advance(150_000)
+  assert.deepEqual(fired, [['a', 'often', start + 30_000], ['a', 'once', start + 60_000], ['a', 'often', start + 90_000],
+    ['a', 'often', start + 150_000]])
+  assert.deepEqual(made.list(A).map(alarm => [alarm.name, alarm.scheduledTime]), [['often', start + 210_000]])
+})
+
+test('alarms missed while suspended fire once', async () => {
+  const { made, time, fired } = await alarms()
+  const start = time.now
+  made.set(A, { name: 'often', scheduledTime: start + 60_000, periodInMinutes: 1 })
+  // 挂起：时间过去了，计时器没有跑
+  time.now += 600_500
+  made.check()
+  assert.deepEqual(fired, [['a', 'often', start + 60_000]])
+  assert.equal(made.list(A)[0].scheduledTime, start + 660_000)
+  made.check()
+  assert.equal(fired.length, 1)
+})
+
+test('alarms of the same name are replaced, others and other extensions are untouched', async () => {
+  const { made, time, fired } = await alarms()
+  made.set(A, { name: 'x', scheduledTime: time.now + 30_000 })
+  made.set(A, { name: 'x', scheduledTime: time.now + 90_000 })
+  made.set(B, { name: 'x', scheduledTime: time.now + 30_000 })
+  await time.advance(40_000)
+  assert.deepEqual(fired.map(one => one[0]), ['b'])
+  assert.equal(made.clear(A, 'none'), false)
+  assert.equal(made.clear(A, 'x'), true)
+  assert.deepEqual(made.list(A), [])
+  assert.equal(time.timers.size, 0)
+})
+
+test('alarms survive a restart but not the end of their extension', async () => {
+  const first = await alarms()
+  const due = first.time.now + 3_600_000
+  first.made.set(A, { name: '中', scheduledTime: due, periodInMinutes: 60 })
+  first.made.set(B, { name: 'b', scheduledTime: due })
+  first.made.forget(B)
+  const second = await alarms(first.kept.text)
+  assert.deepEqual(second.made.list(A), [{ name: '中', scheduledTime: due, periodInMinutes: 60 }])
+  assert.deepEqual(second.made.list(B), [])
+  // 检查之前不触发：扩展还没有启动
+  await second.time.advance(3_700_000)
+  assert.deepEqual(second.fired, [])
+  second.made.check()
+  assert.equal(second.fired.length, 1)
+})
+
+test('damaged saved alarms are ignored and one extension cannot make them without limit', async () => {
+  for (const text of ['{', 'null', '5', '[null,5,{}]', `[{"id":"${A}","name":"x","scheduledTime":"5"}]`, '[{"id":"../x","name":"x","scheduledTime":5}]']) {
+    const { made } = await alarms(text)
+    made.check()
+    assert.deepEqual(made.list(A), [], text)
+  }
+  const { made, time } = await alarms()
+  for (let i = 0; i < 500; i++) made.set(A, { name: 'n' + i, scheduledTime: time.now + 1e9 })
+  assert.throws(() => made.set(A, { name: 'more', scheduledTime: time.now }))
+  made.set(A, { name: 'n1', scheduledTime: time.now + 1e9 })
+  made.set(B, { name: 'n1', scheduledTime: time.now + 1e9 })
+})
+
+test('a far alarm does not overflow the system timer', async () => {
+  const { made, time, fired } = await alarms()
+  made.set(A, { name: 'far', scheduledTime: time.now + 90 * 86_400_000 })
+  assert.ok([...time.timers][0].at - time.now <= 2 ** 31 - 1)
+  await time.advance(90 * 86_400_000)
+  assert.equal(fired.length, 1)
+})
+
+// ---- 后台页面 ----
+test('the background script is read from the manifest', async () => {
+  const { backgroundScript } = await loadFile('BackgroundPage')
+  const read = background => backgroundScript(JSON.stringify({ background }))
+  assert.deepEqual(read({ service_worker: 'background.js' }), { path: 'background.js', isModule: false })
+  assert.deepEqual(read({ service_worker: '/js/background.js', type: 'module' }), { path: 'js/background.js', isModule: true })
+  assert.deepEqual(read({ service_worker: './a.js', type: 'classic' }), { path: 'a.js', isModule: false })
+  for (const background of [undefined, null, [], {}, { service_worker: '' }, { service_worker: 5 }, { page: 'a.html' }]) {
+    assert.equal(read(background), undefined)
+  }
+  assert.equal(backgroundScript('{'), undefined)
+  assert.equal(backgroundScript('\ufeff{"background":{"service_worker":"a.js"}}').path, 'a.js')
+})
+
+test('the page sits beside the script and loads everything from the body as files', async () => {
+  const { backgroundPage, besideScript } = await loadFile('BackgroundPage')
+  assert.equal(besideScript('js/lib/bg.js', '_x.html'), 'js/lib/_x.html')
+  assert.equal(besideScript('bg.js', '_x.html'), '_x.html')
+  const text = backgroundPage([at('_starreach/shim.js'), at('lib.js')], at('js/bg.js'), true)
+  assert.match(text, /^<!DOCTYPE html>/i)
+  const body = text.split('<body>')[1]
+  assert.deepEqual([...body.matchAll(/<script(?: type="(module)")? src="([^"]*)"><\/script>/g)].map(m => [m[1], m[2]]),
+    [[undefined, at('_starreach/shim.js')], [undefined, at('lib.js')], ['module', at('js/bg.js')]])
+  assert.equal((text.match(/<script/g) ?? []).length, 3)
+  assert.equal(backgroundPage([], at('a.js'), false).includes('module'), false)
+})
+
+test('importScripts with literal names is found and resolved against the calling script', async () => {
+  const { importedScripts } = await loadFile('BackgroundPage')
+  const find = (text, from = 'js/bg.js') => importedScripts(text, from)
+  assert.deepEqual(find(`importScripts('a.js', "../b.js",\n '/c.js', './d/e.js');self.importScripts(\`f.js\`)`),
+    ['js/a.js', 'b.js', 'c.js', 'js/d/e.js', 'js/f.js'])
+  assert.deepEqual(find(`importScripts('a.js');importScripts('a.js')`), ['js/a.js'])
+  assert.deepEqual(find(`// importScripts('a.js')\n * importScripts('a.js')\n`), [])
+  for (const text of ['importScripts(name)', "importScripts('a.js', name)", 'importScripts(`${x}.js`)', 'importScripts()',
+    "importScripts('https://evil.test/a.js')", "importScripts('//evil.test/a.js')", "importScripts('../../a.js')", "myimportScripts('a.js')"]) {
+    assert.deepEqual(find(text), [], text)
+  }
+})
+
+// worker.js 在假的网页里运行
+function worker({ imported = [], isNew = false, isModule = false } = {}) {
+  const listeners = []
+  const calls = []
+  const page = vm.createContext({
+    listeners, calls, URL, setTimeout, Event: class { constructor(type) { this.type = type } },
+    DOMException: class extends Error { constructor(message, name) { super(message); this.name = name } },
+    chrome: { tabs: { create: async given => { calls.push(given.url) } } }
+  })
+  vm.runInContext(`var window = globalThis, self = globalThis
+    var addEventListener = (type, f) => listeners.push({ type, f })
+    var dispatchEvent = e => { calls.push(e.type); for (const l of listeners) if (l.type === e.type) l.f(e); return true }`, page)
+  const options = { script: at('js/bg.js'), scope: at(''), imported, isNew, isModule }
+  vm.runInContext(`(${WORKER}\n)(${JSON.stringify(options)})`, page)
+  return { page, calls, run: code => vm.runInContext(code, page), loaded: () => page.dispatchEvent({ type: 'DOMContentLoaded' }) }
+}
+
+test('importScripts accepts what was loaded in advance and refuses the rest', () => {
+  const { run } = worker({ imported: [at('js/a.js')] })
+  assert.equal(run(`importScripts('a.js', '/js/a.js', '${at('js/a.js')}'); importScripts()`), undefined)
+  assert.throws(() => run(`importScripts('b.js')`), { name: 'NetworkError' })
+  assert.throws(() => worker({ isModule: true }).run(`importScripts('a.js')`), { name: 'TypeError' })
+})
+
+test('install and activate run in order for a new version only', async () => {
+  const fresh = worker({ isNew: true })
+  fresh.run(`var order = []
+    self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(new Promise(r => setTimeout(() => { order.push('installed'); r() }, 5))) })
+    self.addEventListener('install', e => e.waitUntil(Promise.reject(new Error('no'))))
+    self.onactivate = e => { order.push('active'); e.waitUntil(clients.claim()) }`)
+  fresh.loaded()
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual([...fresh.page.order], ['installed', 'active'])
+  const usual = worker()
+  usual.loaded()
+  await settle()
+  assert.deepEqual(usual.calls, ['DOMContentLoaded'])
+})
+
+test('common worker objects answer without throwing', async () => {
+  const { run, calls } = worker()
+  assert.equal(run('registration.scope'), at(''))
+  assert.equal(run('serviceWorker.scriptURL'), at('js/bg.js'))
+  assert.equal((await run('clients.matchAll()')).length, 0)
+  await run(`clients.openWindow('https://a.test/')`)
+  assert.deepEqual(calls, ['https://a.test/'])
+  await assert.rejects(run(`registration.showNotification('x')`))
+})
+
+test('the platform side stops an extension before its files change and only runs in debug builds', () => {
+  const shared = source('model/extensions/SharedQueuePlatform')
+  assert.match(shared, /finish: [^\n]*\n?[^\n]*this\.paused\(prepared\.id/)
+  assert.match(shared, /remove: [^\n]*this\.paused\(id/)
+  const browser = source('components/Browser')
+  assert.equal(browser.match(/ExtensionBackground\(/g).length, 1)
+  assert.match(browser, /if \(BuildProfile\.DEBUG\) \{\s*(\/\/[^\n]*\s*)*ExtensionBackground\(\)/)
+})

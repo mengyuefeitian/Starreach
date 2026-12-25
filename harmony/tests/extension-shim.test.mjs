@@ -1268,3 +1268,61 @@ test('interfaces of later steps answer without throwing', async () => {
   assert.equal(await chrome.permissions.request({ permissions: ['history'] }), false)
   assert.equal((await chrome.runtime.getPlatformInfo()).os, 'android')
 })
+
+test('a background page reports ready once, after its listeners are registered', async () => {
+  const native = await world({ others: new Map([['page.ready', async () => ({ ok: true, code: '', error: '', data: '' })]]) })
+  const { page, run } = native.extension('bg', { kind: 'background' })
+  page.chrome.runtime.onMessage.addListener(() => {})
+  assert.deepEqual(native.calls.map(c => c.method), ['events.listen'])
+  run(`fire('DOMContentLoaded'); fire('DOMContentLoaded'); fire('load')`)
+  await settle()
+  assert.deepEqual(native.calls.map(c => c.method), ['events.listen', 'page.ready'])
+})
+
+test('an offscreen document reports ready after its load listeners ran', async () => {
+  const native = await world({ others: new Map([['page.ready', async () => ({ ok: true, code: '', error: '', data: '' })]]) })
+  const { run } = native.extension('off', { kind: 'offscreen' })
+  run(`addEventListener('load', () => chrome.runtime.onMessage.addListener(() => {})); fire('DOMContentLoaded')`)
+  await settle()
+  assert.deepEqual(native.calls.map(c => c.method), [])
+  run(`fire('load')`)
+  await settle()
+  assert.deepEqual(native.calls.map(c => c.method), ['events.listen', 'page.ready'])
+})
+
+test('ordinary extension pages and web pages never report ready', async () => {
+  const native = await world()
+  for (const { run } of [native.extension(), native.content()]) run(`fire('DOMContentLoaded'); fire('load')`)
+  await settle()
+  assert.equal(native.calls.some(c => c.method === 'page.ready'), false)
+})
+
+test('a proxied request reaches the network part with its session, malformed ones do not', async () => {
+  const { NativeHandlers } = await loadFile('NativeHandlers')
+  const seen = []
+  const reply = { status: 200, statusText: 'OK', url: SITE, headers: [['a', 'b']] }
+  const network = {
+    fetch: async (session, request) => { seen.push([session.token, plain(request)]); return reply },
+    cancel: (token, id) => seen.push([token, 'cancel', id]), closed: () => {}
+  }
+  const handlers = new NativeHandlers({ storage: async () => {}, now: () => 0, network })
+  const session = { extensionId: A, caller: 'extension', token: 'T' }
+  const good = { url: SITE, method: 'POST', headers: [['x', '1']], body: 'AA==', redirect: 'follow' }
+  const ask = (change, args = { id: '1' }) => handlers.handle(session, 'fetch', args, JSON.stringify({ ...good, ...change }))
+  assert.deepEqual(await ask({}), { ok: true, code: '', error: '', data: JSON.stringify(reply) })
+  assert.deepEqual(seen.splice(0), [['T', { id: '1', ...good }]])
+  assert.equal((await ask({ body: undefined })).ok, true)
+  seen.length = 0
+  for (const change of [{ url: 'file:///etc/hosts' }, { url: `starreach-extension://${A}/a` }, { url: 5 }, { method: 'GET /' }, { method: '' },
+    { headers: {} }, { headers: [['a']] }, { headers: [['a', 1]] }, { headers: ['ab'] }, { body: 5 }, { redirect: 'x' }, { redirect: undefined }]) {
+    assert.equal((await ask(change)).code, 'input', JSON.stringify(change))
+  }
+  for (const args of [{}, { id: '' }, { id: 1 }]) assert.equal((await ask({}, args)).code, 'input')
+  assert.equal((await handlers.handle(session, 'fetch', { id: '1' }, 'null')).code, 'input')
+  assert.deepEqual(seen, [])
+  assert.equal((await handlers.handle(session, 'fetch.cancel', { id: '1' }, '')).ok, true)
+  assert.deepEqual(seen, [['T', 'cancel', '1']])
+  // Task 7 之前没有接入
+  const none = new NativeHandlers({ storage: async () => {}, now: () => 0 })
+  assert.equal((await none.handle(session, 'fetch', { id: '1' }, JSON.stringify(good))).ok, false)
+})
