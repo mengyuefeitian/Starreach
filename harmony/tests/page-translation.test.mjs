@@ -42,7 +42,7 @@ test('collect returns visible English text and leaves code, forms and Chinese al
     ['Sign in']
   ])
 
-  const items = parseCollected(p.run(collectScript(10000)))
+  const { items } = parseCollected(p.run(collectScript(10000)))
 
   assert.deepEqual(items.map(item => item.text), ['Hello world', 'Sign in'])
 })
@@ -51,17 +51,21 @@ test('collect stops at the total size budget', async () => {
   const { collectScript, parseCollected } = await load()
   const p = page([['abcdefghij'], ['klmnopqrst'], ['uvwxyz']])
 
-  assert.equal(parseCollected(p.run(collectScript(20))).length, 2)
+  const cut = parseCollected(p.run(collectScript(20)))
+  assert.equal(cut.items.length, 2)
+  assert.equal(cut.truncated, true)
+  assert.equal(parseCollected(p.run(collectScript(26))).truncated, false)
 })
 
 test('collected result parses whether or not the web view quotes it again', async () => {
   const { parseCollected } = await load()
-  const raw = JSON.stringify([[0, 'Hi']])
+  const raw = JSON.stringify({ truncated: false, texts: [[0, 'Hi']] })
+  const parsed = { items: [{ id: 0, text: 'Hi' }], truncated: false }
 
-  assert.deepEqual(parseCollected(raw), [{ id: 0, text: 'Hi' }])
-  assert.deepEqual(parseCollected(JSON.stringify(raw)), [{ id: 0, text: 'Hi' }])
-  assert.deepEqual(parseCollected('null'), [])
-  assert.deepEqual(parseCollected('not json'), [])
+  assert.deepEqual(parseCollected(raw), parsed)
+  assert.deepEqual(parseCollected(JSON.stringify(raw)), parsed)
+  assert.deepEqual(parseCollected('null'), { items: [], truncated: false })
+  assert.deepEqual(parseCollected('not json'), { items: [], truncated: false })
 })
 
 test('apply writes text only, keeps surrounding spaces and restore undoes it', async () => {
@@ -158,4 +162,14 @@ test('each tab keeps its own translation state', () => {
   assert.match(browser, /translatedPages: string\[\]/)
   assert.match(browser, /this\.translatedPages\.includes\(this\.pageKey\(this\.selected\(\)\)\)/)
   assert.match(browser, /this\.translatingPages\.includes\(page\)/)
+})
+
+test('a page over the size budget is reported as only partly translated', async () => {
+  const { translatePage } = await load()
+  const long = page(Array.from({ length: 30 }, () => ['a'.repeat(4000)]))
+  const zh = async texts => texts.map(() => '词')
+
+  assert.equal(await translatePage(async s => long.run(s), zh, () => true), 'truncated')
+  assert.equal(long.nodes[0].nodeValue, '词')
+  assert.match(source('components/Browser.ets'), /页面较长，只翻译了前面部分/)
 })

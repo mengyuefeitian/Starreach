@@ -3469,7 +3469,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.10',
+              detail: '1.10.11',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3733,7 +3733,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.10',
+              detail: '1.10.11',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4716,7 +4716,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.10')
+            Text('版本 1.10.11')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5399,9 +5399,10 @@ export struct Browser {
       this.translatingPages = this.translatingPages.concat(page);
       this.toast('正在翻译…');
       const result = await translatePage(run, requestTranslations, () => this.pageKey(tab) === page);
-      if (result === 'done' || result === 'partial') {
+      if (result === 'done' || result === 'truncated' || result === 'partial') {
         this.translatedPages = this.translatedPages.concat(page);
-        this.toast(result === 'done' ? '已翻译为中文' : '部分内容翻译失败');
+        this.toast(result === 'done' ? '已翻译为中文' :
+          result === 'truncated' ? '页面较长，只翻译了前面部分' : '部分内容翻译失败');
       } else if (result !== 'stale') {
         this.toast(result === 'empty' ? '没有可翻译的英文内容' : '翻译失败，请稍后重试');
       }
@@ -5830,7 +5831,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.10',
+          detail: '1.10.11',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

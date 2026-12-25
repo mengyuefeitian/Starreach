@@ -5,7 +5,17 @@ export interface TextItem {
   text: string;
 }
 
-export type TranslationResult = 'done' | 'partial' | 'failed' | 'empty' | 'stale';
+export type TranslationResult = 'done' | 'truncated' | 'partial' | 'failed' | 'empty' | 'stale';
+
+export interface CollectedPage {
+  items: TextItem[];
+  truncated: boolean;
+}
+
+interface CollectedPayload {
+  truncated: boolean;
+  texts: Array<Array<Object>>;
+}
 
 interface TranslatedText {
   text?: string;
@@ -29,6 +39,7 @@ export function collectScript(maxTotal: number): string {
   const items = []
   const texts = []
   let total = 0
+  let truncated = false
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const source = node.nodeValue
@@ -37,12 +48,15 @@ export function collectScript(maxTotal: number): string {
     const parent = node.parentElement
     if (!parent || parent.closest(${JSON.stringify(SKIPPED)}) || !parent.getClientRects().length) continue
     total += text.length
-    if (total > ${maxTotal}) break
+    if (total > ${maxTotal}) {
+      truncated = true
+      break
+    }
     texts.push([items.length, text])
     items.push({ node, source, translated: null })
   }
   window.__starreachTranslation = items
-  return JSON.stringify(texts)
+  return JSON.stringify({ truncated, texts })
 })()`;
 }
 
@@ -70,18 +84,24 @@ export function restoreScript(): string {
 }
 
 // runJavaScript 返回的字符串可能再包一层引号
-export function parseCollected(raw: string): TextItem[] {
+export function parseCollected(raw: string): CollectedPage {
   try {
     let value: Object = JSON.parse(raw) as Object;
     if (typeof value === 'string') {
       value = JSON.parse(value) as Object;
     }
-    return (value as Array<Array<Object>>).map((pair: Array<Object>) => {
-      const item: TextItem = { id: Number(pair[0]), text: String(pair[1]) };
-      return item;
-    });
+    const payload = value as CollectedPayload;
+    const page: CollectedPage = {
+      items: payload.texts.map((pair: Array<Object>) => {
+        const item: TextItem = { id: Number(pair[0]), text: String(pair[1]) };
+        return item;
+      }),
+      truncated: payload.truncated === true
+    };
+    return page;
   } catch {
-    return [];
+    const empty: CollectedPage = { items: [], truncated: false };
+    return empty;
   }
 }
 
@@ -127,7 +147,8 @@ export function parseTranslations(body: string, expected: number): string[] | un
 // run 在网页中执行脚本，translate 联网翻译；isCurrent 为假表示页面已经换了
 export async function translatePage(run: (script: string) => Promise<string>,
   translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean): Promise<TranslationResult> {
-  const items = parseCollected(await run(collectScript(MAX_TOTAL)));
+  const page = parseCollected(await run(collectScript(MAX_TOTAL)));
+  const items = page.items;
   if (!items.length) {
     return 'empty';
   }
@@ -151,5 +172,8 @@ export async function translatePage(run: (script: string) => Promise<string>,
   if (!isCurrent()) {
     return 'stale';
   }
-  return failed === 0 ? 'done' : failed === groups.length ? 'failed' : 'partial';
+  if (failed > 0) {
+    return failed === groups.length ? 'failed' : 'partial';
+  }
+  return page.truncated ? 'truncated' : 'done';
 }
