@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs'
+import fs, { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import assert from 'node:assert/strict'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { setFlagsFromString } from 'node:v8'
 import vm from 'node:vm'
@@ -58,7 +60,7 @@ const PAGE = `
   var window = globalThis, self = globalThis, frames = globalThis, top = globalThis, parent = globalThis
   var errors = []
   var console = { error(...a) { errors.push(String(a[a.length - 1]?.message ?? a[a.length - 1])) } }
-  // 与浏览器相同：每个阶段开始时才取监听列表，先捕获后冒泡
+  // 与浏览器相同：每次分发前取监听列表，分发期间新加的不会执行。capture 为 undefined 时不分捕获和冒泡
   var target = () => {
     let list = []
     const captures = o => o === true || (typeof o === 'object' && o !== null && o.capture === true)
@@ -68,7 +70,7 @@ const PAGE = `
       },
       removeEventListener(type, f, o) { list = list.filter(l => !(l.type === type && l.f === f && l.capture === captures(o))) },
       phase(e, capture) {
-        for (const l of list.filter(l => l.type === e.type && l.capture === capture)) {
+        for (const l of list.filter(l => l.type === e.type && (capture === undefined || l.capture === capture))) {
           if (e.stopped) return
           if (!list.includes(l)) continue
           if (l.once) list = list.filter(x => x !== l)
@@ -83,8 +85,11 @@ const PAGE = `
   var document = { readyState: 'loading', adoptedStyleSheets: [], visibilityState: 'visible', ...target() }
   var fire = (type, isTrusted = true) => {
     const e = { type, isTrusted, stopped: false, stopImmediatePropagation() { this.stopped = true } }
+    // 直接发给 window 的事件（pagehide、pageshow）只按注册顺序走一遍
+    if (type !== 'visibilitychange') return onWindow.phase(e)
     onWindow.phase(e, true)
-    if (type === 'visibilitychange') { document.phase(e, true); document.phase(e, false) }
+    document.phase(e, true)
+    document.phase(e, false)
     onWindow.phase(e, false)
   }
   // 浏览器离开和返回网页时的顺序
@@ -366,6 +371,55 @@ test('a failed write is reported and saved again with the next one', async () =>
   assert.deepEqual(plain(await (await world({ files })).extension().page.chrome.storage.local.get()), { a: 1, b: 2, c: 3 })
 })
 
+test('saving the same value again never reports success before it is on disk', async () => {
+  const files = memoryFiles()
+  const saved = async () => plain(await (await world({ files })).extension().page.chrome.storage.local.get())
+  const { local, sync } = (await world({ files })).extension().page.chrome.storage
+  await local.set({ a: 1 })
+  for (const change of [() => local.set({ a: 2 }), () => local.remove('a')]) {
+    for (const fail of ['append', 'replace', 'replace']) {
+      files.fail = fail
+      await assert.rejects(change(), /could not be saved/)
+    }
+    files.fail = ''
+    await change()
+    assert.deepEqual(await saved(), plain(await local.get()))
+    // 已经保存好的不再写
+    const count = files.log.length
+    await change()
+    assert.equal(files.log.length, count)
+  }
+  // 别的区域没有变化的调用也会补写
+  files.fail = 'append'
+  await assert.rejects(local.set({ a: 'end' }))
+  files.fail = ''
+  await sync.remove('none')
+  assert.deepEqual(await saved(), { a: 'end' })
+
+  // 第一次写入还在进行或还在排队
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  const states = []
+  const watch = (name, job) => job.then(() => states.push(name + ' ok'), () => states.push(name + ' failed'))
+  const jobs = [watch('first', local.set({ a: 'x' }))]
+  await settle()
+  jobs.push(watch('same', local.set({ a: 'x' })), watch('none', local.remove('none')))
+  await settle()
+  assert.deepEqual(states, [])
+  files.fail = 'append'
+  open()
+  await Promise.all(jobs)
+  assert.deepEqual(states.sort(), ['first failed', 'none failed', 'same failed'])
+  files.fail = ''
+  files.gate = new Promise(resolve => { open = resolve })
+  const more = [local.set({ a: 'y' }), local.set({ b: 'y' }), local.set({ b: 'y' }).then(() => { states.push('queued') })]
+  await settle()
+  assert.ok(!states.includes('queued'))
+  open()
+  await Promise.all(more)
+  assert.deepEqual(await saved(), { a: 'y', b: 'y' })
+})
+
 test('unreadable storage is an error, never an empty one', async () => {
   const files = memoryFiles({ [A]: '[["local","a",1]]\n1\n' })
   const { local } = (await world({ files })).extension().page.chrome.storage
@@ -572,15 +626,102 @@ test('removing an extension removes its data for good', async () => {
   storage.remove(B)
 })
 
-test('the installer removes the data together with the extension', () => {
-  const text = source('ExtensionInstaller')
-  const remove = text.slice(text.indexOf('async remove('), text.indexOf('iconPath('))
-  assert.ok(remove.indexOf('this.store.write') < remove.indexOf('this.storage.remove(id)'))
-  // 上次卸载中断时留下的数据不能给新装的扩展；更新时要保留
-  const commit = text.slice(text.indexOf('async commit('), text.indexOf('async discard('))
-  assert.match(commit, /if \(list !== undefined && !list\.some\(\(item: InstalledExtension\): boolean => item\.id === id\)\) \{\s+this\.storage\.remove\(id\);\s+\}/)
-  assert.ok(commit.indexOf('this.storage.remove(id)') < commit.indexOf('replaceInstalled('))
-  assert.ok(commit.indexOf('replaceInstalled(') < commit.indexOf('this.storage.installed(id)'))
+// 真正的安装器、登记表和存储，文件放在临时目录，只有系统接口是假的
+async function installer(folder, prefs) {
+  const kits = {
+    '@kit.AbilityKit': {}, '@kit.ArkWeb': { webview: {} }, '@kit.BasicServicesKit': { zlib: {} }, '@kit.NetworkKit': { http: {} },
+    '@kit.ArkTS': { taskpool: {}, util: { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
+    '@kit.ArkData': { preferences: { getPreferencesSync: () => ({ getSync: (key, none) => prefs.text ?? none, putSync: (key, text) => { prefs.text = text }, flushSync() {} }) } },
+    '@kit.CoreFileKit': {
+      fileIo: {
+        OpenMode: { CREATE: fs.constants.O_CREAT, WRITE_ONLY: fs.constants.O_WRONLY, TRUNC: fs.constants.O_TRUNC, APPEND: fs.constants.O_APPEND },
+        accessSync: fs.existsSync, access: async path => fs.existsSync(path), unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, rename: fs.promises.rename,
+        mkdirSync: (path, deep) => fs.mkdirSync(path, { recursive: deep === true }), readText: path => fs.promises.readFile(path, 'utf8'),
+        copyFile: fs.promises.copyFile, open: async (path, mode) => ({ fd: fs.openSync(path, mode) }), close: async file => fs.closeSync(file.fd),
+        fsync: async fd => fs.fsyncSync(fd), write: async (fd, bytes) => fs.writeSync(fd, new Uint8Array(bytes)), statSync: fs.statSync
+      }
+    },
+    './PackagePlatform': { CHUNK_BYTES: 65536, MAX_PACKAGE_BYTES: 1, logFailure() {} }, './PackageTasksPlatform': {}
+  }
+  const loaded = new Map()
+  const load = async name => {
+    if (kits[name] !== undefined) return kits[name]
+    if (!loaded.has(name)) {
+      const needs = {}
+      const text = stripTypeScriptTypes(source(name.slice(2)))
+      const code = text.replace(/^import \{([^}]*)\} from '([^']+)';?/gm, (all, names, from) => { needs[from] = 1; return `const {${names}} = needs['${from}'];` })
+      for (const from of Object.keys(needs)) needs[from] = await load(from)
+      const names = [...code.matchAll(/^export (?:async )?(?:function|class|const) (\w+)/gm)].map(found => found[1])
+      loaded.set(name, new Function('needs', code.replace(/^export /gm, '') + `\nreturn { ${names.join(', ')} }`)(needs))
+    }
+    return loaded.get(name)
+  }
+  const { ExtensionInstaller } = await load('./ExtensionInstaller')
+  const { extensionStorage } = await load('./ExtensionStoragePlatform')
+  const context = { filesDir: folder }
+  const made = new ExtensionInstaller(context)
+  const session = { extensionId: A, caller: 'extension' }
+  const storage = extensionStorage(context)
+  return {
+    install: async () => {
+      const staged = join(folder, 'staged')
+      fs.mkdirSync(staged, { recursive: true })
+      fs.mkdirSync(join(folder, 'extensions'), { recursive: true })
+      return made.commit(staged, A, { name: 'X', version: '1', description: '', icon: '', optionsPage: '', permissions: [], hosts: [] })
+    },
+    remove: () => made.remove(A),
+    set: async value => (await storage.handle(session, 'storage.set', { area: 'local' }, `[["a",${value.length}]]\n${value}`)).ok,
+    get: async () => (await storage.handle(session, 'storage.get', { area: 'local' }, '')).data
+  }
+}
+
+test('installing keeps the data of a listed extension and clears what an interrupted removal left', async t => {
+  const folder = fs.mkdtempSync(join(tmpdir(), 'starreach-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const prefs = {}
+  const stored = '[["a",1]]\n1', nothing = '[]\n'
+  // 每次重新加载，相当于重启应用
+  const restart = () => installer(folder, prefs)
+  let app = await restart()
+  assert.equal(await app.install(), true)
+  assert.equal(await app.set('1'), true)
+  app = await restart()
+  assert.equal(await app.install(), true)
+  assert.equal(await app.get(), stored)
+
+  // 条目还在、但信息读不懂（例如旧版本存的）：也算已安装
+  const list = JSON.parse(prefs.text)
+  const bad = JSON.stringify([{ id: A, enabled: true, info: { name: 5 } }])
+  for (const text of [bad, JSON.stringify([5, null, { id: 7 }, { id: A }])]) {
+    prefs.text = text
+    app = await restart()
+    assert.equal(await app.install(), true)
+    assert.equal(await app.get(), stored, text)
+  }
+
+  // 整个登记表读不出来：安装失败，数据保留
+  prefs.text = '{broken'
+  app = await restart()
+  assert.equal(await app.install(), false)
+  assert.equal(await app.get(), stored)
+
+  // 登记表里没有它：上次卸载中断，数据不能给新装的扩展
+  prefs.text = JSON.stringify(list.map(item => ({ ...item, id: B })))
+  app = await restart()
+  assert.equal(await app.install(), true)
+  assert.equal(await app.get(), nothing)
+
+  assert.equal(await app.set('1'), true)
+  assert.equal(await app.remove(), true)
+  assert.deepEqual(fs.readdirSync(join(folder, 'extension-data')), [])
+  assert.equal(await app.set('1'), false)
+  assert.equal(await app.install(), true)
+  assert.equal(await app.get(), nothing)
+  // 登记表没存成功时不删数据
+  assert.equal(await app.set('1'), true)
+  prefs.text = '{broken'
+  assert.equal(await app.remove(), false)
+  assert.equal(await app.get(), stored)
 })
 
 test('content written directly to the bridge cannot break readers or forge changes', async () => {
@@ -834,7 +975,7 @@ test('returning from the back-forward cache starts a new session', async () => {
   assert.equal(page[name]('wrong'), undefined)
 })
 
-test('what the extension saves while the page is leaving still arrives', async () => {
+test('what the extension saves while the page is leaving still arrives, then the session ends', async () => {
   for (const [hidden, stops] of [[false, false], [true, false], [false, true]]) {
     const native = await world()
     const bg = native.extension().page.chrome
@@ -852,12 +993,17 @@ test('what the extension saves while the page is leaving still arrives', async (
     page.document.addEventListener('visibilitychange', save('document'))
     page.addEventListener('visibilitychange', save('window'))
     page.document.visibilityState = hidden ? 'hidden' : 'visible'
-    // 网页可以截住事件，那时会话到返回时才结束
+    // 网页可以截住事件
     if (stops) page.addEventListener('visibilitychange', e => e.stopImmediatePropagation())
+    const sessions = () => native.sessions.sessions.filter(item => item.webId === 't1').length
     page.hide()
     await settle()
     assert.deepEqual(Object.keys(await bg.storage.local.get()).sort(), hidden ? ['bubble', 'capture'] : ['bubble', 'capture', 'document', 'window'])
-    if (!stops) await assert.rejects(bg.tabs.sendMessage(7, 1), { message: NO_RECEIVER })
+    // 已经隐藏的网页之后没有别的事件，由原生侧稍后结束
+    assert.equal(sessions(), hidden || stops ? 1 : 0)
+    native.tick()
+    assert.equal(sessions(), 0)
+    await assert.rejects(bg.tabs.sendMessage(7, 1), { message: NO_RECEIVER })
     native.sessions.navigated('t1', SITE, false)
     page.show()
     await settle()
@@ -866,13 +1012,26 @@ test('what the extension saves while the page is leaving still arrives', async (
     // 只是切换标签页不结束会话，第二次离开照样保存
     page.document.visibilityState = 'hidden'
     page.fire('visibilitychange')
+    native.tick()
     assert.equal(await bg.tabs.sendMessage(7, 1), 'page')
     await bg.storage.local.clear()
-    // 第一次离开之后才加的监听者也排在前面
     page.addEventListener('pagehide', save('late'))
     page.hide()
     await settle()
     assert.deepEqual(Object.keys(await bg.storage.local.get()).sort(), ['bubble', 'capture', 'late'])
+    // 稍后结束之前就返回，旧会话的计时不影响新会话
+    page.show()
+    await settle()
+    native.tick()
+    assert.equal(sessions(), 1)
+    assert.equal(await bg.tabs.sendMessage(7, 1), 'page')
+    // 切换过标签页之后，可见时离开仍是最后才结束
+    page.addEventListener('visibilitychange', save('later'))
+    await bg.storage.local.clear()
+    page.hide()
+    await settle()
+    if (!stops) assert.ok('later' in await bg.storage.local.get())
+    assert.equal(sessions(), stops ? 1 : 0)
   }
 })
 

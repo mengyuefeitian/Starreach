@@ -49,7 +49,8 @@
 //   message.reply        {id}  data                               失败（例如超过 4 MB）时改用 message.ack 的 later:false，免得发送方一直等
 //   port.post            {port}  data        port.close  {port}
 //   events.listen        {event, on}
-//   session.close        {}                                       框架卸载（pagehide）时调用，只结束自己的会话
+//   session.close        {later?}                                 框架卸载（pagehide）时调用，只结束自己的会话。
+//                                                                 later 为 true 时 1 秒后才结束，这期间仍可保存数据
 //
 // 限制：
 // - 拿到密钥的框架可以反复握手，挤掉同一标签页里本扩展的其他子框架会话；影响不到主页面和其他标签页。
@@ -156,6 +157,8 @@ const MAX_PATH = 1024
 const MAX_NAME = 1024
 // 每个网页组件里每个扩展的会话数
 const MAX_SESSIONS = 100
+// 离开的网页最后几次保存要在这之前到达
+const LEAVE_TIME = 1000
 
 // 与 Resources.ets 的规则相同，由测试保证一致
 const EXTENSION_PAGE = /^starreach-extension:\/\/([a-p]{32})\/[^?#]/
@@ -430,6 +433,8 @@ export class Bridge {
   private readonly sessions: Sessions
   private readonly router: Router
   private readonly work: BridgeWork
+  // 已经安排稍后结束的会话
+  private readonly leaving: Set<string> = new Set()
 
   constructor(sessions: Sessions, router: Router, work: BridgeWork) {
     this.sessions = sessions
@@ -522,11 +527,26 @@ export class Bridge {
       case 'events.listen':
         return this.listen(session, args)
       case 'session.close':
-        this.sessions.close(session.token)
+        if (args['later'] === true) {
+          this.closeLater(session.token)
+        } else {
+          this.sessions.close(session.token)
+        }
         return this.done(true)
       default:
         return this.work.handle(session, method, args, data)
     }
+  }
+
+  private closeLater(token: string): void {
+    if (this.leaving.has(token)) {
+      return
+    }
+    this.leaving.add(token)
+    this.router.later((): void => {
+      this.leaving.delete(token)
+      this.sessions.close(token)
+    }, LEAVE_TIME)
   }
 
   private done(found: boolean): Outcome {

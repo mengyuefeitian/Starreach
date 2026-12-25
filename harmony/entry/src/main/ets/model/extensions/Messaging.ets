@@ -140,6 +140,11 @@ export class Router {
     this.work = work
   }
 
+  // 供 Bridge 使用，与 RouterWork.later 相同
+  later(run: () => void, ms: number): () => void {
+    return this.work.later(run, ms)
+  }
+
   join(session: Session, deliver: Deliver): void {
     const endpoint: Endpoint = { session: session, deliver: deliver, events: [] }
     this.endpoints.set(session.token, endpoint)

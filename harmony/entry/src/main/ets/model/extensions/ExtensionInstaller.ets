@@ -163,8 +163,7 @@ export class ExtensionInstaller implements InstallSteps {
       return false;
     }
     // 没有登记却有数据，是上次卸载在中途被打断留下的
-    const list = this.store.readable();
-    if (list !== undefined && !list.some((item: InstalledExtension): boolean => item.id === id)) {
+    if (!this.store.has(id)) {
       this.storage.remove(id);
     }
     const done = replaceInstalled(folder, this.installedPath(id), this.filesFor((): boolean => this.saveInfo(id, info)));

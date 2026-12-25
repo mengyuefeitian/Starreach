@@ -674,3 +674,22 @@ test('the background can open a port to a tab', async () => {
   assert.equal((await bg.call('tabs.connect', { tabId: 7, name: 'n', ref: 1, frameId: 0 })).ok, true)
   assert.equal(page.got[0].type, 'connect')
 })
+
+test('a leaving page can have its session closed a moment later, once', async () => {
+  const native = await pair()
+  const before = native.timers.size
+  const open = () => native.sessions.sessions.filter(item => item.webId === 't1').length
+  assert.equal((await native.page.call('session.close', { later: true })).ok, true)
+  for (let i = 0; i < 50; i++) await native.page.call('session.close', { later: true })
+  assert.equal(native.timers.size, before + 1)
+  assert.equal((await native.page.call('storage.set')).ok, true)
+  assert.equal(open(), 1)
+  native.tick()
+  assert.equal(open(), 0)
+  assert.equal(native.bridge.leaving.size, 0)
+  assert.equal((await native.page.call('storage.set')).code, 'session')
+  // 其他值按立即结束处理
+  const again = native.frame('t1', SITE, native.tabKey)
+  await again.call('session.close', { later: 'x' })
+  assert.equal(open(), 0)
+})

@@ -150,3 +150,9 @@ export function serializeRegistry(previous: string, list: InstalledExtension[], 
   const all: Object[] = []
   return JSON.stringify(all.concat(list, unreadable))
 }
+
+// 登记表里有没有这个扩展的条目，信息读不懂的也算。整个认不出来时按有处理：调用方据此决定能不能删数据
+export function hasEntry(raw: string, id: string): boolean {
+  const entries = storedEntries(raw)
+  return entries === undefined || entries.some((value: Object): boolean => asObject(value)?.['id'] === id)
+}

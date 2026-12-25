@@ -770,8 +770,11 @@
 
   // ---- 离开和返回网页 ----
   // 网页进入往返缓存后不会收到推送，所以离开时结束会话，回来时重新握手。只认浏览器发出的事件。
-  // 扩展常在 pagehide 和随后的 visibilitychange 里保存数据，会话要等它们都执行完才能结束：
-  // 捕获阶段才加上冒泡阶段的监听，就排在已有的监听者之后。被网页截住时，到返回时再结束。
+  // 扩展常在 pagehide 和随后的 visibilitychange 里保存数据，会话要等它们都执行完才能结束。
+  // Chromium 分发 pagehide 时不执行这期间新加的监听者，所以在 pagehide 里排不到最后：
+  // - 离开时可见：随后一定有 visibilitychange，此时才加的监听排在最后，由它立即结束。
+  // - 离开时已经隐藏：之后不一定再有事件（unload 可能被停用，子框架没有 freeze），由原生侧稍后结束。
+  // 稍后结束的请求总是先发，网页截住 visibilitychange 也没有影响。
   let lost = list(), leaving = false
   const leave = () => {
     if (token === '') return
@@ -819,13 +822,10 @@
   }
   const isHidden = () => W.document.visibilityState === 'hidden'
   const afterHidden = guarded(() => { if (leaving && isHidden()) leave() })
-  const afterPagehide = guarded(() => {
-    if (isHidden()) leave()
-    else listenLast('visibilitychange', afterHidden)
-  })
   apply(listen, W, ['pagehide', guarded(() => {
     leaving = true
-    listenLast('pagehide', afterPagehide)
+    tell('session.close', { __proto__: null, later: true })
+    if (!isHidden()) listenLast('visibilitychange', afterHidden)
   }), true])
   apply(listen, W, ['pageshow', guarded(comeBack), true])
 

@@ -84,6 +84,8 @@ interface Shelf {
   pendingCost: number
   // 上一次写入，不会 reject
   writing: Promise<void>
+  // 最近安排的写入，可能已经结束
+  last: Promise<void>
   // 已经排好、还没开始的写入
   next?: Promise<void>
   // 不小于文件的字节数
@@ -319,7 +321,7 @@ export class ExtensionStorage {
     }
     const shelf: Shelf = {
       id: id, local: new Map(), sync: new Map(), session: new Map(), diskCost: 0, sessionCost: 0, loaded: false,
-      pending: [], pendingCost: 0, writing: Promise.resolve(), logCost: 0, rewrite: false, damaged: false, removed: false
+      pending: [], pendingCost: 0, writing: Promise.resolve(), last: Promise.resolve(), logCost: 0, rewrite: false, damaged: false, removed: false
     }
     this.shelves.set(id, shelf)
     return shelf
@@ -432,7 +434,7 @@ export class ExtensionStorage {
       return isNew && entries.get(item.key)?.text !== item.entry?.text
     })
     if (changes.length === 0) {
-      return Promise.resolve(success(''))
+      return area === 'session' ? Promise.resolve(success('')) : this.settled(shelf)
     }
     if (this.exceeds(shelf, area, changes)) {
       return Promise.resolve(failure('failed', 'QUOTA_BYTES quota exceeded'))
@@ -473,9 +475,15 @@ export class ExtensionStorage {
     if (shelf.next === undefined) {
       const next = shelf.writing.then((): Promise<void> => this.write(shelf))
       shelf.next = next
+      shelf.last = next
       shelf.writing = next.catch((): void => {})
     }
     return this.saved(shelf.next)
+  }
+
+  // 内存里已经是这个值，但不一定在文件里：等正在进行的写入，上次失败时补写
+  private settled(shelf: Shelf): Promise<Outcome> {
+    return shelf.rewrite ? this.save(shelf, 'local', []) : this.saved(shelf.last)
   }
 
   private async saved(write: Promise<void>): Promise<Outcome> {

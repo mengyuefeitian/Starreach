@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { InstalledExtension, parseRegistry, serializeRegistry } from './Registry';
+import { hasEntry, InstalledExtension, parseRegistry, serializeRegistry } from './Registry';
 
 const STORE_NAME = 'extensions';
 const LIST_KEY = 'installed';
@@ -27,6 +27,16 @@ export class ExtensionStore {
       return typeof raw === 'string' ? parseRegistry(raw) : undefined;
     } catch {
       return undefined;
+    }
+  }
+
+  // 包括信息读不懂的条目。读不出来时返回 true，免得误删它的数据
+  has(id: string): boolean {
+    try {
+      const raw = this.storage?.getSync(LIST_KEY, '');
+      return typeof raw !== 'string' || hasEntry(raw, id);
+    } catch {
+      return true;
     }
   }
 
