@@ -3469,7 +3469,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.11',
+              detail: '1.10.12',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3733,7 +3733,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.11',
+              detail: '1.10.12',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4716,7 +4716,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.11')
+            Text('版本 1.10.12')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5389,7 +5389,10 @@ export struct Browser {
       this.toast('正在翻译…');
       return;
     }
-    const run = (script: string): Promise<string> => tab.controller.runJavaScript(script);
+    const controller = tab.controller;
+    const run = (script: string): Promise<string> => controller.runJavaScript(script);
+    const isCurrent = (): boolean => this.tabs.some(item => item.id === tab.id) && tab.attached && tab.controller === controller &&
+      this.pageKey(tab) === page;
     try {
       if (this.translatedPages.includes(page)) {
         await run(restoreScript());
@@ -5398,16 +5401,19 @@ export struct Browser {
       }
       this.translatingPages = this.translatingPages.concat(page);
       this.toast('正在翻译…');
-      const result = await translatePage(run, requestTranslations, () => this.pageKey(tab) === page);
+      const result = await translatePage(run, requestTranslations, isCurrent);
       if (result === 'done' || result === 'truncated' || result === 'partial') {
         this.translatedPages = this.translatedPages.concat(page);
         this.toast(result === 'done' ? '已翻译为中文' :
-          result === 'truncated' ? '页面较长，只翻译了前面部分' : '部分内容翻译失败');
+          result === 'truncated' ? '页面内容过长，部分内容未翻译' : '部分内容翻译失败');
       } else if (result !== 'stale') {
-        this.toast(result === 'empty' ? '没有可翻译的英文内容' : '翻译失败，请稍后重试');
+        this.toast(result === 'empty' ? '没有可翻译的英文内容' :
+          result === 'toolong' ? '页面内容过长，无法翻译' : '翻译失败，请稍后重试');
       }
     } catch {
-      this.toast('无法翻译此网页');
+      if (isCurrent()) {
+        this.toast('无法翻译此网页');
+      }
     } finally {
       this.translatingPages = this.translatingPages.filter(item => item !== page);
     }
@@ -5831,7 +5837,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.11',
+          detail: '1.10.12',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

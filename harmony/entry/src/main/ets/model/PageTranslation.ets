@@ -5,7 +5,7 @@ export interface TextItem {
   text: string;
 }
 
-export type TranslationResult = 'done' | 'truncated' | 'partial' | 'failed' | 'empty' | 'stale';
+export type TranslationResult = 'done' | 'truncated' | 'partial' | 'failed' | 'empty' | 'toolong' | 'stale';
 
 export interface CollectedPage {
   items: TextItem[];
@@ -44,9 +44,13 @@ export function collectScript(maxTotal: number): string {
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const source = node.nodeValue
     const text = source.replace(/\\s+/g, ' ').trim()
-    if (!/[A-Za-z]{2}/.test(text) || /[\\u3040-\\u30ff\\u3400-\\u9fff]/.test(text) || text.length > ${MAX_CHARS}) continue
+    if (!/[A-Za-z]{2}/.test(text) || /[\\u3040-\\u30ff\\u3400-\\u9fff]/.test(text)) continue
     const parent = node.parentElement
     if (!parent || parent.closest(${JSON.stringify(SKIPPED)}) || !parent.getClientRects().length) continue
+    if (text.length > ${MAX_CHARS}) {
+      truncated = true
+      continue
+    }
     total += text.length
     if (total > ${maxTotal}) {
       truncated = true
@@ -150,30 +154,38 @@ export async function translatePage(run: (script: string) => Promise<string>,
   const page = parseCollected(await run(collectScript(MAX_TOTAL)));
   const items = page.items;
   if (!items.length) {
-    return 'empty';
+    return page.truncated ? 'toolong' : 'empty';
   }
   const groups = batches(items, MAX_ITEMS, MAX_CHARS);
   let failed = 0;
+  let succeeded = 0;
   for (let start = 0; start < groups.length; start += PARALLEL) {
     if (!isCurrent()) {
       return 'stale';
     }
-    await Promise.all(groups.slice(start, start + PARALLEL).map(async (group: TextItem[]) => {
+    const round = groups.slice(start, start + PARALLEL);
+    const failedBefore = failed;
+    await Promise.all(round.map(async (group: TextItem[]) => {
       try {
         const texts = await translate(group.map((item: TextItem) => item.text));
         if (isCurrent()) {
           await run(applyScript(group.map((item: TextItem) => item.id), texts));
         }
+        succeeded++;
       } catch {
         failed++;
       }
     }));
+    // 整轮都失败多半是断网或接口停用，不再继续发送
+    if (failed - failedBefore === round.length) {
+      break;
+    }
   }
   if (!isCurrent()) {
     return 'stale';
   }
   if (failed > 0) {
-    return failed === groups.length ? 'failed' : 'partial';
+    return succeeded === 0 ? 'failed' : 'partial';
   }
   return page.truncated ? 'truncated' : 'done';
 }

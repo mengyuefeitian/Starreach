@@ -171,5 +171,34 @@ test('a page over the size budget is reported as only partly translated', async 
 
   assert.equal(await translatePage(async s => long.run(s), zh, () => true), 'truncated')
   assert.equal(long.nodes[0].nodeValue, '词')
-  assert.match(source('components/Browser.ets'), /页面较长，只翻译了前面部分/)
+  assert.match(source('components/Browser.ets'), /页面内容过长，部分内容未翻译/)
+})
+
+test('closing the tab or going home stops the translation', () => {
+  const browser = source('components/Browser.ets')
+
+  assert.match(browser, /this\.tabs\.some\(item => item\.id === tab\.id\) && tab\.attached && tab\.controller === controller/)
+})
+
+test('nothing more is sent after a whole round of requests fails', async () => {
+  const { translatePage } = await load()
+  const long = page(Array.from({ length: 1000 }, (_, i) => ['Word number ' + i]))
+  let calls = 0
+  const offline = async () => { calls++; throw new Error('offline') }
+
+  assert.equal(await translatePage(async s => long.run(s), offline, () => true), 'failed')
+  assert.equal(calls, 3)
+})
+
+test('an oversized visible block is reported instead of silently skipped', async () => {
+  const { translatePage } = await load()
+  const zh = async texts => texts.map(() => '词')
+  const big = 'word '.repeat(1600)
+
+  const mixed = page([['Title'], [big]])
+  assert.equal(await translatePage(async s => mixed.run(s), zh, () => true), 'truncated')
+  const only = page([[big]])
+  assert.equal(await translatePage(async s => only.run(s), zh, () => true), 'toolong')
+  const hidden = page([['Title'], [big, { hidden: true }]])
+  assert.equal(await translatePage(async s => hidden.run(s), zh, () => true), 'done')
 })
