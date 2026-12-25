@@ -40,20 +40,25 @@ test('taps on the save card and fill button do not fall through to the page', ()
   assert.doesNotMatch(layer, /HitTestMode\.Block/)
 })
 
-test('every copy of the legal text describes the local password store and keeps the messaging permission', () => {
+test('every copy of the legal text describes the local password store and drops the messaging permission', () => {
   const root = new URL('../../', import.meta.url)
   for (const file of ['harmony/entry/src/main/resources/rawfile/privacy-policy.md', 'docs/privacy-policy.md', 'docs/privacy-policy.html']) {
     const text = readFileSync(new URL(file, root), 'utf8')
     assert.doesNotMatch(text, /本应用没有单独的网站密码库/, file)
     assert.match(text, /加密保存在本机/, file)
     assert.match(text, /ACCESS_BIOMETRIC/, file)
-    assert.match(text, /WEB_NATIVE_MESSAGING/, file)
+    assert.doesNotMatch(text, /WEB_NATIVE_MESSAGING|本地通信/, file)
   }
   for (const file of ['harmony/entry/src/main/resources/rawfile/user-agreement.md', 'docs/user-agreement.md', 'docs/user-agreement.html']) {
     const text = readFileSync(new URL(file, root), 'utf8')
     assert.match(text, /加密保存在本机/, file)
-    assert.match(text, /WEB_NATIVE_MESSAGING/, file)
+    assert.doesNotMatch(text, /WEB_NATIVE_MESSAGING|本地通信/, file)
   }
+})
+
+test('the app does not request the web native messaging permission', () => {
+  const module = readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8')
+  assert.doesNotMatch(module, /WEB_NATIVE_MESSAGING/)
 })
 
 test('a fill is only valid on the page it was requested from', async () => {
