@@ -98,7 +98,12 @@ test('a failed save is reported to the caller and leaves the old list', () => {
   const write = store.slice(store.indexOf('write(list'))
   assert.match(write, /^write\(list: InstalledExtension\[\]\): boolean \{/)
   assert.match(write, /if \(this\.storage === undefined\) \{\s*return false;/)
-  assert.match(write, /this\.storage\.flushSync\(\);\s*return true;\s*\} catch/)
-  assert.match(write, /this\.storage\.putSync\(LIST_KEY, previous\)[\s\S]*return false;\s*\}\s*\}\s*\}\s*$/)
+  // 读旧值、写内存、落盘各自一个 try：读或写内存失败时直接返回，只有写进内存之后才回滚
+  const read = /try \{\s*previous = this\.storage\.getSync\(LIST_KEY, ''\);\s*\} catch \{\s*return false;\s*\}\s*/
+  const put = /try \{\s*this\.storage\.putSync\(LIST_KEY, JSON\.stringify\(list\)\);\s*\} catch \{\s*return false;\s*\}\s*/
+  const flush = /try \{\s*this\.storage\.flushSync\(\);\s*return true;\s*\} catch \{/
+  assert.match(write, new RegExp(read.source + put.source + flush.source))
+  assert.equal(write.match(/putSync\(/g).length, 2)
+  assert.match(write.slice(write.indexOf('flushSync')), /putSync\(LIST_KEY, previous\)[\s\S]*return false;/)
   assert.doesNotMatch(write, /\?\.|throw /)
 })

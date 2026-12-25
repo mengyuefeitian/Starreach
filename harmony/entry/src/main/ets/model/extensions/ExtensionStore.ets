@@ -31,10 +31,19 @@ export class ExtensionStore {
     if (this.storage === undefined) {
       return false;
     }
+    // 读不出旧值就什么都不写，否则回滚时会把登记表清空
     let previous: preferences.ValueType = '';
     try {
       previous = this.storage.getSync(LIST_KEY, '');
+    } catch {
+      return false;
+    }
+    try {
       this.storage.putSync(LIST_KEY, JSON.stringify(list));
+    } catch {
+      return false;
+    }
+    try {
       this.storage.flushSync();
       return true;
     } catch {
