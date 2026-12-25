@@ -206,3 +206,38 @@ test('the default locale is only accepted as a plain folder name', async () => {
   assert.equal(defaultLocale('\uFEFF{"default_locale":"en"}'), 'en')
   assert.equal(defaultLocale('nope'), '')
 })
+
+test('a manifest asking for more than 1000 patterns and permissions is refused', async () => {
+  const { readManifest } = await load()
+  const problem = extra => readManifest(manifest(extra), '', 144).problem
+  const many = (count, name = 'p') => Array.from({ length: count }, (_, index) => name + index)
+  const sites = (count, name) => many(count, name).map(host => `https://${host}.com/*`)
+  assert.equal(problem({ permissions: many(1000) }), '')
+  assert.equal(problem({ permissions: many(1001) }), 'format')
+  assert.equal(problem({ host_permissions: sites(1001) }), 'format')
+  const split = last => ({
+    permissions: many(300), host_permissions: sites(300, 'h'),
+    content_scripts: [{ matches: sites(200, 'a') }, {}, { matches: sites(last, 'b') }]
+  })
+  assert.equal(problem(split(200)), '')
+  assert.equal(problem(split(201)), 'format')
+  // 去重之前就要数，否则去重本身已经很慢
+  assert.equal(problem({ permissions: Array(1001).fill('tabs') }), 'format')
+  assert.equal(problem({ permissions: Array(1001).fill(5) }), 'format')
+})
+
+test('a name made of invisible characters is refused', async () => {
+  const { readManifest } = await load()
+  const name = value => readManifest(manifest({ name: value }), '', 144)
+  const invisible = [0xAD, 0x61C, 0x200B, 0x200C, 0x200D, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064,
+    0x206A, 0x206B, 0x206C, 0x206D, 0x206E, 0x206F].map(code => String.fromCharCode(code))
+  for (const character of invisible) {
+    const code = character.charCodeAt(0).toString(16)
+    assert.equal(name(character).problem, 'format', code)
+    assert.equal(name('a' + character + 'b').info.name, 'ab', code)
+  }
+  assert.equal(name(invisible.join(' ')).problem, 'format')
+  // 组合表情会拆成单个表情，但仍然看得见
+  assert.equal(name('\u{1F469}\u200D\u{1F4BB}').info.name, '\u{1F469}\u{1F4BB}')
+  assert.equal(name('\u2764\uFE0F').info.name, '\u2764\uFE0F')
+})

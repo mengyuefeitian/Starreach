@@ -83,36 +83,70 @@ function readInfo(value: Object | undefined): ExtensionInfo | undefined {
   return result
 }
 
-// 存储的内容可能已经损坏：不抛异常，丢掉 ID 或信息不对的条目；开关读不出来按关闭处理
-export function parseRegistry(raw: string): InstalledExtension[] {
-  let parsed: Object | null = null
-  try {
-    parsed = JSON.parse(raw) as Object | null
-  } catch (error) {
+// 从没存过时为空列表；有内容但不是数组时返回 undefined
+function storedEntries(raw: string): Object[] | undefined {
+  if (raw === '') {
     return []
   }
-  const list: InstalledExtension[] = []
-  if (!Array.isArray(parsed)) {
-    return list
+  try {
+    const parsed: Object | null = JSON.parse(raw) as Object | null
+    return Array.isArray(parsed) ? parsed as Object[] : undefined
+  } catch (error) {
+    return undefined
   }
-  for (const value of parsed as Object[]) {
-    const item = asObject(value)
-    if (item === undefined || typeof item['id'] !== 'string') {
-      continue
+}
+
+// 以后新增的字段在旧条目里没有，读取时要取默认值，不能因此判为无效
+function readEntry(value: Object): InstalledExtension | undefined {
+  const item = asObject(value)
+  if (item === undefined || typeof item['id'] !== 'string' || !EXTENSION_ID.test(item['id'] as string)) {
+    return undefined
+  }
+  const info = readInfo(item['info'])
+  if (info === undefined) {
+    return undefined
+  }
+  const installed: InstalledExtension = {
+    id: item['id'] as string,
+    info: info,
+    enabled: item['enabled'] === true,
+    incognito: item['incognito'] === true
+  }
+  return installed
+}
+
+// 存储的内容可能已经损坏，不抛异常。整个列表认不出来时返回 undefined，不能当作空列表；
+// ID 或信息不对的条目不返回，由 serializeRegistry 原样保留；开关读不出来按关闭处理
+export function parseRegistry(raw: string): InstalledExtension[] | undefined {
+  const entries = storedEntries(raw)
+  if (entries === undefined) {
+    return undefined
+  }
+  const list: InstalledExtension[] = []
+  for (const value of entries) {
+    const installed = readEntry(value)
+    if (installed !== undefined &&
+      !list.some((known: InstalledExtension): boolean => known.id === installed.id)) {
+      list.push(installed)
     }
-    const id = item['id'] as string
-    const info = readInfo(item['info'])
-    if (info === undefined || !EXTENSION_ID.test(id) ||
-      list.some((known: InstalledExtension): boolean => known.id === id)) {
-      continue
-    }
-    const installed: InstalledExtension = {
-      id: id,
-      info: info,
-      enabled: item['enabled'] === true,
-      incognito: item['incognito'] === true
-    }
-    list.push(installed)
   }
   return list
+}
+
+// 要存的文字。previous 里读不懂的条目原样接在后面，除非 list 里有同一扩展，或它就是 removed。
+// previous 整个认不出来时返回 undefined，调用方不能覆盖它
+export function serializeRegistry(previous: string, list: InstalledExtension[], removed: string = ''):
+  string | undefined {
+  const entries = storedEntries(previous)
+  if (entries === undefined) {
+    return undefined
+  }
+  const unreadable = entries.filter((value: Object): boolean => {
+    const item = asObject(value)
+    const id: Object | undefined = item === undefined ? undefined : item['id']
+    return readEntry(value) === undefined && (typeof id !== 'string' ||
+      (id !== removed && !list.some((known: InstalledExtension): boolean => known.id === id)))
+  })
+  const all: Object[] = []
+  return JSON.stringify(all.concat(list, unreadable))
 }

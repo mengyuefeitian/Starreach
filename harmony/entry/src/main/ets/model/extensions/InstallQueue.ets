@@ -10,6 +10,8 @@ export interface QueueWork {
   write: (list: InstalledExtension[]) => boolean
   withSwitch: (list: InstalledExtension[], id: string, key: 'enabled' | 'incognito',
     value: boolean) => InstalledExtension[]
+  // 启动时的恢复完成后才能安装
+  ready: () => Promise<void>
   prepare: (id: string) => Promise<Prepared>
   finish: (prepared: Prepared) => Promise<boolean>
   discard: (prepared: Prepared) => Promise<void>
@@ -105,6 +107,7 @@ export class InstallQueue {
     this.changed()
     let prepared: Prepared
     try {
+      await this.work.ready()
       prepared = await this.work.prepare(id)
     } catch (error) {
       const failed: Prepared = { id: id, stage: 'download', folder: '', problem: 'error' }

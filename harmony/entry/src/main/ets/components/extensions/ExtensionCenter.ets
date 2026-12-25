@@ -31,8 +31,8 @@ export struct ExtensionCenter {
     const shared = sharedExtensions(context);
     this.shared = shared;
     this.refresh();
-    // 清理会恢复上次中断的更新，列表可能随之变化
-    void shared.installer.cleanUp().then(() => this.refresh());
+    // 启动时的恢复会处理上次中断的更新，列表可能随之变化
+    void shared.recovered().then(() => this.refresh());
   }
 
   private refresh(): void {

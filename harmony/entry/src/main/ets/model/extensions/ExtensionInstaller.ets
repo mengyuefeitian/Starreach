@@ -172,7 +172,7 @@ export class ExtensionInstaller implements InstallSteps {
   // 先存登记表再移走文件；没存成功时什么都不删，返回 false
   async remove(id: string): Promise<boolean> {
     const list = isExtensionId(id) ? this.store.readable() : undefined;
-    if (list === undefined || !this.store.write(without(list, id))) {
+    if (list === undefined || !this.store.write(without(list, id), id)) {
       return false;
     }
     const target = this.installedPath(id);
@@ -194,7 +194,8 @@ export class ExtensionInstaller implements InstallSteps {
     return isExtensionId(id) && isPackagePath(icon) ? this.installedPath(id) + '/' + icon : '';
   }
 
-  // 处理上次中断留下的备份和临时文件，可以重复调用。
+  // 处理上次中断留下的备份和临时文件，可以重复调用，不会抛错。恢复备份是同步做完的；
+  // 旧的临时文件可能很大，放到后面删，不让安装等着。
   // 登记表里没有的目录不删：读取登记表失败时看起来也是空的，那样会删掉全部扩展。
   async cleanUp(): Promise<void> {
     const stale: string[] = [];
@@ -218,7 +219,11 @@ export class ExtensionInstaller implements InstallSteps {
     } catch (error) {
       logFailure('clean-up', error as Error);
     }
-    for (const path of stale) {
+    void this.removeStale(stale);
+  }
+
+  private async removeStale(paths: string[]): Promise<void> {
+    for (const path of paths) {
       await removePath(path);
     }
   }

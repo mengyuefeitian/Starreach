@@ -28,6 +28,7 @@ const fixture = async (list = [], overrides = {}) => {
     readable: () => state.list,
     write: record('write', next => { state.list = next; return true }),
     withSwitch,
+    ready: overrides.ready ?? (async () => {}),
     prepare: record('prepare', async id => ready(id)),
     finish: record('finish', async prepared => {
       state.list = state.list.filter(item => item.id !== prepared.id)
@@ -86,6 +87,41 @@ test('a second tap while installing is ignored', async () => {
   await Promise.all([queue.confirm(ID), queue.confirm(ID), queue.start(ID)])
   assert.equal(named('finish').length, 1)
   assert.equal(named('prepare').length, 1)
+})
+
+test('an install waits for the clean-up at app start', async () => {
+  let release
+  const { queue, named, state } = await fixture([installed('1.0')], {
+    ready: () => new Promise(resolve => { release = resolve })
+  })
+  const running = queue.start(ID)
+  await settle()
+  assert.equal(queue.isBusy(ID), true)
+  assert.deepEqual(named('prepare'), [])
+  // 清理可能补存了新版本的登记信息，之后要按新的登记表判断
+  state.list = [installed('2.0')]
+  release()
+  await running
+  assert.equal(named('prepare').length, 1)
+  assert.deepEqual(named('finish'), [])
+  assert.equal(queue.isBusy(ID), false)
+})
+
+test('the clean-up runs once, after startup, in debug builds only', () => {
+  const shared = source('model/extensions/SharedQueuePlatform.ets')
+  assert.match(shared, /recovered\(\): Promise<void> \{\s*if \(this\.recovery === undefined\) \{\s*this\.recovery = this\.installer\.cleanUp\(\);\s*\}\s*return this\.recovery;/)
+  assert.match(shared, /ready: \(\): Promise<void> => this\.recovered\(\)/)
+  const all = ['components/Browser.ets', 'components/extensions/ExtensionCenter.ets',
+    'components/extensions/StoreInstallBar.ets', 'components/extensions/InstallPrompt.ets'].map(source).join('')
+  assert.doesNotMatch(all, /cleanUp\(/)
+  const start = source('components/Browser.ets').split('  aboutToAppear(): void {')[1].split('\n  }')[0]
+  assert.match(start, /if \(BuildProfile\.DEBUG\) \{\s*(\/\/.*\s*)*setTimeout\(\(\) => \{ void sharedExtensions\([^;]*\)\.recovered\(\); \}, \d+\);/)
+  // 读取浏览数据出错时也要清理
+  assert.ok(start.indexOf('.recovered()') < start.indexOf('try {'))
+  // 删旧文件可能很慢，不能让安装等着
+  const installer = source('model/extensions/ExtensionInstaller.ets')
+  const clean = installer.split('async cleanUp(): Promise<void> {')[1].split('\n  }')[0]
+  assert.doesNotMatch(clean, /await/)
 })
 
 test('cancelling discards the package once and never installs it', async () => {
@@ -261,7 +297,7 @@ test('the page asks before installing and survives being closed', () => {
   for (const text of ["'获取'", "'安装中…'", "'已安装'", "'检查更新'"]) {
     assert.ok(page.includes(text), text)
   }
-  assert.equal(page.match(/\.cleanUp\(\)/g).length, 1)
+  assert.match(page, /shared\.recovered\(\)\.then\(\(\) => this\.refresh\(\)\)/)
   assert.equal(page.match(/InstallPrompt\(\{/g).length, 1)
   const prompt = source('components/extensions/InstallPrompt.ets')
   for (const text of ["Button('取消')", "Button('安装')"]) {

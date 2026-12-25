@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
-import { InstalledExtension, parseRegistry } from './Registry';
+import { InstalledExtension, parseRegistry, serializeRegistry } from './Registry';
 
 const STORE_NAME = 'extensions';
 const LIST_KEY = 'installed';
@@ -17,14 +17,14 @@ export class ExtensionStore {
     }
   }
 
-  // 读不出来时返回 undefined。要在旧列表上修改再保存时用这个，免得把读取失败当成空列表覆盖掉。
+  // 读不出来或内容已损坏时返回 undefined。要在旧列表上修改再保存时用这个，免得把读取失败当成空列表覆盖掉。
   readable(): InstalledExtension[] | undefined {
     if (this.storage === undefined) {
       return undefined;
     }
     try {
       const raw = this.storage.getSync(LIST_KEY, '');
-      return typeof raw === 'string' ? parseRegistry(raw) : [];
+      return typeof raw === 'string' ? parseRegistry(raw) : undefined;
     } catch {
       return undefined;
     }
@@ -35,7 +35,8 @@ export class ExtensionStore {
   }
 
   // 返回 false 表示没有存进去，调用方不能当作保存成功。
-  write(list: InstalledExtension[]): boolean {
+  // 读不懂的旧条目会保留；删除扩展时用 removed 指明 ID，连同它读不懂的条目一起去掉。
+  write(list: InstalledExtension[], removed: string = ''): boolean {
     if (this.storage === undefined) {
       return false;
     }
@@ -46,8 +47,12 @@ export class ExtensionStore {
     } catch {
       return false;
     }
+    const text = typeof previous === 'string' ? serializeRegistry(previous, list, removed) : undefined;
+    if (text === undefined) {
+      return false;
+    }
     try {
-      this.storage.putSync(LIST_KEY, JSON.stringify(list));
+      this.storage.putSync(LIST_KEY, text);
     } catch {
       return false;
     }

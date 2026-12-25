@@ -45,6 +45,7 @@ import { LegalBlock } from '../model/LegalDocument';
 import { LegalDocumentView, loadLegalBlocks } from './LegalDocumentView';
 import { ThreatLibrary, ThreatRuleRow } from '../model/ThreatLibrary';
 import { ThreatMatch } from '../model/ThreatPolicy';
+import { sharedExtensions } from '../model/extensions/SharedQueuePlatform';
 import { ThreatWarningPage } from './ThreatWarningPage';
 import { UserBlockRule, UserBlocklistStore, normalizeBlockDomain } from '../model/UserBlocklist';
 import { AdBlockKind, AdBlockStatsSnapshot, AdBlockTotals, AdSiteCount, parseAdBlockStats, recordAdBlockEvent, serializeAdBlockStats, siteAdBlockTotal, totalAdBlocks } from '../model/AdBlockStats';
@@ -265,6 +266,10 @@ export struct Browser {
     if (!context) {
       return;
     }
+    if (BuildProfile.DEBUG) {
+      // 等首屏出来再恢复上次中断的扩展安装；在此之前点安装会先触发它
+      setTimeout(() => { void sharedExtensions(context as common.UIAbilityContext).recovered(); }, 500);
+    }
     try {
       this.data = new BrowserData(context);
       try { this.images = new BrowserImages(context.filesDir); } catch { /* Browsing can run without thumbnails. */ }
@@ -441,7 +446,7 @@ export struct Browser {
     return this.tabs.find(tab => tab.id === this.active) ?? this.tabs[0];
   }
 
-  // 商店是单页应用，站内跳转不会更新 tab.address，直接问内核
+  // 直接问内核当前地址。站内跳转提交后 WebPane 也会更新 tab.address，问不到时用它
   private pageAddress(): string {
     const tab = this.selected();
     try {
@@ -3485,7 +3490,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.17',
+              detail: '1.11.21',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3749,7 +3754,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.17',
+              detail: '1.11.21',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4732,7 +4737,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.17')
+            Text('版本 1.11.21')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5859,7 +5864,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.17',
+          detail: '1.11.21',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

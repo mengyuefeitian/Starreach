@@ -32,6 +32,8 @@ const ALL_URLS = '<all_urls>'
 const MAX_NAME = 75
 const MAX_VERSION = 32
 const MAX_DESCRIPTION = 132
+// 网站模式和权限的总数上限；后面的去重和比较都随它的平方增长
+const MAX_ACCESS = 1000
 const LOCALE = /^[A-Za-z]{2,3}([_-][A-Za-z0-9]{2,8}){0,2}$/
 const PERMISSION_ID = /^[A-Za-z][A-Za-z0-9_.]{0,63}$/
 
@@ -51,9 +53,10 @@ function asObject(value: Object | null | undefined): Record<string, Object> | un
   return value as Record<string, Object>
 }
 
-// 控制字符和文字方向字符能把确认框里的文字改得面目全非
+// 控制字符和文字方向字符能把确认框里的文字改得面目全非，看不见的字符能让名称显示成空白。
+// 去掉 U+200D 会把组合表情拆成几个单独的表情，仍然看得见
 function plainText(value: string): string {
-  return value.replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '')
+  return value.replace(/[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F]/g, '')
     .replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\s]+/g, ' ').trim()
 }
 
@@ -88,6 +91,23 @@ function localise(value: Object | undefined, messages: Record<string, Object> | 
   }
   return plainText((value as string).replace(/__MSG_([A-Za-z0-9_@]+)__/g,
     (whole: string, key: string): string => findMessage(messages, key)))
+}
+
+function lengthOf(value: Object | undefined): number {
+  return Array.isArray(value) ? (value as Object[]).length : 0
+}
+
+// 去重之前的总数
+function accessCount(manifest: Record<string, Object>): number {
+  let count = lengthOf(manifest['permissions']) + lengthOf(manifest['host_permissions'])
+  const scripts: Object | undefined = manifest['content_scripts']
+  if (Array.isArray(scripts)) {
+    for (const item of scripts as Object[]) {
+      const script = asObject(item)
+      count += script === undefined ? 0 : lengthOf(script['matches'])
+    }
+  }
+  return count
 }
 
 // 把数组里的字符串按出现顺序并入 into；字段存在但不是数组时返回 false
@@ -165,6 +185,9 @@ export function readManifest(text: string, messages: string, kernel: number): Ma
   if (manifestVersion !== MANIFEST_VERSION) {
     const older: ManifestResult = { problem: 'mv2' }
     return manifestVersion < MANIFEST_VERSION ? older : format
+  }
+  if (accessCount(manifest) > MAX_ACCESS) {
+    return format
   }
 
   const table = parseObject(messages)
