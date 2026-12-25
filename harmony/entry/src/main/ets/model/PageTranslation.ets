@@ -1,0 +1,155 @@
+// 整页翻译：网页里只收集和写回文字，联网在 TranslationRequest.ets。本文件不带 import，便于直接测试。
+
+export interface TextItem {
+  id: number;
+  text: string;
+}
+
+export type TranslationResult = 'done' | 'partial' | 'failed' | 'empty' | 'stale';
+
+interface TranslatedText {
+  text?: string;
+}
+
+interface TranslatedItem {
+  translations?: TranslatedText[];
+}
+
+const MAX_ITEMS: number = 100;
+const MAX_CHARS: number = 5000;
+// 单页最多送出的字符数
+const MAX_TOTAL: number = 100000;
+const PARALLEL: number = 3;
+// option 没有 value 时提交的就是它的文字，改了会影响表单
+const SKIPPED: string = 'script,style,noscript,textarea,code,pre,[contenteditable]:not([contenteditable="false"]),' +
+  '[translate="no"],.notranslate,option:not([value])';
+
+export function collectScript(maxTotal: number): string {
+  return `(() => {
+  const items = []
+  const texts = []
+  let total = 0
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const source = node.nodeValue
+    const text = source.replace(/\\s+/g, ' ').trim()
+    if (!/[A-Za-z]{2}/.test(text) || /[\\u3040-\\u30ff\\u3400-\\u9fff]/.test(text) || text.length > ${MAX_CHARS}) continue
+    const parent = node.parentElement
+    if (!parent || parent.closest(${JSON.stringify(SKIPPED)}) || !parent.getClientRects().length) continue
+    total += text.length
+    if (total > ${maxTotal}) break
+    texts.push([items.length, text])
+    items.push({ node, source, translated: null })
+  }
+  window.__starreachTranslation = items
+  return JSON.stringify(texts)
+})()`;
+}
+
+export function applyScript(ids: number[], translations: string[]): string {
+  return `(() => {
+  const items = window.__starreachTranslation || []
+  const ids = ${JSON.stringify(ids)}
+  const texts = ${JSON.stringify(translations)}
+  ids.forEach((id, index) => {
+    const item = items[id]
+    if (!item || !item.node.isConnected || item.node.nodeValue !== item.source) return
+    item.translated = item.source.match(/^\\s*/)[0] + texts[index] + item.source.match(/\\s*$/)[0]
+    item.node.nodeValue = item.translated
+  })
+})()`;
+}
+
+export function restoreScript(): string {
+  return `(() => {
+  (window.__starreachTranslation || []).forEach(item => {
+    if (item.translated !== null && item.node.nodeValue === item.translated) item.node.nodeValue = item.source
+  })
+  window.__starreachTranslation = []
+})()`;
+}
+
+// runJavaScript 返回的字符串可能再包一层引号
+export function parseCollected(raw: string): TextItem[] {
+  try {
+    let value: Object = JSON.parse(raw) as Object;
+    if (typeof value === 'string') {
+      value = JSON.parse(value) as Object;
+    }
+    return (value as Array<Array<Object>>).map((pair: Array<Object>) => {
+      const item: TextItem = { id: Number(pair[0]), text: String(pair[1]) };
+      return item;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function batches(items: TextItem[], maxItems: number, maxChars: number): TextItem[][] {
+  const result: TextItem[][] = [];
+  let current: TextItem[] = [];
+  let size = 0;
+  for (const item of items) {
+    if (current.length && (current.length >= maxItems || size + item.text.length > maxChars)) {
+      result.push(current);
+      current = [];
+      size = 0;
+    }
+    current.push(item);
+    size += item.text.length;
+  }
+  if (current.length) {
+    result.push(current);
+  }
+  return result;
+}
+
+export function parseTranslations(body: string, expected: number): string[] | undefined {
+  try {
+    const list = JSON.parse(body) as TranslatedItem[];
+    if (!Array.isArray(list) || list.length !== expected) {
+      return undefined;
+    }
+    const texts: string[] = [];
+    for (const item of list) {
+      const text = item.translations?.[0]?.text;
+      if (typeof text !== 'string') {
+        return undefined;
+      }
+      texts.push(text);
+    }
+    return texts;
+  } catch {
+    return undefined;
+  }
+}
+
+// run 在网页中执行脚本，translate 联网翻译；isCurrent 为假表示页面已经换了
+export async function translatePage(run: (script: string) => Promise<string>,
+  translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean): Promise<TranslationResult> {
+  const items = parseCollected(await run(collectScript(MAX_TOTAL)));
+  if (!items.length) {
+    return 'empty';
+  }
+  const groups = batches(items, MAX_ITEMS, MAX_CHARS);
+  let failed = 0;
+  for (let start = 0; start < groups.length; start += PARALLEL) {
+    if (!isCurrent()) {
+      return 'stale';
+    }
+    await Promise.all(groups.slice(start, start + PARALLEL).map(async (group: TextItem[]) => {
+      try {
+        const texts = await translate(group.map((item: TextItem) => item.text));
+        if (isCurrent()) {
+          await run(applyScript(group.map((item: TextItem) => item.id), texts));
+        }
+      } catch {
+        failed++;
+      }
+    }));
+  }
+  if (!isCurrent()) {
+    return 'stale';
+  }
+  return failed === 0 ? 'done' : failed === groups.length ? 'failed' : 'partial';
+}
