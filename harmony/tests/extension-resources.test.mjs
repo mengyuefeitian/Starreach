@@ -17,7 +17,7 @@ const exposing = (resources, matches) => manifest({ web_accessible_resources: [{
 const SHARED = exposing(['main.js', 'locales/*.json'], ['https://*.example.com/*'])
 const PAGE = 'https://www.example.com/a/b?c#d'
 
-const ask = extra => ({ url: at('main.js'), frameUrl: PAGE, navigation: '', owner: '', ...extra })
+const ask = extra => ({ url: at('main.js'), frameUrl: PAGE, kind: 'other', expected: false, ...extra })
 const access = async (extra, text = SHARED) => {
   const { parseExtensionUrl, resourceAccess } = await load()
   const asked = ask(extra)
@@ -161,33 +161,98 @@ test('an extension page gets every file of its own extension', async () => {
 test('an unknown requester gets nothing', async () => {
   for (const frameUrl of ['', 'about:blank', 'about:srcdoc', `blob:${at('x')}`, `starreach-extension://${A}.evil/x`]) {
     assert.equal(await access({ frameUrl }), '', frameUrl)
-    assert.equal(await access({ frameUrl, owner: A }), '', frameUrl)
   }
 })
 
-test('extension pages open in the main frame only where the app hosts them', async () => {
-  const main = { url: at('popup.html'), navigation: 'main' }
-  for (const frameUrl of ['', 'about:blank', at('popup.html')]) {
-    assert.equal(await access({ ...main, frameUrl, owner: A }), 'extension', frameUrl)
+test('extension pages open in the main frame only when the app started it', async () => {
+  const main = { url: at('popup.html'), kind: 'main' }
+  for (const frameUrl of ['', 'about:blank', at('popup.html'), at('options.html'), PAGE]) {
+    assert.equal(await access({ ...main, frameUrl, expected: true }), 'extension', frameUrl)
     assert.equal(await access({ ...main, frameUrl }), '', frameUrl)
-    assert.equal(await access({ ...main, frameUrl, owner: B }), '', frameUrl)
   }
-  // 网页触发的跳转，即使在扩展自己的网页组件里也只按网页处理
-  assert.equal(await access({ ...main, frameUrl: PAGE, owner: A }), '')
-  assert.equal(await access({ ...main, frameUrl: PAGE, url: at('main.js') }), 'page')
+  assert.equal(await access({ ...main, url: at('main.js') }), 'page')
 })
 
-test('a frame address is not trusted as the requester of a frame navigation', async () => {
-  const sub = { url: at('popup.html'), navigation: 'sub' }
-  // 平台可能给出目标地址，或被嵌入框架原来的地址，网页都能借此冒充扩展页面
-  assert.equal(await access({ ...sub, frameUrl: at('popup.html') }), '')
-  assert.equal(await access({ ...sub, frameUrl: at('main.html') }), '')
-  assert.equal(await access({ ...sub, frameUrl: '' }), '')
-  assert.equal(await access({ ...sub, frameUrl: PAGE }), '')
-  assert.equal(await access({ ...sub, frameUrl: PAGE, url: at('main.js') }), 'page')
-  assert.equal(await access({ ...sub, frameUrl: at('offscreen.html'), owner: A }), 'extension')
-  assert.equal(await access({ ...sub, frameUrl: at('popup.html') + '#x', owner: A }), '')
-  assert.equal(await access({ ...sub, frameUrl: PAGE, owner: A }), '')
+test('a frame address is never proof for a frame navigation', async () => {
+  const sub = { url: at('options.html'), kind: 'sub' }
+  for (const frameUrl of ['', PAGE, at('embed.html'), at('options.html'), at('offscreen.html')]) {
+    assert.equal(await access({ ...sub, frameUrl }), '', frameUrl)
+    assert.equal(await access({ ...sub, frameUrl, expected: true }), '', frameUrl)
+  }
+  assert.equal(await access({ ...sub, url: at('main.js') }), 'page')
+})
+
+test('an expected page is accepted once and only for its own address', async () => {
+  const { ExpectedPage } = await load()
+  const page = new ExpectedPage()
+  assert.equal(page.take(at('popup.html')), false)
+  assert.equal(page.expect(at('popup.html?a=1#top')), true)
+  assert.equal(page.take(at('popup.html?a=1')), true)
+  assert.equal(page.take(at('popup.html?a=1')), false)
+})
+
+test('another navigation or a cancel ends the expectation', async () => {
+  const { ExpectedPage } = await load()
+  const page = new ExpectedPage()
+  page.expect(at('popup.html'))
+  assert.equal(page.take(at('options.html')), false)
+  assert.equal(page.take(at('popup.html')), false)
+  page.expect(at('popup.html'))
+  page.cancel()
+  assert.equal(page.take(at('popup.html')), false)
+  page.expect(at('popup.html'))
+  assert.equal(page.expect('https://a.com/'), false)
+  assert.equal(page.take(at('popup.html')), false)
+  assert.equal(page.take('https://a.com/'), false)
+})
+
+test('requests are classified by resource type only', async () => {
+  const { requestKind } = await load()
+  const kinds = { 0: 'main', 19: 'main', 1: 'sub', 7: 'sub', 20: 'sub', 3: 'script', 2: 'other', 9: 'other', 13: 'other' }
+  for (const [type, kind] of Object.entries(kinds)) {
+    assert.equal(requestKind(Number(type)), kind, type)
+  }
+  // 认不出的类型按限制最严的处理
+  assert.equal(requestKind(21), 'sub')
+  assert.equal(requestKind(-1), 'sub')
+  const platform = readFileSync(
+    new URL('../entry/src/main/ets/model/extensions/SchemePlatform.ets', import.meta.url), 'utf8')
+  assert.doesNotMatch(platform, /isMainFrame\(/)
+})
+
+test('a one-time address is refused for anything but a script', async () => {
+  const url = at(`main.js?${TOKEN}=token-000000000001`)
+  assert.equal(await access({ url, kind: 'script' }), 'page')
+  for (const kind of ['other', 'sub', 'main']) {
+    assert.equal(await access({ url, kind }), '', kind)
+    assert.equal(await access({ url, kind, frameUrl: at('popup.html'), expected: true }), '', kind)
+  }
+})
+
+test('subdomain wildcards never match IP addresses', async () => {
+  const { webAccessible } = await load()
+  const allowed = (pattern, page) => webAccessible(exposing(['a.js'], [pattern]), 'a.js', page)
+  assert.equal(allowed('http://*.0.0.1/*', 'http://127.0.0.1/'), false)
+  assert.equal(allowed('http://*.127.0.0.1/*', 'http://127.0.0.1/'), false)
+  assert.equal(allowed('http://127.0.0.1/*', 'http://127.0.0.1:8080/'), true)
+  assert.equal(allowed('http://[::1]/*', 'http://[::1]/'), true)
+  assert.equal(allowed('http://*/*', 'http://127.0.0.1/'), true)
+  assert.equal(allowed('<all_urls>', 'http://[::1]/'), true)
+})
+
+test('an oversized resource declaration exposes nothing', async () => {
+  const { webAccessible } = await load()
+  const declared = count => manifest({ web_accessible_resources: [
+    { resources: ['a.js'], matches: ['<all_urls>'] },
+    { resources: Array(count - 3).fill('b.js'), matches: ['<all_urls>'] }] })
+  assert.equal(webAccessible(declared(1000), 'a.js', PAGE), true)
+  assert.equal(webAccessible(declared(1001), 'a.js', PAGE), false)
+})
+
+test('names that cannot be encoded give no address', async () => {
+  const { extensionUrl, ModuleUrls } = await load()
+  assert.equal(extensionUrl(A, '\ud800.js'), '')
+  assert.equal(new ModuleUrls(counter()).issue(A, '\ud800.js', 'p'), '')
 })
 
 test('content types cover what extensions ship', async () => {

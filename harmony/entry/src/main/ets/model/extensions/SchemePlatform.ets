@@ -6,8 +6,8 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
-  contentType, EXTENSION_SCHEME, extensionPageCsp, ExtensionUrl, isServed, ModuleUrls, parseExtensionUrl,
-  resourceAccess, ResourceRequest
+  contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, ExtensionUrl, isServed, ModuleUrls,
+  parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
 import { sharedExtensions } from './SharedQueuePlatform';
 
@@ -18,10 +18,13 @@ const NOT_FOUND = 404;
 const WRONG_METHOD = 405;
 const HANDLER_INVALID = 17100021;
 
+// 平台没有写明会保留处理器，由这里引用着，与 controller 同时释放
+const attached: WeakMap<webview.WebviewController, webview.WebSchemeHandler> = new WeakMap();
+
 export interface ExtensionServing {
   context: common.UIAbilityContext;
-  // 只用来显示某个扩展的页面（后台、弹窗、设置页等）的网页组件填该扩展 ID，普通标签页填空字符串
-  owner: string;
+  // 每个网页组件单独一个。应用要在主页面打开扩展页面时，先调用 pages.expect 再加载
+  pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
 }
@@ -49,17 +52,6 @@ export function registerExtensionScheme(): void {
 
 export function createModuleUrls(): ModuleUrls {
   return new ModuleUrls((): string => util.generateRandomUUID(false));
-}
-
-function navigationOf(request: webview.WebSchemeHandlerRequest): '' | 'main' | 'sub' {
-  const type = request.getRequestResourceType();
-  if (request.isMainFrame() || type === webview.WebResourceType.MAIN_FRAME ||
-    type === webview.WebResourceType.NAVIGATION_PRELOAD_MAIN_FRAME) {
-    return 'main';
-  }
-  // object、embed 也会载入页面
-  return type === webview.WebResourceType.SUB_FRAME || type === webview.WebResourceType.OBJECT ||
-    type === webview.WebResourceType.NAVIGATION_PRELOAD_SUB_FRAME ? 'sub' : '';
 }
 
 function answer(status: number, mimeType: string): webview.WebSchemeHandlerResponse {
@@ -206,7 +198,11 @@ function fail(handler: webview.WebResourceHandler, error: Error): void {
 
 function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebResourceHandler, incognito: boolean,
   serving: ExtensionServing): void {
-  const url = parseExtensionUrl(request.getRequestUrl());
+  const address = request.getRequestUrl();
+  const kind = requestKind(request.getRequestResourceType());
+  // 任何扩展地址的主页面跳转都用掉声明，包括随后被拒绝的
+  const expected = kind === 'main' && serving.pages.take(address);
+  const url = parseExtensionUrl(address);
   if (url === undefined) {
     refuse(handler, FORBIDDEN);
     return;
@@ -218,15 +214,15 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
   // 回调返回后 request 可能失效，先把要用的取出来
   const asked: ResourceRequest = {
     frameUrl: request.getFrameUrl() ?? '',
-    navigation: navigationOf(request),
-    owner: serving.owner
+    kind: kind,
+    expected: expected
   };
   serve(url, asked, incognito, serving, handler).catch((error: Error): void => fail(handler, error));
 }
 
 // 要在 onControllerAttached 里、加载网页之前调用。
 // getFrameUrl 只说明是“触发请求的框架的地址”，跳转、Worker、srcdoc 时的值未经真机验证：
-// 取不到或不是 http(s)、本扩展地址时一律拒绝。
+// 跳转不拿它证明是扩展页面；取不到或不是 http(s)、本扩展地址时一律拒绝。
 export function serveExtension(controller: webview.WebviewController, serving: ExtensionServing): void {
   try {
     const incognito = controller.isIncognitoMode();
@@ -240,6 +236,7 @@ export function serveExtension(controller: webview.WebviewController, serving: E
       return true;
     });
     controller.setWebSchemeHandler(EXTENSION_SCHEME, schemeHandler);
+    attached.set(controller, schemeHandler);
   } catch (error) {
     // 没有接管时，扩展地址不会有任何内容
     logFailure('attaching the extension files', error as Error);

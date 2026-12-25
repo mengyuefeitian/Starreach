@@ -9,13 +9,15 @@ export interface ExtensionUrl {
   token: string
 }
 
+// 主页面跳转、子框架跳转、脚本（含 import()）、其他普通请求
+export type RequestKind = 'main' | 'sub' | 'script' | 'other'
+
 export interface ResourceRequest {
   // 平台给出的发起请求的框架地址，可能为空
   frameUrl: string
-  // '' 为脚本、样式、fetch 等普通请求；'main'、'sub' 为主页面和子框架的跳转
-  navigation: '' | 'main' | 'sub'
-  // 应用专门用来显示某个扩展页面（后台、弹窗等）的网页组件填扩展 ID，普通标签页为空
-  owner: string
+  kind: RequestKind
+  // 主页面跳转是否由应用自己发起，取自 ExpectedPage.take
+  expected: boolean
 }
 
 // 按扩展页面放行、按网页放行、拒绝
@@ -43,6 +45,14 @@ const MODULE_TOKEN = /^[A-Za-z0-9-]{16,64}$/
 // 安装时文件名不超过 255 字节
 const MAX_PATH = 255
 const MAX_UNUSED_MODULES = 256
+// 可公开文件的 resources 和 matches 总数上限；三个验收扩展最多 48 个
+const MAX_ACCESSIBLE = 1000
+// 平台 WebResourceType 的值
+const LAST_KNOWN_TYPE = 20
+const MAIN_TYPES = [0, 19]
+// 子框架、object/embed、子框架预加载
+const SUB_TYPES = [1, 7, 20]
+const SCRIPT_TYPE = 3
 
 const PAGE_URL = /^(https?):\/\/(?:[^\/?#@\\]*@)?(\[[0-9a-f:.]+\]|[^\/?#:@\\\s]+)(?::(\d+))?(?:[\/?#]|$)/i
 // 声明里的路径只能是 /*，与 Chrome 一致
@@ -100,9 +110,25 @@ export function parseExtensionUrl(url: string): ExtensionUrl | undefined {
   return parsed
 }
 
+// 名字含不成对的代理字符时无法编码，返回空
 export function extensionUrl(id: string, path: string): string {
-  return EXTENSION_SCHEME + '://' + id + '/' +
-    path.split('/').map((part: string): string => encodeURIComponent(part)).join('/')
+  try {
+    return EXTENSION_SCHEME + '://' + id + '/' +
+      path.split('/').map((part: string): string => encodeURIComponent(part)).join('/')
+  } catch (error) {
+    return ''
+  }
+}
+
+// 只看资源类型：isMainFrame() 为 true 不能证明请求是主页面跳转。认不出的类型按限制最严的子框架处理
+export function requestKind(resourceType: number): RequestKind {
+  if (MAIN_TYPES.indexOf(resourceType) >= 0) {
+    return 'main'
+  }
+  if (SUB_TYPES.indexOf(resourceType) >= 0 || !(resourceType >= 0 && resourceType <= LAST_KNOWN_TYPE)) {
+    return 'sub'
+  }
+  return resourceType === SCRIPT_TYPE ? 'script' : 'other'
 }
 
 // 已安装、已启用；无痕网页还要打开该扩展的无痕开关
@@ -145,6 +171,11 @@ function pageOrigin(url: string): PageOrigin | undefined {
   return origin
 }
 
+// IP 地址没有子域名：*.0.0.1 不能匹配 127.0.0.1
+function isAddress(host: string): boolean {
+  return host.startsWith('[') || /(^|\.)(\d+|0x[0-9a-f]*)\.?$/.test(host)
+}
+
 function matchesSite(pattern: string, page: PageOrigin): boolean {
   if (pattern === ALL_URLS) {
     return true
@@ -160,7 +191,7 @@ function matchesSite(pattern: string, page: PageOrigin): boolean {
     return false
   }
   if (host.startsWith('*.')) {
-    return page.host === host.substring(2) || page.host.endsWith(host.substring(1))
+    return !isAddress(page.host) && (page.host === host.substring(2) || page.host.endsWith(host.substring(1)))
   }
   return host === '*' || host === page.host
 }
@@ -191,12 +222,25 @@ function matchesGlob(glob: string, path: string): boolean {
   return at === glob.length
 }
 
+function listLength(value: Object | undefined): number {
+  return Array.isArray(value) ? (value as Object[]).length : 0
+}
+
+function accessibleCount(entries: Object[]): number {
+  let count = 0
+  for (const value of entries) {
+    const entry = asObject(value)
+    count += entry === undefined ? 0 : listLength(entry['resources']) + listLength(entry['matches'])
+  }
+  return count
+}
+
 // pageUrl 所在的网页能否读取这个文件。只认 http、https 网页
 export function webAccessible(manifestJson: string, path: string, pageUrl: string): boolean {
   const page = pageOrigin(pageUrl)
   const manifest = parseObject(manifestJson)
   const entries: Object | undefined = manifest === undefined ? undefined : manifest['web_accessible_resources']
-  if (page === undefined || !Array.isArray(entries)) {
+  if (page === undefined || !Array.isArray(entries) || accessibleCount(entries as Object[]) > MAX_ACCESSIBLE) {
     return false
   }
   return (entries as Object[]).some((value: Object): boolean => {
@@ -208,25 +252,25 @@ export function webAccessible(manifestJson: string, path: string, pageUrl: strin
 }
 
 // 跳转请求的框架地址含义没有写明：可能是目标地址，也可能是被跳转的框架原来的地址，
-// 网页嵌入一个可公开的扩展页面就能借此冒充。所以跳转只在应用指定的网页组件里按扩展页面处理。
+// 网页嵌入一个可公开的扩展页面就能借此冒充。所以主页面只认应用自己发起的跳转；
+// 子框架在真机确认该地址就是发起者之前，一律不按扩展页面处理。
 function isOwnPage(url: ExtensionUrl, request: ResourceRequest): boolean {
-  if (request.navigation === 'main') {
-    return request.owner === url.id
+  if (request.kind === 'main') {
+    return request.expected
   }
-  const frame = parseExtensionUrl(request.frameUrl)
-  if (frame === undefined || frame.id !== url.id) {
-    return false
-  }
-  return request.navigation === '' || (request.owner === url.id && frame.path !== url.path)
+  return request.kind !== 'sub' && parseExtensionUrl(request.frameUrl)?.id === url.id
 }
 
 // 不检查扩展是否启用，先调用 isServed
 export function resourceAccess(url: ExtensionUrl, request: ResourceRequest, manifestJson: string): ResourceAccess {
-  // 来源明确是网页时，不管在哪个网页组件里都按网页处理
-  if (pageOrigin(request.frameUrl) !== undefined) {
-    return webAccessible(manifestJson, url.path, request.frameUrl) ? 'page' : ''
+  // 一次性模块地址只给脚本加载，避免用 fetch 读出口令；在 consume 之前判断，不会用掉它
+  if (url.token !== '' && request.kind !== 'script') {
+    return ''
   }
-  return isOwnPage(url, request) ? 'extension' : ''
+  if (isOwnPage(url, request)) {
+    return 'extension'
+  }
+  return webAccessible(manifestJson, url.path, request.frameUrl) ? 'page' : ''
 }
 
 export function contentType(path: string): string {
@@ -247,6 +291,37 @@ export function extensionPageCsp(manifestJson: string): string {
   return /^[\x20-\x7E]+$/.test(policy) ? policy + ', ' + MINIMUM_CSP : DEFAULT_CSP
 }
 
+function withoutHash(url: string): string {
+  const hash = url.indexOf('#')
+  return hash < 0 ? url : url.substring(0, hash)
+}
+
+// 应用要在网页组件的主页面打开扩展页面（后台、offscreen、弹窗、设置、引导页）时，先声明再加载：
+//   if (pages.expect(url)) { controller.loadUrl(url) }
+// url 要用 extensionUrl 生成，查询参数按网址规则编码，因为按整个地址（不含 # 部分）比较。
+// 只对下一次扩展地址的主页面跳转有效一次：重新加载、崩溃重建、tabs.update 都要再声明一次。
+// 加载失败、改去别的网页或组件销毁时调用 cancel，免得留给网页发起的跳转。每个网页组件单独一个实例。
+export class ExpectedPage {
+  private address: string = ''
+
+  // 不是扩展地址时返回 false，之前的声明也作废
+  expect(url: string): boolean {
+    this.address = parseExtensionUrl(url) === undefined ? '' : withoutHash(url)
+    return this.address !== ''
+  }
+
+  // 由资源服务调用；不管对不对得上，声明都用掉
+  take(url: string): boolean {
+    const matched = this.address !== '' && withoutHash(url) === this.address
+    this.address = ''
+    return matched
+  }
+
+  cancel(): void {
+    this.address = ''
+  }
+}
+
 // 一次性模块地址：import() 加载的脚本拿不到注入闭包里的 chrome，返回文件时在最前面加上 prologue 把它取出来。
 // prologue 含口令，所以每个地址只返回一次。每个网页组件单独一个实例，随组件丢弃。
 // issue 返回可直接 import() 的地址，不是包内脚本时返回空；consume 第一次返回 prologue，之后返回 undefined（应答 403）。
@@ -264,10 +339,14 @@ export class ModuleUrls {
     if (!EXTENSION_ID.test(id) || !isPackagePath(path) || contentType(path) !== 'text/javascript') {
       return ''
     }
+    const address = extensionUrl(id, path)
+    if (address === '') {
+      return ''
+    }
     const grant: ModuleGrant = { id: id, path: path, token: this.random(), prologue: prologue }
     // 只取地址不加载时会越积越多，丢掉最早的
     this.grants = this.grants.concat([grant]).slice(-MAX_UNUSED_MODULES)
-    return extensionUrl(id, path) + '?' + MODULE_KEY + '=' + grant.token
+    return address + '?' + MODULE_KEY + '=' + grant.token
   }
 
   consume(url: ExtensionUrl): string | undefined {
