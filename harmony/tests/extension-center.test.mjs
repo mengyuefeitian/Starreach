@@ -258,13 +258,99 @@ test('incognito is off unless switched on and removal is confirmed', async () =>
 
 test('the page asks before installing and survives being closed', () => {
   const page = source('components/extensions/ExtensionCenter.ets')
-  for (const text of ["'获取'", "'安装中…'", "'已安装'", "'检查更新'", "Button('取消')", "Button('安装')"]) {
+  for (const text of ["'获取'", "'安装中…'", "'已安装'", "'检查更新'"]) {
     assert.ok(page.includes(text), text)
   }
-  assert.match(page, /ForEach\(this\.asking\.lines/)
   assert.equal(page.match(/\.cleanUp\(\)/g).length, 1)
-  assert.match(page, /aboutToDisappear\(\): void \{\s*this\.shared\?\.queue\.detach\(/)
+  assert.equal(page.match(/InstallPrompt\(\{/g).length, 1)
+  const prompt = source('components/extensions/InstallPrompt.ets')
+  for (const text of ["Button('取消')", "Button('安装')"]) {
+    assert.ok(prompt.includes(text), text)
+  }
+  assert.match(prompt, /ForEach\(this\.asking\.lines/)
+  assert.match(prompt, /\.scrollBar\(BarState\.On\)/)
+  assert.match(prompt, /aboutToDisappear\(\): void \{\s*this\.shared\?\.queue\.detach\(this\.page\);\s*this\.mounted = false;/)
   // 页面销毁也会触发 onDisappear，不能在那里当作用户取消
-  assert.doesNotMatch(page.split('onDisappear:')[1].split('}')[0], /cancel/)
-  assert.match(page.split('onWillDismiss:')[1].split('onDisappear:')[0], /cancel/)
+  assert.doesNotMatch(prompt.split('onDisappear:')[1].split('}')[0], /cancel/)
+  assert.match(prompt.split('onWillDismiss:')[1].split('onDisappear:')[0], /cancel/)
+})
+
+test('an edge add-on page gives its id', async () => {
+  const { storeIdFromAddress } = await load('StoreSource')
+  const base = 'https://microsoftedge.microsoft.com'
+  for (const address of [
+    `${base}/addons/detail/dark-reader/${OTHER}`,
+    `${base}/addons/detail/${OTHER}`,
+    `${base}/addons/detail/dark-reader/${OTHER}/`,
+    `${base}/addons/detail/dark-reader/${OTHER}?hl=zh-CN&gl=US`,
+    `${base}/addons/detail/dark-reader/${OTHER}#reviews`,
+    `${base}/addons/detail/%E6%B2%89%E6%B5%B8/${OTHER}`,
+    `${base}/zh-cn/addons/detail/dark-reader/${OTHER}`,
+    `${base}/addons/detail/zh-CN/dark-reader/${OTHER}`,
+    `${base}:443/addons/detail/dark-reader/${OTHER}`,
+    `  ${base}/addons/detail/dark-reader/${OTHER}\n`,
+  ]) {
+    assert.equal(storeIdFromAddress(address), OTHER, address)
+  }
+})
+
+test('other sites and look-alike hosts give nothing', async () => {
+  const { storeIdFromAddress } = await load('StoreSource')
+  const host = 'microsoftedge.microsoft.com'
+  const path = `/addons/detail/dark-reader/${OTHER}`
+  for (const address of [
+    '',
+    `http://${host}${path}`,
+    `https://${host}.evil.test${path}`,
+    `https://evil.test/${host}${path}`,
+    `https://evil.test/?u=https://${host}${path}`,
+    `https://${host}@evil.test${path}`,
+    `https://user@${host}${path}`,
+    `https://${host}:8443${path}`,
+    `https://${host}\\@evil.test${path}`,
+    `https://microsoftedgeXmicrosoft.com${path}`,
+    `https://${host}/addons/search/${OTHER}`,
+    `https://${host}/addons/detail/dark-reader`,
+    `https://${host}/addons/detail/dark-reader?id=${OTHER}`,
+    `https://${host}/addons/detail/dark-reader#/${OTHER}`,
+    `https://${host}/addons/detail/dark-reader/${OTHER.slice(1)}`,
+    `https://${host}/addons/detail/dark-reader/${OTHER}a`,
+    `https://${host}/addons/detail/dark-reader/${OTHER.slice(1)}z`,
+    `https://${host}${path}/reviews`,
+    `view-source:https://${host}${path}`,
+  ]) {
+    assert.equal(storeIdFromAddress(address), '', address)
+  }
+})
+
+test('the install bar shows only on store pages in debug builds', () => {
+  const browser = source('components/Browser.ets')
+  assert.equal(browser.match(/StoreInstallBar\(\{/g).length, 1)
+  // 确认框的宿主在整个网页界面都在，和扩展页面不会同时挂载
+  assert.match(browser, /if \(BuildProfile\.DEBUG && this\.screen === 'web'\) \{\s*StoreInstallBar\(\{/)
+  const call = browser.split('StoreInstallBar({')[1].split('});')[0]
+  assert.match(call, /address: this\.pageAddress\(\)/)
+  for (const condition of ['this.fullscreenTab === 0', '!this.panel', '!this.selected().error',
+    '!this.selected().blockedThreatUrl', '!this.keyboardVisible', '!this.externalLinkVisible()']) {
+    assert.ok(call.includes(condition), condition)
+  }
+  // 站内跳转不触发页面开始事件，要问内核当前地址
+  assert.match(browser.split('private pageAddress(): string {')[1].split('\n  }')[0], /controller\.getUrl\(\)/)
+  const bar = source('components/extensions/StoreInstallBar.ets')
+  assert.match(bar, /if \(this\.barVisible && storeIdFromAddress\(this\.address\) !== ''\)/)
+  for (const text of ["'安装到星域'", "'安装中…'", "'已安装'"]) {
+    assert.ok(bar.includes(text), text)
+  }
+  assert.match(bar, /@Prop @Watch\('refresh'\) address/)
+  assert.match(bar, /\.enabled\(!this\.installed && !this\.busy\)/)
+  assert.match(bar, /queue\.start\(/)
+  assert.match(bar, /InstallPrompt\(\{/)
+})
+
+test('a pasted store link goes through the same confirmation', () => {
+  const page = source('components/extensions/ExtensionCenter.ets')
+  assert.ok(page.includes("'粘贴商店链接安装'"))
+  const install = page.split('private installLink(')[1].split('\n  }')[0]
+  assert.match(install, /storeIdFromAddress\(this\.link\)/)
+  assert.match(install, /isInstalled\(id\)[\s\S]*this\.start\(id\)/)
 })

@@ -1,5 +1,6 @@
 import BuildProfile from 'BuildProfile';
 import { ExtensionCenter } from './extensions/ExtensionCenter';
+import { StoreInstallBar } from './extensions/StoreInstallBar';
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
 import { PasswordEvents, PasswordLayer, FieldAnchor } from './PasswordLayer';
 import { needsModeNotice, originOf, PageRef, parseSaveMode, Field } from '../model/PasswordPolicy';
@@ -437,6 +438,16 @@ export struct Browser {
 
   private selected(): BrowserTab {
     return this.tabs.find(tab => tab.id === this.active) ?? this.tabs[0];
+  }
+
+  // 商店是单页应用，站内跳转不会更新 tab.address，直接问内核
+  private pageAddress(): string {
+    const tab = this.selected();
+    try {
+      return tab.controller.getUrl();
+    } catch {
+      return tab.address;
+    }
   }
 
   private toast(message: string): void {
@@ -3471,7 +3482,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.22',
+              detail: '1.10.23',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3735,7 +3746,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.10.22',
+              detail: '1.10.23',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4718,7 +4729,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.10.22')
+            Text('版本 1.10.23')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5845,7 +5856,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.10.22',
+          detail: '1.10.23',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6259,6 +6270,16 @@ export struct Browser {
             .enabled(!(this.chromeHidden && !this.selected().error))
             .accessibilityLevel(this.panel || this.bookmarkPickerTarget || (this.chromeHidden && !this.selected().error) ? 'no-hide-descendants' : 'auto');
         }
+      }
+      if (BuildProfile.DEBUG && this.screen === 'web') {
+        StoreInstallBar({
+          palette: this.palette(),
+          address: this.pageAddress(),
+          barVisible: this.fullscreenTab === 0 && !this.panel && !this.selected().error &&
+            !this.selected().blockedThreatUrl && !this.keyboardVisible && !this.externalLinkVisible(),
+          bottomGap: this.wide ? 24 : WEB_TOOLBAR_MARGIN + WEB_TOOLBAR_HEIGHT + 12,
+          onToast: (text: string) => this.toast(text)
+        });
       }
       if (this.externalLinkVisible()) {
         this.externalAppPrompt();

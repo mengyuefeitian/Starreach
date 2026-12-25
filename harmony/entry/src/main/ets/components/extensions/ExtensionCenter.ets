@@ -1,13 +1,13 @@
 import { common } from '@kit.AbilityKit';
 import { fileUri } from '@kit.CoreFileKit';
-import { AccessQuestion, QueuePage } from '../../model/extensions/InstallQueue';
 import { InstalledExtension } from '../../model/extensions/Registry';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
-import { catalog, CatalogEntry } from '../../model/extensions/StoreSource';
+import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
 import { Palette } from '../../model/Theme';
 import { VaultRow } from '../VaultRow';
+import { InstallPrompt } from './InstallPrompt';
 
-/** 扩展中心：已安装的扩展、推荐列表和安装前的权限确认。 */
+/** 扩展中心：已安装的扩展、推荐列表和商店链接安装。 */
 @Component
 export struct ExtensionCenter {
   @Prop palette: Palette;
@@ -18,16 +18,10 @@ export struct ExtensionCenter {
   @State private unreadable: boolean = false;
   // 列表内容不变也要重画时加一：安装进度变化，或开关没有存进去要拨回原位
   @State private revision: number = 0;
-  @State private asking: AccessQuestion | undefined = undefined;
-  @State private sheetOpen: boolean = false;
+  @State private link: string = '';
+  // 粘贴的链接对应扩展的状态，同时是按钮文字
+  @State private linkState: string = '安装';
   private shared?: SharedExtensions;
-  // 页面挂上之前打不开确认框
-  private mounted: boolean = false;
-  private readonly page: QueuePage = {
-    changed: (): void => this.refresh(),
-    notice: (text: string): void => this.onToast(text)
-  };
-
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!context) {
@@ -36,15 +30,9 @@ export struct ExtensionCenter {
     }
     const shared = sharedExtensions(context);
     this.shared = shared;
-    shared.queue.attach(this.page);
     this.refresh();
     // 清理会恢复上次中断的更新，列表可能随之变化
     void shared.installer.cleanUp().then(() => this.refresh());
-  }
-
-  // 只断开显示：安装和待确认的权限留在队列里，重新打开时接着处理
-  aboutToDisappear(): void {
-    this.shared?.queue.detach(this.page);
   }
 
   private refresh(): void {
@@ -52,15 +40,7 @@ export struct ExtensionCenter {
     this.unreadable = list === undefined;
     this.installed = list ?? [];
     this.revision++;
-    this.askNext();
-  }
-
-  // 上一个确认框完全关闭后才换下一个，免得连点时误装没看过的扩展
-  private askNext(): void {
-    if (this.mounted && this.asking === undefined) {
-      this.asking = this.shared?.queue.next();
-      this.sheetOpen = this.asking !== undefined;
-    }
+    this.updateLink();
   }
 
   private isBusy(id: string): boolean {
@@ -73,6 +53,20 @@ export struct ExtensionCenter {
 
   private start(id: string): void {
     void this.shared?.queue.start(id);
+  }
+
+  private updateLink(): void {
+    const id = storeIdFromAddress(this.link);
+    this.linkState = this.isInstalled(id) ? '已安装' : this.isBusy(id) ? '安装中…' : '安装';
+  }
+
+  private installLink(): void {
+    const id = storeIdFromAddress(this.link);
+    if (id === '') {
+      this.onToast('请粘贴 Edge 商店的扩展详情页链接');
+    } else if (!this.isInstalled(id)) {
+      this.start(id);
+    }
   }
 
   private setSwitch(id: string, key: 'enabled' | 'incognito', value: boolean): void {
@@ -170,40 +164,34 @@ export struct ExtensionCenter {
   }
 
   @Builder
-  private accessSheet() {
-    Column({ space: 14 }) {
-      if (this.asking) {
-        Text(this.asking.name).width('100%').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette.text);
-        Text('版本 ' + this.asking.version + (this.asking.update ? ' · 新版本需要更多权限' : ''))
-          .width('100%').fontSize(13).fontColor(this.palette.secondary);
-        Scroll() {
-          Column({ space: 10 }) {
-            if (this.asking.lines.length === 0) {
-              Text('没有申请特殊权限').width('100%').fontSize(15).fontColor(this.palette.text);
-            }
-            ForEach(this.asking.lines, (line: string) => {
-              Text(line).width('100%').fontSize(15).lineHeight(22).fontColor(this.palette.text);
-            }, (line: string) => line);
-          }.width('100%').padding(14);
-        }.width('100%').constraintSize({ maxHeight: 280 }).borderRadius(16).backgroundColor(this.palette.surface)
-        .edgeEffect(EdgeEffect.Spring);
-        Row({ space: 12 }) {
-          Button('取消').layoutWeight(1).height(46).fontColor(this.palette.text).backgroundColor(this.palette.selected)
-            .onClick(() => this.answer(false));
-          Button('安装').layoutWeight(1).height(46).fontColor(Color.White).backgroundColor('#376BF0')
-            .onClick(() => this.answer(true));
-        }.width('100%');
-      }
-    }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 24 });
-  }
-
-  private answer(accepted: boolean): void {
-    const id = this.asking?.id ?? '';
-    void (accepted ? this.shared?.queue.confirm(id) : this.shared?.queue.cancel(id));
-    this.sheetOpen = false;
+  private linkCard() {
+    Row({ space: 10 }) {
+      TextInput({ placeholder: '粘贴商店链接安装', text: this.link }).height(40).fontSize(14).layoutWeight(1)
+        .fontColor(this.palette.text).placeholderColor(this.palette.secondary).type(InputType.URL)
+        .onChange((value: string) => {
+          this.link = value;
+          this.updateLink();
+        });
+      Button(this.linkState).height(34).fontSize(13).fontColor(this.palette.accent)
+        .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF')
+        .enabled(this.link !== '' && this.linkState === '安装').onClick(() => this.installLink());
+    }.width('100%').padding(10).borderRadius(20).backgroundColor(this.palette.surface)
+    .border({ width: 0.5, color: this.cardBorder() });
   }
 
   build() {
+    Stack() {
+      InstallPrompt({
+        palette: this.palette,
+        onToast: (text: string) => this.onToast(text),
+        onChanged: () => this.refresh()
+      });
+      this.pageBody();
+    }.width('100%').height('100%');
+  }
+
+  @Builder
+  private pageBody() {
     Scroll() {
       Column({ space: 12 }) {
         this.heading('已安装');
@@ -217,25 +205,9 @@ export struct ExtensionCenter {
         }, (item: InstalledExtension) => item.id + ':' + this.dark + ':' + this.revision);
         this.heading('推荐');
         this.catalogCard();
+        this.linkCard();
       }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 16 });
     }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
-    .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top)
-    .onAppear(() => {
-      this.mounted = true;
-      this.askNext();
-    })
-    .bindSheet($$this.sheetOpen, this.accessSheet(), {
-      title: { title: '扩展权限' }, height: SheetSize.FIT_CONTENT, backgroundColor: this.palette.background,
-      // 用户下滑、点遮罩、按返回或点关闭，都算取消
-      onWillDismiss: (action: DismissSheetAction) => {
-        void this.shared?.queue.cancel(this.asking?.id ?? '');
-        action.dismiss();
-      },
-      onDisappear: () => {
-        this.sheetOpen = false;
-        this.asking = undefined;
-        this.askNext();
-      }
-    });
+    .width('100%').height('100%').scrollBar(BarState.Off).align(Alignment.Top);
   }
 }
