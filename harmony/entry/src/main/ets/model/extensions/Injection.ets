@@ -8,7 +8,8 @@
 // - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
-// - moduleName、modulePassword 由原生侧为每次握手随机生成（字母开头的字母、数字、下划线），
+// - moduleName、modulePassword 由原生侧为每次握手随机生成（前者为字母、数字、下划线，不以数字开头；
+//   后者为 16 到 64 个字母、数字、下划线、连字符），
 //   并用 modulePrologue 生成一次性模块地址的开头一行，见 Resources.ets 的 ModuleUrls。
 //
 // 已知限制：
@@ -19,6 +20,7 @@
 // - 非严格模式的函数直接调用时 this 是网页真正的 window，this.x = 1 会写到网页；window.f = 函数之后直接调用 f()，this 不等于 window。
 // - 需要真正 window 的原生接口不接受代理，例如 new MouseEvent('click', { view: window })。
 // - document.defaultView、event.view 和主页面里的 event.source 是真正的 window，与 window 比较为 false；window.onxxx = f 只存在扩展这边，不会触发，要用 addEventListener。
+// - 直接写 eval(...) 时变量留在扩展里；window.eval(...) 和 new Function 在网页的全局环境执行，声明的变量会留在网页上。
 // - MAIN 脚本的顶层 var 和 function 不会成为网页的全局变量。
 // - 样式用 adoptedStyleSheets，不受网页 CSP 限制；网页可以移除它，@import 不生效，
 //   相对地址按网页地址解析，__MSG_@@extension_id__ 不替换。
@@ -56,7 +58,7 @@ const apply = Reflect.apply, getValue = Reflect.get, setValue = Reflect.set, def
 const describe = Reflect.getOwnPropertyDescriptor, keysOf = Reflect.ownKeys, protoOf = Reflect.getPrototypeOf, remove = Reflect.deleteProperty;
 const unscopables = Symbol.unscopables, Proxy0 = Proxy, listen = W.addEventListener, unlisten = W.removeEventListener;
 const hasOwn = Object.prototype.hasOwnProperty, isEnumerable = Object.prototype.propertyIsEnumerable, valueOf0 = Object.prototype.valueOf;
-const later = W.setTimeout, output = console, error = console.error;
+const eval0 = W.eval, later = W.setTimeout, output = console, error = console.error;
 const wrapped = new WeakMap(), getWrapped = wrapped.get, setWrapped = wrapped.set;
 const report = e => { try { apply(error, output, ['[extension]', e]) } catch {} };
 
@@ -103,7 +105,8 @@ const createScope = chrome => {
   const read = k => {
     const v = W[k];
     if (v === W) return G;
-    if (typeof v !== 'function') return v;
+    // eval 包上一层就变成全局执行，变量会漏到网页
+    if (typeof v !== 'function' || v === eval0) return v;
     const isClass = typeof k === 'string' && k[0] >= 'A' && k[0] <= 'Z' && 'prototype' in v;
     return isClass && (!(k in callable) || callable[k] === v) ? v : wrap(v);
   };
@@ -162,7 +165,7 @@ const run = phase => {
   }
 };
 const finish = () => { run('document_end'); apply(later, W, [() => run('document_idle'), 0]) };
-return {
+const api = {
   __proto__: null,
   on: i => active[i] && (rules[i].main || ready),
   add: (i, file) => { files[i] = file },
@@ -186,6 +189,7 @@ return {
     apply(listen, W, ['DOMContentLoaded', loaded, true]);
   }
 };
+return content => { apply(content, api, []) };
 }`
 
 function toRule(source: InjectionSource): Rule {
@@ -213,7 +217,9 @@ function body(files: string[]): string {
 }
 
 // 扩展文件里多写几个括号就能跳出外层函数，在没声明的网页上运行。所以每个条目放进一个标签带密钥的代码块，
-// 末尾有 break：跳出代码块后标签不存在，整段脚本成为语法错误，什么都不运行。末尾不能出现 */ 或反引号。
+// 末尾有 break：跳出代码块后标签不存在，整段脚本成为语法错误，什么都不运行。
+// 文件也可以用 /* 或反引号吞掉后面的内容，所以最后一个文件之后只能有这里的固定文字，不能有 */、引号或反引号，
+// 也不能有样式、匹配规则和垫片：它们可能含有闭合注释的文字。
 function gated(source: InjectionSource, index: number, key: string): string {
   if (source.js.length === 0) {
     return ''
@@ -232,8 +238,8 @@ export function buildInjection(scripts: InjectionSource[], shim: string, key: st
     return ''
   }
   const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, key)).join('')
-  return '(function(){\n' + files + 'this.start();}).call((' + CORE + ')(' + JSON.stringify(key) + ',' +
-    JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source))) + ',(' + shim + '\n)));'
+  const rules = JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source)))
+  return '(' + CORE + ')(' + JSON.stringify(key) + ',' + rules + ',(' + shim + '\n))(function(){\n' + files + 'this.start();});'
 }
 
 // 加在一次性模块开头的一行，交给 ModuleUrls.issue。参数不合格时返回空，此时不要发出地址

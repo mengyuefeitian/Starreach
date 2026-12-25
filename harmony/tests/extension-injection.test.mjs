@@ -162,7 +162,7 @@ test('entries that cannot be honoured are dropped, others stay', async () => {
   const good = { matches: ['<all_urls>'], js: ['ok.js'] }
   for (const bad of [null, [], 'x', { js: ['a.js'] }, { ...good, matches: [] }, { ...good, matches: 'x' }, { ...good, matches: ['nope'] },
     { ...good, js: ['../a.js'] }, { ...good, js: [1] }, { ...good, js: 'a.js' }, { ...good, css: ['a/../b.css'] }, { matches: good.matches },
-    { ...good, exclude_matches: ['nope'] }, { ...good, exclude_matches: ['*://例子.com/*'] }, { ...good, exclude_matches: 'x' }, { ...good, exclude_matches: [1] },
+    { ...good, exclude_matches: ['nope'] }, { ...good, exclude_matches: ['htps://bank.com/*'] }, { ...good, exclude_matches: ['bank:80/*'] }, { ...good, exclude_matches: ['*://例子.com/*'] }, { ...good, exclude_matches: 'x' }, { ...good, exclude_matches: [1] },
     { ...good, exclude_globs: ['*a?b'] }, { ...good, include_globs: ['a\\*'] }, { ...good, exclude_globs: 1 },
     { ...good, run_at: 'later' }, { ...good, all_frames: 1 }, { ...good, world: 'USER_SCRIPT' }]) {
     const scripts = await parsed(bad, good)
@@ -171,6 +171,13 @@ test('entries that cannot be honoured are dropped, others stay', async () => {
   const { contentScripts } = await loadFile('MatchPattern')
   for (const text of ['', '{', 'null', '[]', '{}', '{"content_scripts":{}}']) {
     assert.deepEqual(contentScripts(text), [], text)
+  }
+})
+
+test('known schemes that never run here do not invalidate an entry', async () => {
+  for (const pattern of ['file:///*', 'ftp://a.com/*', 'chrome-extension://*/*', 'chrome://*/*', 'ws://a.com/*', 'wss://*/*']) {
+    const [script] = await parsed({ ...ALL, js: ['a.js'], exclude_matches: [pattern] })
+    assert.equal(script?.excludeMatches[0].scheme, '', pattern)
   }
 })
 
@@ -370,6 +377,43 @@ test('a file cannot close the wrapper to run on pages it did not declare', async
       assert.deepEqual(list(page.run('seen')), [], js.join(' + '))
     }
   }
+})
+
+// 文件以 /* 结尾时，后面任何由扩展决定的内容或垫片注释都能把它闭合
+test('a file cannot escape with the help of styles, globs, patterns or shim comments', async () => {
+  const oneLine = '(key => { boots.push(key); return { chrome: { runtime: {} } } })'
+  const commented = '(function (key) {\n  /* save natives */\n  boots.push(key)\n  return { chrome: {} }\n})'
+  const never = { ...ALL, matches: ['https://only.example/*'] }
+  const outs = ['}}});}}); seen.push("evil"); /*', '}}});}}); seen.push("evil"); ((((function(key){ /*', '}}});}});}); seen.push("evil"); /*',
+    '}}});}}); seen.push("evil"); `', '}}});}); seen.push("evil"); /*', '}}});}); seen.push("evil"); (function(){ /*']
+  for (const out of outs) {
+    for (const open_ of ['*/ ((((function(key){ //', '*/ (((0 //', '*/ seen.push(1); ((((function(key){ //', '*/ (function(){ //', '` ((((function(key){ //']) {
+      for (const extra of [{}, { css: [open_] }, { exclude_globs: [open_] }, { include_globs: [open_] },
+        { matches: ['https://only.example/' + open_] }, { exclude_matches: ['https://only.example/' + open_] }]) {
+        for (const shim of [SHIM, oneLine, commented]) {
+          const page = open()
+          try {
+            page.run(await build([{ ...never, js: [out], ...extra }], shim))
+          } catch (error) {
+            assert.equal(error.name, 'SyntaxError')
+          }
+          assert.deepEqual(list(page.run('seen')), [], JSON.stringify([out, extra]))
+        }
+      }
+    }
+  }
+})
+
+test('only fixed text without comment ends or quotes follows the last file', async () => {
+  const code = await build([{ ...ALL, js: ['LAST_FILE'], css: ['CSS_TEXT'], exclude_globs: ['GLOB_TEXT'] }])
+  const tail = code.substring(code.indexOf('LAST_FILE') + 'LAST_FILE'.length)
+  assert.match(tail, /^\n[}); \nA-Za-z0-9_.:({]*$/)
+  assert.doesNotMatch(tail, /CSS_TEXT|GLOB_TEXT|boots/)
+})
+
+test('direct eval keeps its variables in the extension', async () => {
+  const page = await inject([isolated('eval("var local = 1; seen.push(typeof local, chrome.runtime.id)"); seen.push(typeof local)')])
+  assert.deepEqual(list(page.run('[seen, errors, typeof local]')), [['number', 'ext', 'number'], [], 'undefined'])
 })
 
 test('styles are added at document start whatever run_at says', async () => {

@@ -38,8 +38,8 @@ interface PageAddress {
 
 const ALL_URLS = '<all_urls>'
 const WEB_PATTERN = /^(\*|https?):\/\/(\*|(?:\*\.)?[a-z0-9_-][a-z0-9_.-]*|\[[0-9a-f:.]+\])(?::(\d{1,5}|\*))?(\/.*)$/i
-// file、ftp、chrome-extension 等：合法，但星域不在这些页面运行扩展
-const OTHER_PATTERN = /^(?!https?:)[a-z][a-z0-9+.-]*:/i
+// Chrome 认识、但星域不在其中运行扩展的协议。其他协议多半是写错了，按无效处理：写错的排除规则不能当作没有
+const OTHER_PATTERN = /^(?:file|filesystem|ftp|ws|wss|data|chrome|chrome-extension|chrome-search|chrome-untrusted|devtools|edge):\/\//i
 const WEB_URL = /^(https?):\/\/(?:[^\/?#@]*@)?(\[[0-9a-f:.]+\]|[a-z0-9_.-]+)(?::(\d+))?([\/?][^#]*)?(?:#.*)?$/i
 const MAX_PORT = 65535
 // 与 Resources.ets 的包内路径规则相同
