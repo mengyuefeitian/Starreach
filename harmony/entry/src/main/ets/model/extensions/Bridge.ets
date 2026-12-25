@@ -3,7 +3,7 @@
 // 网页有敌意：它能直接调用桥，也可能拿到本页的密钥和令牌。所以扩展 ID、标签页和来源只取自原生侧保存的会话，
 // 不取自消息；页面脚本能用的方法只有 PAGE_METHODS。
 //
-// 平台侧（每个网页组件注册一个对象，与密码桥分开命名）只做转发，三个方法的第一行都必须同步调用
+// 平台侧（每个网页组件注册一个名为 EXTENSION_BRIDGE 的对象，与密码桥分开）只做转发，三个方法的第一行都必须同步调用
 // controller.getLastJavascriptProxyCallingFrameUrl()，不能放在 await 或回调之后，取不到就传空：
 //   open(key, deliver)                 同步   → Bridge.open
 //   moduleUrl(token, path)             同步   → Bridge.moduleUrl
@@ -20,6 +20,7 @@
 //   closeIncognito(id)                 关闭扩展的无痕开关时，只结束无痕网页里的会话
 //
 // 传输格式。应答是一段文本：第一行为 JSON，换行之后全部是数据，数据不再转义：
+//   （垫片见 rawfile/extension/shim.js，startData 的内容见 ShimData.ets，其余方法的参数见 NativeHandlers.ets）
 //   call 的应答  {"ok":true|false,"code":"","error":""}\n<数据>
 //   open 的应答  {"ok":true,"token","caller","extensionId","documentId","moduleName","modulePassword"}\n<startData 的内容>
 //                失败为空字符串
@@ -35,7 +36,7 @@
 //   {"type":"connect","port","name","sender"}
 //   {"type":"port","port","ref"?}            data 为消息
 //   {"type":"disconnect","port","ref"?}
-//   {"type":"event","event"}                 data 为事件参数
+//   {"type":"event","event"}                 data 为事件参数的 JSON 数组；storage.onChanged 例外，见 StorageArea.ets
 //   {"type":其他,"id"}                       由 Router.push 发出，例如代发请求的分块
 // ref 是连接发起方自己编的整数，只发还给它：port 事件可能早于 runtime.connect 的应答到达，用 ref 对应。
 //
@@ -145,6 +146,9 @@ interface OutcomeHead {
   code: OutcomeCode
   error: string
 }
+
+// 网页里看到的名字，垫片里写的是同一个
+export const EXTENSION_BRIDGE = 'starreachExtension'
 
 const MAX_DATA = 4 * 1024 * 1024
 const MAX_ARGS = 8 * 1024

@@ -7,6 +7,7 @@
 // - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, modulePassword }。
 // - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
+// - 第二个参数 kind 只有 buildPageShim 使用。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
 // - moduleName、modulePassword 由原生侧为每次握手随机生成（前者为字母、数字、下划线，不以数字开头；
 //   后者为 16 到 64 个字母、数字、下划线、连字符），
@@ -240,6 +241,16 @@ export function buildInjection(scripts: InjectionSource[], shim: string, key: st
   const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, key)).join('')
   const rules = JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source)))
   return '(' + CORE + ')(' + JSON.stringify(key) + ',' + rules + ',(' + shim + '\n))(function(){\n' + files + 'this.start();});'
+}
+
+// 扩展自己的页面和后台用的脚本，要在扩展的任何脚本之前运行一次。内容自带密钥，两种装法任选：
+// - 用 runJavaScriptOnDocumentStart 注入。扩展页面的 CSP 不允许内联脚本，但不限制这种注入。
+// - 作为页面的第一个 <script src> 普通脚本。只能应答给 resourceAccess 为 extension 的请求，不能让网页读到。
+// 只有应用用 ExpectedPage 打开的扩展页面能握手成功，其他地方运行它没有作用。系统自带的 window.chrome 可以赋值替换。
+// kind 为 offscreen 时只有 runtime，其余情况传空。密钥格式不对时返回空。
+export function buildPageShim(shim: string, key: string, kind: '' | 'offscreen'): string {
+  return SECRET.test(key) ?
+    '{const made=(' + shim + '\n)("' + key + '","' + kind + '");if(made)window.chrome=made.chrome}' : ''
 }
 
 // 加在一次性模块开头的一行，交给 ModuleUrls.issue。参数不合格时返回空，此时不要发出地址

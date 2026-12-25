@@ -4,6 +4,7 @@ import { webview } from '@kit.ArkWeb';
 import { zlib } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
+import { extensionStorage } from './ExtensionStoragePlatform';
 import { ExtensionStore } from './ExtensionStore';
 import {
   InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, NO_SPACE, planRecovery, replaceInstalled,
@@ -13,6 +14,7 @@ import { defaultLocale, ExtensionInfo, ManifestResult, readManifest } from './Ma
 import { CHUNK_BYTES, logFailure, MAX_PACKAGE_BYTES } from './PackagePlatform';
 import { isUnpackedTask, verifyPackageTask } from './PackageTasksPlatform';
 import { InstalledExtension, upsert, without } from './Registry';
+import { ExtensionStorage } from './StorageArea';
 import { downloadAddress } from './StoreSource';
 
 const STAGING = '.staging';
@@ -79,10 +81,12 @@ async function writePackage(path: string, content: ArrayBuffer): Promise<void> {
 export class ExtensionInstaller implements InstallSteps {
   private readonly root: string;
   private readonly store: ExtensionStore;
+  private readonly storage: ExtensionStorage;
 
   constructor(context: common.UIAbilityContext) {
     this.root = context.filesDir + '/extensions';
     this.store = new ExtensionStore(context);
+    this.storage = extensionStorage(context);
   }
 
   async download(id: string): Promise<string> {
@@ -158,7 +162,11 @@ export class ExtensionInstaller implements InstallSteps {
     if (!isExtensionId(id)) {
       return false;
     }
-    return replaceInstalled(folder, this.installedPath(id), this.filesFor((): boolean => this.saveInfo(id, info)));
+    const done = replaceInstalled(folder, this.installedPath(id), this.filesFor((): boolean => this.saveInfo(id, info)));
+    if (done) {
+      this.storage.installed(id);
+    }
+    return done;
   }
 
   async discard(paths: string[]): Promise<void> {
@@ -169,12 +177,13 @@ export class ExtensionInstaller implements InstallSteps {
     }
   }
 
-  // 先存登记表再移走文件；没存成功时什么都不删，返回 false
+  // 先存登记表再删掉存储数据和文件；没存成功时什么都不删，返回 false
   async remove(id: string): Promise<boolean> {
     const list = isExtensionId(id) ? this.store.readable() : undefined;
     if (list === undefined || !this.store.write(without(list, id), id)) {
       return false;
     }
+    this.storage.remove(id);
     const target = this.installedPath(id);
     // 先移备份：中途被杀时，剩下的只会是登记表里没有的正式目录
     for (const path of [target + BACKUP_SUFFIX, target]) {

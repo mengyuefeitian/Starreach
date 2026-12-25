@@ -1,0 +1,813 @@
+// 扩展看到的 chrome 对象。同一份源码用于网页里的页面脚本和扩展自己的页面，约定见 Injection.ets，
+// 传输格式见 Bridge.ets，各方法的参数见 NativeHandlers.ets，存储的格式见 StorageArea.ets。
+//
+// - 网页里：由 buildInjection 放进注入脚本，调用方是 page，只有 runtime、storage、i18n。
+// - 扩展页面和后台：由 buildPageShim 生成一段可直接运行的脚本，调用方是 extension，接口齐全。
+//   kind 为 offscreen 时只有 runtime，与 Chrome 相同。
+//
+// 网页有敌意，而且握手之后随时会改写内置函数，所以：
+// - 只用开头保存的函数和语法本身，不调用原型上的方法，不用 for...of、数组解构和展开；内部的表都没有原型。
+// - 密钥和令牌只作为原生方法的直接参数，不放进任何对象、Promise 或错误信息。
+// - 推送的内容认不出时忽略，任何情况都不向原生侧抛错，否则会话会被结束。
+//
+// 已知限制：
+// - 网页给 Object、Array 的原型加了 toJSON 时（旧版 Prototype.js），消息和存储的内容会被它改变。
+// - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 总是返回“无法识别”。
+// - 监听者返回 Promise 时，得到的值作为回复，undefined 按不回复处理；Chrome 144 不看返回的 Promise。
+(function (key, kind) {
+  'use strict'
+  const W = window
+  const bridge = W.starreachExtension
+  if (!bridge) return undefined
+  const openNative = bridge.open, moduleUrlNative = bridge.moduleUrl, callNative = bridge.call
+  const apply = Reflect.apply, define = Reflect.defineProperty
+  const parse = JSON.parse, stringify = JSON.stringify
+  const keysOf = Object.keys, isArray = Array.isArray, isInteger = Number.isSafeInteger
+  const Promise0 = Promise, then = Promise.prototype.then, Error0 = Error, TypeError0 = TypeError, String0 = String
+  const sliceText = String.prototype.slice, findText = String.prototype.indexOf
+  const output = console, logError = console.error
+  const listen = W.addEventListener
+
+  const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
+  const CLOSED = 'The message port closed before a response was received.'
+  const INVALIDATED = 'Extension context invalidated.'
+  // 有监听者但都不回复：回调写法要有 lastError，Promise 写法得到 undefined
+  const NONE = { __proto__: null }
+
+  const report = error => { try { apply(logError, output, ['[extension]', error]) } catch {} }
+  const slice = (text, from, to) => apply(sliceText, text, [from, to])
+  const find = (text, part) => apply(findText, text, [part])
+  // 用定义而不是赋值：网页可能在原型上装了 setter，名字也可能是 __proto__
+  const put = (target, name, value) =>
+    define(target, name, { __proto__: null, value, writable: true, enumerable: true, configurable: true })
+  const list = () => ({ __proto__: null, length: 0 })
+  const append = (items, item) => { items[items.length] = item; items.length++ }
+  const without = (items, item) => {
+    const rest = list()
+    for (let i = 0; i < items.length; i++) if (items[i] !== item) append(rest, items[i])
+    return rest
+  }
+  const isObject = value => typeof value === 'object' && value !== null
+
+  // undefined 用空文本表示，JSON 文本不会是空的
+  const encode = value => {
+    const text = stringify(value)
+    return text === undefined ? '' : text
+  }
+  const decode = text => text === '' ? undefined : parse(text)
+  const jsonList = names => {
+    let text = ''
+    for (let i = 0; i < names.length; i++) text += (i === 0 ? '' : ',') + stringify(names[i])
+    return '[' + text + ']'
+  }
+
+  // ---- 会话 ----
+  let token = ''
+  let moduleName = '', modulePassword = ''
+
+  const handshake = () => {
+    const text = apply(openNative, bridge, [key, deliver])
+    if (typeof text !== 'string' || text === '') return undefined
+    const cut = find(text, '\n')
+    const head = parse(slice(text, 0, cut))
+    if (head.ok !== true || typeof head.token !== 'string') return undefined
+    token = head.token
+    moduleName = head.moduleName
+    modulePassword = head.modulePassword
+    return { __proto__: null, head, data: slice(text, cut + 1) }
+  }
+
+  // 得到 { ok, code, error, data }，没有原型：Promise 会读取结果的 then
+  const readOutcome = text => {
+    const cut = find(text, '\n')
+    const head = parse(slice(text, 0, cut))
+    return { __proto__: null, ok: head.ok === true, code: head.code, error: head.error, data: slice(text, cut + 1) }
+  }
+  const ask = (method, args, data) => new Promise0((resolve, reject) => {
+    if (token === '') {
+      resolve({ __proto__: null, ok: false, code: 'session', error: INVALIDATED, data: '' })
+      return
+    }
+    apply(then, apply(callNative, bridge, [token, method, stringify(args), data]), [text => {
+      try { resolve(readOutcome(text)) } catch (error) { reject(error) }
+    }, reject])
+  })
+  // 不关心结果的调用
+  const tell = (method, args, data = '') => { apply(then, ask(method, args, data), [undefined, () => {}]) }
+  const data = outcome => {
+    if (!outcome.ok) throw new Error0(outcome.error)
+    return outcome.data
+  }
+  const request = (method, args, text) => apply(then, ask(method, args, text), [outcome => decode(data(outcome))])
+
+  // ---- 回调和 Promise 两种写法 ----
+  let lastError
+
+  const withError = (message, run) => {
+    const before = lastError
+    lastError = message === undefined ? undefined : { message }
+    try { run() } catch (error) { report(error) } finally { lastError = before }
+  }
+  const messageOf = error => {
+    try { return String0(isObject(error) && typeof error.message === 'string' ? error.message : error) } catch { return 'Unknown error.' }
+  }
+  // run 收到去掉回调之后的参数，返回值或 Promise；抛错等于失败
+  const method = run => function (...args) {
+    const last = args.length - 1
+    const callback = typeof args[last] === 'function' ? args[last] : undefined
+    if (callback !== undefined) args.length = last
+    const result = new Promise0(resolve => resolve(run(args)))
+    if (callback === undefined) return apply(then, result, [value => value === NONE ? undefined : value])
+    apply(then, result, [
+      value => withError(value === NONE ? CLOSED : undefined, () => value === NONE || value === undefined ? callback() : callback(value)),
+      error => withError(messageOf(error), () => callback())
+    ])
+  }
+
+  // ---- 事件 ----
+  const channels = { __proto__: null }
+  // 几个事件可以共用一个原生订阅：第一个监听者加入时订阅，最后一个离开时取消
+  const channel = name => {
+    if (channels[name] === undefined) channels[name] = { __proto__: null, count: 0 }
+    return {
+      __proto__: null,
+      add: () => { if (channels[name].count++ === 0) tell('events.listen', { __proto__: null, event: name, on: true }) },
+      remove: () => { if (--channels[name].count === 0) tell('events.listen', { __proto__: null, event: name, on: false }) }
+    }
+  }
+  const fires = new WeakMap(), getFire = fires.get, setFire = fires.set
+  // 没有 remote 的事件可以订阅，但不会触发
+  const event = remote => {
+    let listeners = list()
+    const has = listener => {
+      for (let i = 0; i < listeners.length; i++) if (listeners[i] === listener) return true
+      return false
+    }
+    const made = {
+      addListener(listener) {
+        if (typeof listener !== 'function') throw new TypeError0('Invalid listener.')
+        if (has(listener)) return
+        append(listeners, listener)
+        if (remote !== undefined) remote.add()
+      },
+      removeListener(listener) {
+        if (!has(listener)) return
+        listeners = without(listeners, listener)
+        if (remote !== undefined) remote.remove()
+      },
+      hasListener: listener => has(listener),
+      hasListeners: () => listeners.length > 0
+    }
+    // 一个监听者抛错不影响其他监听者；each 收到各自的返回值
+    apply(setFire, fires, [made, (args, each) => {
+      const now = listeners
+      const count = now.length
+      for (let i = 0; i < count; i++) {
+        try {
+          const value = apply(now[i], undefined, args)
+          if (each !== undefined) each(value)
+        } catch (error) { report(error) }
+      }
+      return count
+    }])
+    return made
+  }
+  const fire = (target, args, each) => apply(getFire, fires, [target])(args, each)
+
+  // ---- 长连接 ----
+  let portsById = { __proto__: null }, portsByRef = { __proto__: null }
+  let lastRef = 0
+
+  const makePort = (name, sender, ref) => {
+    const state = { __proto__: null, id: -1, ref, open: true, queue: list(), port: undefined }
+    const port = {
+      name,
+      onMessage: event(),
+      onDisconnect: event(),
+      postMessage(message) {
+        if (!state.open) throw new Error0('Attempting to use a disconnected port object')
+        const text = encode(message)
+        if (state.id < 0) append(state.queue, text)
+        else post(state, text)
+      },
+      disconnect() {
+        if (!state.open) return
+        closePort(state)
+        if (state.id >= 0) tell('port.close', { __proto__: null, port: state.id })
+      }
+    }
+    if (sender !== undefined) port.sender = sender
+    state.port = port
+    if (ref !== undefined) portsByRef[ref] = state
+    return state
+  }
+  const post = (state, text) => {
+    apply(then, ask('port.post', { __proto__: null, port: state.id }, text), [outcome => {
+      if (!outcome.ok && outcome.code !== 'closed') report(outcome.error)
+    }, report])
+  }
+  // 编号来自应答，或先一步到达的推送。得知之前的消息先排队
+  const identify = (state, id) => {
+    if (state.id >= 0 || !isInteger(id)) return
+    state.id = id
+    if (state.open) portsById[id] = state
+    for (let i = 0; i < state.queue.length; i++) post(state, state.queue[i])
+    state.queue = list()
+    if (!state.open) tell('port.close', { __proto__: null, port: id })
+  }
+  const closePort = state => {
+    state.open = false
+    if (state.id >= 0) delete portsById[state.id]
+    if (state.ref !== undefined) delete portsByRef[state.ref]
+  }
+  const disconnected = (state, error) => {
+    if (!state.open) return
+    closePort(state)
+    withError(error, () => fire(state.port.onDisconnect, [state.port]))
+  }
+  const connect = (name, how, args) => {
+    const state = makePort(name, undefined, ++lastRef)
+    args.name = name
+    args.ref = state.ref
+    apply(then, ask(how, args, ''), [outcome => {
+      if (outcome.ok) identify(state, +outcome.data)
+      else disconnected(state, outcome.error)
+    }, error => disconnected(state, messageOf(error))])
+    return state.port
+  }
+  const nameOf = info => isObject(info) && info.name !== undefined ? String0(info.name) : ''
+
+  // ---- 原生侧的推送 ----
+  // 还没有回复的消息，用来回答 ping
+  let jobs = { __proto__: null }
+
+  const acknowledge = (id, later) => tell('message.ack', { __proto__: null, id, later })
+  const readSender = sender => {
+    if (!isObject(sender)) return {}
+    if (sender.documentId !== undefined) put(sender, 'documentLifecycle', 'active')
+    return sender
+  }
+  const answer = (id, value) => {
+    let text
+    try { text = encode(value) } catch (error) {
+      report(error)
+      acknowledge(id, false)
+      return
+    }
+    // 没发出去时要说明不回复了，否则发送方一直等
+    apply(then, ask('message.reply', { __proto__: null, id }, text), [outcome => {
+      if (!outcome.ok && outcome.code !== 'closed') acknowledge(id, false)
+    }, () => acknowledge(id, false)])
+  }
+  const received = (id, message, sender) => {
+    let done = false, forever = false, promises = 0, started = false
+    const finish = () => {
+      done = true
+      delete jobs[id]
+    }
+    const respond = value => {
+      if (done) return
+      finish()
+      answer(id, value)
+    }
+    const settle = () => {
+      promises--
+      if (started && !done && !forever && promises === 0) {
+        finish()
+        acknowledge(id, false)
+      }
+    }
+    fire(runtime.onMessage, [message, sender, respond], value => {
+      if (value === true) forever = true
+      else if (isObject(value) && typeof value.then === 'function') {
+        promises++
+        apply(then, new Promise0(resolve => resolve(value)), [result => {
+          if (result !== undefined) respond(result)
+          settle()
+        }, error => {
+          report(error)
+          settle()
+        }])
+      }
+    })
+    started = true
+    if (done) return
+    if (forever || promises > 0) {
+      jobs[id] = true
+      acknowledge(id, true)
+    } else {
+      done = true
+      acknowledge(id, false)
+    }
+  }
+
+  const portOf = head => head.ref !== undefined ? portsByRef[head.ref] : portsById[head.port]
+  // 代发请求等新的推送类型加在这里
+  const pushes = {
+    __proto__: null,
+    message: (head, text) => {
+      if (!isInteger(head.id)) return
+      let message
+      try { message = decode(text) } catch {
+        acknowledge(head.id, false)
+        return
+      }
+      received(head.id, message, readSender(head.sender))
+    },
+    ping: head => { if (isInteger(head.id)) acknowledge(head.id, jobs[head.id] === true) },
+    connect: head => {
+      if (!isInteger(head.port)) return
+      const state = makePort(typeof head.name === 'string' ? head.name : '', readSender(head.sender), undefined)
+      identify(state, head.port)
+      if (fire(runtime.onConnect, [state.port]) === 0) state.port.disconnect()
+    },
+    port: (head, text) => {
+      const state = portOf(head)
+      if (state === undefined) return
+      if (state.open) fire(state.port.onMessage, [decode(text), state.port])
+      identify(state, head.port)
+    },
+    disconnect: head => {
+      const state = portOf(head)
+      if (state === undefined) return
+      // 对方已断开，排队的消息不用再发
+      state.id = head.port
+      disconnected(state, undefined)
+    },
+    event: (head, text) => {
+      if (head.event === 'storage.onChanged') storageChanged(text)
+      else if (events[head.event] !== undefined) {
+        const args = decode(text)
+        if (isArray(args)) fire(events[head.event], args)
+      }
+    }
+  }
+  function deliver(head, text) {
+    try {
+      const value = parse(head)
+      const handler = isObject(value) && typeof value.type === 'string' ? pushes[value.type] : undefined
+      if (handler !== undefined && typeof text === 'string') handler(value, text)
+    } catch (error) { report(error) }
+  }
+
+  // ---- 握手 ----
+  const opened = handshake()
+  if (opened === undefined) return undefined
+  const ID = opened.head.extensionId
+  const isPage = opened.head.caller !== 'extension'
+  const start = parse(opened.data)
+  const manifestText = stringify(start.manifest)
+  const granted = { __proto__: null }
+  for (let i = 0; isArray(start.manifest.permissions) && i < start.manifest.permissions.length; i++) {
+    granted[start.manifest.permissions[i]] = true
+  }
+  const modules = { __proto__: null }
+  if (isPage) for (let i = 0; i < start.modules.length; i++) modules[start.modules[i]] = true
+  // 由原生侧触发的事件，storage.onChanged 除外
+  const events = { __proto__: null }
+  const remoteEvent = name => events[name] = event(channel(name))
+  const BASE = 'starreach-extension://' + ID + '/'
+
+  // ---- 建立接口用的小工具 ----
+  const add = (target, names, make) => {
+    let word = ''
+    for (let i = 0; i <= names.length; i++) {
+      if (i < names.length && names[i] !== ' ') word += names[i]
+      else if (word !== '') {
+        put(target, word, make(word))
+        word = ''
+      }
+    }
+    return target
+  }
+  // 'modifyHeaders' → { MODIFY_HEADERS: 'modifyHeaders' }
+  const constants = names => {
+    const made = {}
+    add({ __proto__: null }, names, word => {
+      let upper = ''
+      for (let i = 0; i < word.length; i++) {
+        const letter = word[i]
+        const code = letter >= 'a' && letter <= 'z' ? LETTERS[letter] : letter
+        upper += (letter >= 'A' && letter <= 'Z' && i > 0 && word[i - 1] >= 'a' ? '_' : '') + (letter === '-' ? '_' : code)
+      }
+      put(made, upper, word)
+    })
+    return made
+  }
+  const LETTERS = { __proto__: null }
+  for (let i = 0; i < 26; i++) LETTERS['abcdefghijklmnopqrstuvwxyz'[i]] = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[i]
+  const refused = (space, name) => method(() => { throw new Error0('chrome.' + space + '.' + name + ' is not supported.') })
+  // 第 2 步不支持的接口：quiet 是可以订阅但不触发的事件，failing 是返回失败的操作
+  const unsupported = (space, target, quiet, failing) => {
+    add(target, quiet, () => event())
+    return add(target, failing, name => refused(space, name))
+  }
+
+  // ---- runtime ----
+  const own = target => target === undefined || target === null || target === ID
+  // 与 Chrome 相同：两个参数且第一个是文本时，它是扩展 ID
+  const runtime = {
+    id: ID,
+    getURL(path) {
+      const text = String0(path)
+      const name = text[0] === '/' ? slice(text, 1) : text
+      // 网页里 import() 的模块拿不到注入闭包里的 chrome，要用一次性地址
+      if (modules[name] === true && token !== '') {
+        const address = apply(moduleUrlNative, bridge, [token, name])
+        if (typeof address === 'string' && address !== '') return address
+      }
+      return BASE + name
+    },
+    getManifest: () => parse(manifestText),
+    sendMessage: method(args => {
+      const targeted = args.length > 2 || (args.length === 2 && typeof args[0] === 'string')
+      if (args.length === 0) throw new TypeError0('No message given.')
+      if (targeted && !own(args[0])) throw new Error0(NO_RECEIVER)
+      return send('runtime.sendMessage', { __proto__: null }, args[targeted ? 1 : 0])
+    }),
+    connect(target, info) {
+      const options = isObject(target) ? target : info
+      if (!isObject(target) && !own(target)) {
+        const state = makePort(nameOf(options), undefined, undefined)
+        apply(then, new Promise0(resolve => resolve()), [() => disconnected(state, NO_RECEIVER)])
+        return state.port
+      }
+      return connect(nameOf(options), 'runtime.connect', { __proto__: null })
+    },
+    onMessage: event(channel('runtime.onMessage')),
+    onConnect: event(channel('runtime.onConnect')),
+    ContextType: constants('TAB POPUP BACKGROUND OFFSCREEN_DOCUMENT SIDE_PANEL DEVELOPER_TOOLS'),
+    OnInstalledReason: constants('install update chrome_update shared_module_update')
+  }
+  define(runtime, 'lastError', { __proto__: null, get: () => lastError, enumerable: true, configurable: true })
+  const send = (name, args, message) => apply(then, ask(name, args, encode(message)), [outcome => {
+    const text = data(outcome)
+    return outcome.code === 'none' ? NONE : decode(text)
+  }])
+
+  // ---- storage ----
+  // 内容是原生侧保存的 JSON 文本，可能是恶意网页写进去的，解析不了的键当作没有
+  const readValue = (target, name, text) => {
+    try { put(target, name, parse(text)) } catch {}
+  }
+  const requestedKeys = keys => {
+    if (typeof keys === 'string') return [keys]
+    if (!isObject(keys)) throw new TypeError0('Invalid keys.')
+    const names = isArray(keys) ? keys : keysOf(keys)
+    for (let i = 0; i < names.length; i++) if (typeof names[i] !== 'string') throw new TypeError0('Invalid keys.')
+    return names
+  }
+  const everything = keys => keys === undefined || keys === null
+  const readItems = (text, defaults) => {
+    const cut = find(text, '\n')
+    const rows = parse(slice(text, 0, cut))
+    const items = {}
+    if (isObject(defaults) && !isArray(defaults)) {
+      const names = keysOf(defaults)
+      for (let i = 0; i < names.length; i++) {
+        const copy = encode(defaults[names[i]])
+        if (copy !== '') put(items, names[i], parse(copy))
+      }
+    }
+    let at = cut + 1
+    for (let i = 0; i < rows.length; i++) {
+      readValue(items, rows[i][0], slice(text, at, at + rows[i][1]))
+      at += rows[i][1]
+    }
+    return items
+  }
+  const area = (name, quota, isShared) => {
+    const args = { __proto__: null, area: name }
+    return {
+      QUOTA_BYTES: quota,
+      get: method(given => {
+        const keys = everything(given[0]) ? '' : jsonList(requestedKeys(given[0]))
+        return apply(then, ask('storage.get', args, keys), [outcome => readItems(data(outcome), given[0])])
+      }),
+      set: method(given => {
+        if (!isObject(given[0]) || isArray(given[0])) throw new TypeError0('Invalid items.')
+        const names = keysOf(given[0])
+        let rows = '', texts = ''
+        for (let i = 0; i < names.length; i++) {
+          const text = encode(given[0][names[i]])
+          if (text === '') continue
+          rows += (rows === '' ? '' : ',') + '[' + stringify(names[i]) + ',' + text.length + ']'
+          texts += text
+        }
+        return request('storage.set', args, '[' + rows + ']\n' + texts)
+      }),
+      remove: method(given => request('storage.remove', args, jsonList(requestedKeys(given[0])))),
+      clear: method(() => request('storage.clear', args, '')),
+      getBytesInUse: method(given =>
+        request('storage.getBytesInUse', args, everything(given[0]) ? '' : jsonList(requestedKeys(given[0])))),
+      // 不能更改，只接受现状
+      setAccessLevel: method(given => {
+        const level = isObject(given[0]) ? given[0].accessLevel : undefined
+        if (level !== (isShared ? 'TRUSTED_AND_UNTRUSTED_CONTEXTS' : 'TRUSTED_CONTEXTS')) throw new Error0('This access level is not supported.')
+      }),
+      onChanged: event(channel('storage.onChanged'))
+    }
+  }
+  const storage = {
+    AccessLevel: constants('TRUSTED_CONTEXTS TRUSTED_AND_UNTRUSTED_CONTEXTS'),
+    local: area('local', 10485760, true),
+    session: area('session', 10485760, false),
+    sync: area('sync', 102400, true),
+    onChanged: event(channel('storage.onChanged'))
+  }
+  put(storage.sync, 'QUOTA_BYTES_PER_ITEM', 8192)
+  put(storage.sync, 'MAX_ITEMS', 512)
+  const storageChanged = text => {
+    const cut = find(text, '\n')
+    const rows = parse(slice(text, 0, cut))
+    const name = rows[0]
+    if (name !== 'local' && name !== 'session' && name !== 'sync') return
+    // 每个监听者群拿到自己的一份，一方改动不影响另一方
+    const read = () => {
+      const changes = {}
+      let at = cut + 1
+      for (let i = 1; i < rows.length; i++) {
+        const change = {}
+        const before = rows[i][1], after = rows[i][2]
+        if (before >= 0) {
+          readValue(change, 'oldValue', slice(text, at, at + before))
+          at += before
+        }
+        if (after >= 0) {
+          readValue(change, 'newValue', slice(text, at, at + after))
+          at += after
+        }
+        put(changes, rows[i][0], change)
+      }
+      return changes
+    }
+    if (storage.onChanged.hasListeners()) fire(storage.onChanged, [read(), name])
+    if (storage[name].onChanged.hasListeners()) fire(storage[name].onChanged, [read()])
+  }
+
+  // ---- i18n ----
+  const messages = { __proto__: null }
+  const messageNames = keysOf(start.messages)
+  for (let i = 0; i < messageNames.length; i++) messages[messageNames[i]] = start.messages[messageNames[i]]
+  const lower = text => {
+    let made = ''
+    for (let i = 0; i < text.length; i++) made += text[i] >= 'A' && text[i] <= 'Z' ? LOWER[text[i]] : text[i]
+    return made
+  }
+  const LOWER = { __proto__: null }
+  for (let i = 0; i < 26; i++) LOWER['ABCDEFGHIJKLMNOPQRSTUVWXYZ'[i]] = 'abcdefghijklmnopqrstuvwxyz'[i]
+  // $1 到 $9 换成参数，$$ 变成 $。命名占位符已由原生侧展开
+  const substitute = (text, values) => {
+    let made = ''
+    for (let i = 0; i < text.length; i++) {
+      if (text[i] !== '$' || i + 1 === text.length) {
+        made += text[i]
+        continue
+      }
+      i++
+      if (text[i] === '$') {
+        while (text[i] === '$') {
+          made += '$'
+          i++
+        }
+        i--
+      } else if (text[i] >= '1' && text[i] <= '9' && values[text[i] - 1] !== undefined) made += String0(values[text[i] - 1])
+    }
+    return made
+  }
+  const i18n = {
+    getMessage(name, values) {
+      const text = messages[lower(String0(name))]
+      return text === undefined ? '' : substitute(text, isArray(values) ? values : [values])
+    },
+    getUILanguage: () => start.language,
+    getAcceptLanguages: method(() => parse(jsonList(start.languages))),
+    detectLanguage: method(() => ({ isReliable: false, languages: [] }))
+  }
+
+  // ---- 只给扩展页面的接口 ----
+  const extensionApis = chrome => {
+    add(runtime, 'onInstalled onStartup', name => remoteEvent('runtime.' + name))
+    unsupported('runtime', runtime,
+      'onSuspend onSuspendCanceled onUpdateAvailable onRestartRequired onConnectExternal onMessageExternal',
+      'openOptionsPage setUninstallURL sendNativeMessage')
+    runtime.getPlatformInfo = method(() => ({ os: 'android', arch: 'arm64', nacl_arch: 'arm' }))
+    runtime.getContexts = method(args => request('runtime.getContexts', {}, encode(args[0] ?? {})))
+    runtime.requestUpdateCheck = method(() => ({ status: 'no_update' }))
+    runtime.reload = () => {}
+    if (kind === 'offscreen') return
+
+    chrome.tabs = {
+      TAB_ID_NONE: -1,
+      TabStatus: constants('unloaded loading complete'),
+      query: method(args => request('tabs.query', {}, encode(args[0] ?? {}))),
+      get: method(args => request('tabs.get', { __proto__: null, tabId: args[0] }, '')),
+      getCurrent: method(() => undefined),
+      create: method(args => {
+        const given = args[0] ?? {}
+        const url = given.url === undefined ? '' : String0(given.url)
+        // 没有协议的是包内路径
+        const address = url === '' || /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : BASE + (url[0] === '/' ? slice(url, 1) : url)
+        return request('tabs.create', {}, stringify({ __proto__: null, url: address, active: given.active !== false }))
+      }),
+      sendMessage: method(args => send('tabs.sendMessage', target(args[0], args[2]), args[1])),
+      connect: (tabId, info) => connect(nameOf(info), 'tabs.connect', target(tabId, info))
+    }
+    add(chrome.tabs, 'onActivated onUpdated onRemoved', name => remoteEvent('tabs.' + name))
+    unsupported('tabs', chrome.tabs, 'onCreated onMoved onAttached onDetached onHighlighted onReplaced onZoomChange',
+      'update reload remove move duplicate highlight goBack goForward captureVisibleTab detectLanguage group ungroup ' +
+      'discard setZoom getZoom setZoomSettings getZoomSettings')
+
+    chrome.windows = { WINDOW_ID_NONE: -1, WINDOW_ID_CURRENT: -2, getAll: method(() => []) }
+    unsupported('windows', chrome.windows, 'onCreated onRemoved onFocusChanged onBoundsChanged',
+      'get getCurrent getLastFocused create update remove')
+
+    chrome.extension = {
+      inIncognitoContext: false, getURL: path => runtime.getURL(path), getViews: () => [], getBackgroundPage: () => null,
+      isAllowedFileSchemeAccess: method(() => false), isAllowedIncognitoAccess: method(() => false)
+    }
+
+    const origins = () => parse(manifestText).host_permissions ?? []
+    // 只看是否写在 manifest 里；可选权限一律没有
+    const contains = wanted => {
+      const names = wanted?.permissions ?? [], sites = wanted?.origins ?? [], known = origins()
+      for (let i = 0; i < names.length; i++) if (granted[names[i]] !== true) return false
+      for (let i = 0; i < sites.length; i++) {
+        let found = false
+        for (let k = 0; k < known.length; k++) found = found || known[k] === '<all_urls>' || known[k] === sites[i]
+        if (!found) return false
+      }
+      return true
+    }
+    chrome.permissions = {
+      contains: method(args => contains(args[0])),
+      request: method(args => contains(args[0])),
+      getAll: method(() => ({ permissions: parse(manifestText).permissions ?? [], origins: origins() }))
+    }
+    unsupported('permissions', chrome.permissions, 'onAdded onRemoved', 'remove')
+
+    if (start.manifest.action !== undefined) {
+      chrome.action = {
+        getBadgeText: method(() => ''), getTitle: method(() => ''), getPopup: method(() => ''),
+        getUserSettings: method(() => ({ isOnToolbar: false })), isEnabled: method(() => true)
+      }
+      unsupported('action', chrome.action, 'onClicked onUserSettingsChanged',
+        'setIcon setTitle setPopup setBadgeText setBadgeBackgroundColor setBadgeTextColor getBadgeBackgroundColor ' +
+        'getBadgeTextColor enable disable openPopup')
+    }
+    if (start.manifest.commands !== undefined) {
+      chrome.commands = unsupported('commands', { getAll: method(() => []) }, 'onCommand', '')
+    }
+    permissionApis(chrome)
+  }
+  const target = (tabId, options) => {
+    const made = { __proto__: null, tabId }
+    if (isObject(options)) {
+      made.frameId = options.frameId
+      made.documentId = options.documentId
+    }
+    return made
+  }
+
+  // 与 Chrome 相同，manifest 没有声明权限时没有对应的接口
+  const permissionApis = chrome => {
+    if (granted.alarms) {
+      const name = args => ({ __proto__: null, name: args[0] === undefined ? '' : args[0] })
+      chrome.alarms = {
+        create: method(args => {
+          const named = typeof args[0] === 'string'
+          const info = args[named ? 1 : 0] ?? {}
+          return request('alarms.create', name(named ? args : []), stringify({
+            __proto__: null, when: info.when, delayInMinutes: info.delayInMinutes, periodInMinutes: info.periodInMinutes
+          }))
+        }),
+        get: method(args => request('alarms.get', name(args), '')),
+        getAll: method(() => request('alarms.getAll', {}, '')),
+        clear: method(args => request('alarms.clear', name(args), '')),
+        clearAll: method(() => request('alarms.clearAll', {}, '')),
+        onAlarm: remoteEvent('alarms.onAlarm')
+      }
+    }
+    if (granted.offscreen) {
+      chrome.offscreen = {
+        Reason: constants('TESTING AUDIO_PLAYBACK IFRAME_SCRIPTING DOM_SCRAPING BLOBS DOM_PARSER USER_MEDIA DISPLAY_MEDIA ' +
+          'WEB_RTC CLIPBOARD LOCAL_STORAGE WORKERS BATTERY_STATUS MATCH_MEDIA GEOLOCATION'),
+        createDocument: method(args => request('offscreen.createDocument', {}, encode(args[0]))),
+        closeDocument: method(() => request('offscreen.closeDocument', {}, '')),
+        hasDocument: method(() => request('offscreen.hasDocument', {}, ''))
+      }
+    }
+    if (granted.contextMenus) {
+      const create = refused('contextMenus', 'create')
+      chrome.contextMenus = {
+        ACTION_MENU_TOP_LEVEL_LIMIT: 6,
+        // 同步返回编号，失败只能从回调里的 lastError 看到
+        create(properties, callback) {
+          create(properties, typeof callback === 'function' ? callback : () => {})
+          return properties?.id
+        }
+      }
+      unsupported('contextMenus', chrome.contextMenus, 'onClicked', 'update remove removeAll')
+    }
+    if (granted.scripting) {
+      chrome.scripting = { getRegisteredContentScripts: method(() => []) }
+      unsupported('scripting', chrome.scripting, '',
+        'executeScript insertCSS removeCSS registerContentScripts updateContentScripts unregisterContentScripts')
+    }
+    if (granted.userScripts) {
+      chrome.userScripts = { getScripts: method(() => []), getWorldConfigurations: method(() => []) }
+      unsupported('userScripts', chrome.userScripts, '', 'register update unregister configureWorld resetWorldConfiguration execute')
+    }
+    if (granted.sidePanel) {
+      chrome.sidePanel = unsupported('sidePanel', {}, 'onOpened onClosed',
+        'open close setOptions getOptions setPanelBehavior getPanelBehavior')
+    }
+    if (granted.webRequest) {
+      chrome.webRequest = unsupported('webRequest', {}, 'onBeforeRequest onBeforeSendHeaders onSendHeaders onHeadersReceived ' +
+        'onAuthRequired onResponseStarted onBeforeRedirect onCompleted onErrorOccurred', 'handlerBehaviorChanged')
+    }
+    if (granted.declarativeNetRequest || granted.declarativeNetRequestWithHostAccess) {
+      chrome.declarativeNetRequest = {
+        RuleActionType: constants('block redirect allow upgradeScheme modifyHeaders allowAllRequests'),
+        ResourceType: constants('main_frame sub_frame stylesheet script image font object xmlhttprequest ping csp_report ' +
+          'media websocket webtransport webbundle other'),
+        RequestMethod: constants('connect delete get head options patch post put other'),
+        HeaderOperation: constants('append set remove'),
+        DomainType: constants('firstParty thirdParty'),
+        getDynamicRules: method(() => []), getSessionRules: method(() => []), getEnabledRulesets: method(() => []),
+        getDisabledRuleIds: method(() => []), getAvailableStaticRuleCount: method(() => 0),
+        getMatchedRules: method(() => ({ rulesMatchedInfo: [] }))
+      }
+      unsupported('declarativeNetRequest', chrome.declarativeNetRequest, 'onRuleMatchedDebug',
+        'updateDynamicRules updateSessionRules updateEnabledRulesets updateStaticRules setExtensionActionOptions ' +
+        'isRegexSupported testMatchOutcome')
+    }
+    if (granted.webNavigation) {
+      chrome.webNavigation = { getFrame: method(() => null), getAllFrames: method(() => []) }
+      unsupported('webNavigation', chrome.webNavigation, 'onBeforeNavigate onCommitted onDOMContentLoaded onCompleted ' +
+        'onErrorOccurred onCreatedNavigationTarget onReferenceFragmentUpdated onTabReplaced onHistoryStateUpdated', '')
+    }
+    if (granted.cookies) {
+      chrome.cookies = { get: method(() => null), getAll: method(() => []), getAllCookieStores: method(() => []) }
+      unsupported('cookies', chrome.cookies, 'onChanged', 'set remove getPartitionKey')
+    }
+    if (granted.notifications) {
+      chrome.notifications = { getAll: method(() => ({})), getPermissionLevel: method(() => 'denied') }
+      unsupported('notifications', chrome.notifications,
+        'onClosed onClicked onButtonClicked onPermissionLevelChanged onShowSettings', 'create update clear')
+    }
+    if (granted.fontSettings) chrome.fontSettings = unsupported('fontSettings', { getFontList: method(() => []) }, '', '')
+  }
+
+  const chrome = { runtime }
+  if (isPage || kind !== 'offscreen') {
+    chrome.i18n = i18n
+    if (granted.storage) chrome.storage = storage
+  }
+  if (!isPage) extensionApis(chrome)
+
+  // ---- 离开和返回网页 ----
+  // 网页进入往返缓存后不会收到推送，所以离开时结束会话，回来时重新握手。只认浏览器发出的事件
+  let lost = list()
+  const leave = () => {
+    if (token === '') return
+    tell('session.close', { __proto__: null })
+    token = ''
+    jobs = { __proto__: null }
+    lost = list()
+    const gather = ports => {
+      const ids = keysOf(ports)
+      for (let i = 0; i < ids.length; i++) if (ports[ids[i]].open) {
+        ports[ids[i]].open = false
+        append(lost, ports[ids[i]].port)
+      }
+    }
+    gather(portsByRef)
+    gather(portsById)
+    portsByRef = { __proto__: null }
+    portsById = { __proto__: null }
+  }
+  const comeBack = () => {
+    const accessor = W[moduleName], password = modulePassword
+    if (token !== '' || handshake() === undefined) return
+    // 注入脚本只装了第一次握手的取用函数，新的名字转给它
+    const name = moduleName, expected = modulePassword
+    if (typeof accessor === 'function') {
+      define(W, name, { __proto__: null, value: given => given === expected ? accessor(password) : undefined })
+    }
+    const names = keysOf(channels)
+    for (let i = 0; i < names.length; i++) {
+      if (channels[names[i]].count > 0) tell('events.listen', { __proto__: null, event: names[i], on: true })
+    }
+    const closed = lost
+    lost = list()
+    for (let i = 0; i < closed.length; i++) fire(closed[i].onDisconnect, [closed[i]])
+  }
+  const guarded = run => shown => {
+    try { if (shown.isTrusted) run() } catch (error) { report(error) }
+  }
+  apply(listen, W, ['pagehide', guarded(leave), true])
+  apply(listen, W, ['pageshow', guarded(comeBack), true])
+
+  return { chrome, moduleName, modulePassword }
+})

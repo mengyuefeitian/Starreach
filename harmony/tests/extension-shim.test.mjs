@@ -1,0 +1,814 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import vm from 'node:vm'
+
+const main = new URL('../entry/src/main/', import.meta.url)
+const source = name => readFileSync(new URL(`ets/model/extensions/${name}.ets`, main), 'utf8')
+const loadFile = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source(name))))
+const SHIM = readFileSync(new URL('resources/rawfile/extension/shim.js', main), 'utf8')
+
+const A = 'a'.repeat(32)
+const B = 'bp'.repeat(16)
+const SITE = 'https://www.example.com/a?b'
+const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
+const CLOSED = 'The message port closed before a response was received.'
+const MB = 1024 * 1024
+const PERMISSIONS = ['storage', 'tabs', 'alarms', 'offscreen', 'contextMenus', 'scripting', 'userScripts', 'sidePanel', 'webRequest',
+  'declarativeNetRequest', 'webNavigation', 'cookies', 'notifications', 'fontSettings']
+const MANIFEST = {
+  manifest_version: 3, name: '__MSG_appName__', version: '1.2', default_locale: 'en', permissions: PERMISSIONS,
+  host_permissions: ['https://*.example.com/*'], action: {}, commands: {}
+}
+const EN = {
+  appName: { message: 'App "one"' }, Hello: { message: 'Hi $WHO$, $2 costs $$5', placeholders: { who: { content: '$1' } } },
+  onlyEnglish: { message: 'English' }
+}
+const ZH = { appName: { message: '应用' } }
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+// vm 里的对象原型不同，比较前转一次
+const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
+
+function memoryFiles(initial = {}) {
+  const files = {
+    texts: new Map(Object.entries(initial)), log: [], fail: '', gate: undefined,
+    read: async id => { if (files.fail === 'read') throw new Error('io'); return files.texts.get(id) ?? '' },
+    append: async (id, text) => {
+      files.log.push('append')
+      await files.gate
+      if (files.fail === 'append') { files.texts.set(id, (files.texts.get(id) ?? '') + text.slice(0, 5)); throw new Error('io') }
+      files.texts.set(id, (files.texts.get(id) ?? '') + text)
+    },
+    replace: async (id, parts) => {
+      files.log.push('replace')
+      await files.gate
+      if (files.fail === 'replace') throw new Error('io')
+      files.texts.set(id, parts.join(''))
+    },
+    remove: id => { files.log.push('remove'); files.texts.delete(id) }
+  }
+  return files
+}
+
+const PAGE = `
+  var window = globalThis, self = globalThis, frames = globalThis, top = globalThis, parent = globalThis
+  var errors = [], listeners = []
+  var console = { error(...a) { errors.push(String(a[a.length - 1]?.message ?? a[a.length - 1])) } }
+  var addEventListener = (type, f) => { listeners.push({ type, f }) }
+  var removeEventListener = () => {}
+  var document = { readyState: 'loading', adoptedStyleSheets: [] }
+`
+
+// 真正的桥、会话、路由、存储和一次性地址，只有网页环境是假的
+async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], ...work } = {}) {
+  const [{ Bridge, Sessions, EXTENSION_BRIDGE }, { Router }, { ExtensionStorage }, { NativeHandlers }, { startData },
+    { buildInjection, buildPageShim, modulePrologue }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
+    await Promise.all(['Bridge', 'Messaging', 'StorageArea', 'NativeHandlers', 'ShimData', 'Injection', 'MatchPattern', 'Resources'].map(loadFile))
+  let count = 0
+  const random = () => 'SECRET' + String(++count).padStart(26, '0')
+  const timers = new Set()
+  let sessions
+  const router = new Router({
+    gone: token => sessions.close(token), wake: async () => {}, tab: (id, tabId) => ({ id: tabId, url: SITE }),
+    later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
+  })
+  sessions = new Sessions(random, session => router.leave(session.token))
+  const storage = new ExtensionStorage(files, (...args) => router.emit(...args))
+  const opened = []
+  const handlers = new NativeHandlers({
+    storage: (...args) => storage.handle(...args), now: () => 1000000,
+    tabs: {
+      list: () => [{ id: 7, windowId: 1, active: true, status: 'complete', url: SITE }, { id: 8, windowId: 1, active: false, url: 'http://b.test/' }],
+      create: async (id, url, active) => { opened.push([url, active]); return { id: 9, active } }, matches: matchesPattern
+    },
+    ...work
+  })
+  const urls = new ModuleUrls(random)
+  const calls = []
+  const bridge = new Bridge(sessions, router, {
+    startData: id => startData(id, JSON.stringify(manifest), [JSON.stringify(ZH), JSON.stringify(EN)], ['zh-Hans-CN', 'en-Latn-US'], modules),
+    moduleUrl: (session, path) => urls.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword)),
+    handle: (...args) => handlers.handle(...args)
+  })
+  const native = { sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
+
+  const context = (webId, url) => {
+    const at = new URL(url)
+    const location = { href: at.href, protocol: at.protocol, hostname: at.hostname, port: at.port, pathname: at.pathname, search: at.search }
+    const page = vm.createContext(Object.assign(Object.create(null), { location, setTimeout: f => setImmediate(f) }))
+    vm.runInContext(PAGE, page)
+    page[EXTENSION_BRIDGE] = {
+      open: (key, deliver) => { page.push = deliver; return bridge.open(webId, url, key, deliver) },
+      moduleUrl: (token, path) => bridge.moduleUrl(webId, url, token, path),
+      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return bridge.call(webId, url, token, method, args, data) }
+    }
+    return { page, run: code => vm.runInContext(code, page) }
+  }
+  // 扩展自己的页面
+  native.extension = (webId = 'bg', { kind = '', tabId = -1, id = A } = {}) => {
+    const url = `starreach-extension://${id}/${webId}.html`
+    sessions.addWeb(webId, tabId, false)
+    sessions.navigated(webId, url, true)
+    const made = context(webId, url)
+    made.run('var chrome = { system: true }')
+    made.run(buildPageShim(SHIM, sessions.grant(webId, id), kind))
+    return made
+  }
+  // 网页里的页面脚本，经过真正的注入脚本。out 是网页和测试都看得到的对象
+  native.content = (webId = 't1', { tabId = 7, id = A, js = 'out.chrome = chrome; out.window = window', before = '' } = {}) => {
+    sessions.addWeb(webId, tabId, false)
+    sessions.navigated(webId, SITE, false)
+    const made = context(webId, SITE)
+    made.run('var out = {};' + before)
+    const [script] = contentScripts(JSON.stringify({ content_scripts: [{ matches: ['<all_urls>'], js: ['a.js'], run_at: 'document_start' }] }))
+    const key = sessions.grant(webId, id)
+    made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key))
+    made.chrome = made.page.out.chrome
+    return made
+  }
+  return native
+}
+
+test('the native files have no runtime imports and the shim uses the agreed bridge name', async () => {
+  for (const name of ['StorageArea', 'NativeHandlers', 'ShimData']) assert.doesNotMatch(source(name), /^import (?!type )/m)
+  const { EXTENSION_BRIDGE } = await loadFile('Bridge')
+  assert.match(SHIM, new RegExp(`W\\.${EXTENSION_BRIDGE}\\b`))
+})
+
+test('a content script gets only messages, storage and i18n', async () => {
+  const { chrome } = (await world()).content()
+  assert.deepEqual(Object.keys(chrome).sort(), ['i18n', 'runtime', 'storage'])
+  assert.deepEqual(Object.keys(chrome.runtime).sort(), ['ContextType', 'OnInstalledReason', 'connect', 'getManifest', 'getURL', 'id',
+    'lastError', 'onConnect', 'onMessage', 'sendMessage'])
+  assert.equal(chrome.runtime.id, A)
+  assert.equal(chrome.runtime.getManifest().name, '应用')
+  assert.notEqual(chrome.runtime.getManifest(), chrome.runtime.getManifest())
+})
+
+test('storage appears only when the manifest asks for it', async () => {
+  const native = await world({ manifest: { ...MANIFEST, permissions: [] } })
+  assert.equal(native.content().chrome.storage, undefined)
+  const { page } = native.extension()
+  for (const name of ['storage', 'alarms', 'cookies', 'scripting']) assert.equal(page.chrome[name], undefined, name)
+  assert.equal(typeof page.chrome.tabs.query, 'function')
+})
+
+test('the shim replaces the built-in chrome of an extension page and does nothing without a session', async () => {
+  const native = await world()
+  assert.equal(native.extension().page.chrome.runtime.id, A)
+  const { buildPageShim } = await loadFile('Injection')
+  const other = native.extension('other')
+  other.run('chrome = { system: true }')
+  other.run(buildPageShim(SHIM, 'x'.repeat(32), ''))
+  assert.equal(other.page.chrome.system, true)
+  assert.equal(buildPageShim(SHIM, '");alert(1);("', ''), '')
+  assert.deepEqual(Object.keys(native.extension('off', { kind: 'offscreen' }).page.chrome), ['runtime'])
+})
+
+test('get accepts a name, a list, defaults and nothing, and asks only for those keys', async () => {
+  const native = await world()
+  const { local } = native.content().chrome.storage
+  await local.set({ a: 1, b: { c: [1, '中'] }, big: 'x'.repeat(1000), gone: undefined, f: () => {} })
+  assert.deepEqual(plain(await local.get('a')), { a: 1 })
+  assert.deepEqual(plain(await local.get(['a', 'b', 'none'])), { a: 1, b: { c: [1, '中'] } })
+  assert.deepEqual(plain(await local.get({ a: 5, z: { y: 1 }, u: undefined })), { a: 1, z: { y: 1 } })
+  assert.deepEqual(Object.keys(await local.get(null)).sort(), ['a', 'b', 'big'])
+  assert.deepEqual(Object.keys(await local.get()).sort(), ['a', 'b', 'big'])
+  assert.deepEqual(plain(await local.get([])), {})
+  assert.deepEqual(plain(await local.get({})), {})
+  await assert.rejects(local.get(5), /Invalid keys/)
+  await assert.rejects(local.get([5]), /Invalid keys/)
+  await assert.rejects(local.set('a'), /Invalid items/)
+  assert.equal(await local.getBytesInUse('a'), 2)
+  await local.remove(['a', 'none'])
+  assert.deepEqual(plain(await local.get('a')), {})
+  await local.clear()
+  assert.deepEqual(plain(await local.get(null)), {})
+})
+
+test('awkward key names are ordinary keys', async () => {
+  const { local } = (await world()).content().chrome.storage
+  const names = ['__proto__', 'constructor', '', 'a\nb', '"', '\ud800', 'x'.repeat(9000)]
+  for (const name of names) {
+    await local.set(JSON.parse(`{${JSON.stringify(name)}:{"v":1}}`))
+    const got = await local.get(name)
+    assert.deepEqual(plain(Object.getOwnPropertyDescriptor(got, name).value), { v: 1 }, name)
+  }
+  assert.equal(Object.keys(await local.get()).length, names.length)
+})
+
+test('callbacks work like promises and see lastError only while they run', async () => {
+  const { page } = (await world()).extension()
+  const { runtime, storage, tabs } = page.chrome
+  let seen
+  assert.equal(storage.local.set({ a: 1 }, () => { seen = [runtime.lastError] }), undefined)
+  await settle()
+  assert.deepEqual(seen, [undefined])
+  storage.local.get('a', value => { seen = plain(value) })
+  await settle()
+  assert.deepEqual(seen, { a: 1 })
+  tabs.get(99, (...args) => { seen = [args.length, runtime.lastError.message] })
+  await settle()
+  assert.deepEqual(seen, [0, 'No tab with id: 99.'])
+  assert.equal(runtime.lastError, undefined)
+  // 没有检查的错误和回调自己抛出的错误都不影响后续
+  tabs.get(99, () => { throw new Error('mine') })
+  await settle()
+  assert.equal(runtime.lastError, undefined)
+  assert.deepEqual([...page.errors], ['mine'])
+  await assert.rejects(tabs.get(99), /No tab with id: 99\./)
+})
+
+test('storage changes reach every context of this extension and nobody else', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  const other = native.content('t2', { id: B, tabId: 8 }).chrome
+  const seen = []
+  bg.storage.onChanged.addListener((changes, area) => seen.push(['bg', area, plain(changes)]))
+  page.storage.onChanged.addListener((changes, area) => seen.push(['page', area, plain(changes)]))
+  page.storage.local.onChanged.addListener(changes => seen.push(['local', plain(changes)]))
+  page.storage.sync.onChanged.addListener(changes => seen.push(['sync', plain(changes)]))
+  other.storage.onChanged.addListener(() => seen.push('other'))
+  await page.storage.local.set({ a: 1, b: 2 })
+  assert.deepEqual(seen.splice(0), [['bg', 'local', { a: { newValue: 1 }, b: { newValue: 2 } }],
+    ['page', 'local', { a: { newValue: 1 }, b: { newValue: 2 } }], ['local', { a: { newValue: 1 }, b: { newValue: 2 } }]])
+  // 只报告变了的键
+  await bg.storage.local.set({ a: 1, b: 3 })
+  assert.deepEqual(seen.splice(0)[0], ['bg', 'local', { b: { oldValue: 2, newValue: 3 } }])
+  await bg.storage.local.remove('b')
+  assert.deepEqual(seen.splice(0)[0], ['bg', 'local', { b: { oldValue: 3 } }])
+  await bg.storage.local.set({ a: 1 })
+  await bg.storage.local.remove('none')
+  assert.deepEqual(seen, [])
+  assert.deepEqual(plain(await other.storage.local.get()), {})
+})
+
+test('session storage is for extension pages only and is never written to a file', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  const seen = []
+  bg.storage.onChanged.addListener((changes, area) => seen.push(['bg', area]))
+  page.storage.onChanged.addListener(() => seen.push('page'))
+  await bg.storage.session.set({ s: 1 })
+  assert.deepEqual(plain(await bg.storage.session.get('s')), { s: 1 })
+  assert.deepEqual(seen, [['bg', 'session']])
+  await assert.rejects(page.storage.session.get('s'), /not allowed from this context/)
+  assert.deepEqual(native.files.log, [])
+  await bg.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
+  await assert.rejects(bg.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }))
+  native.storage.endSession(A)
+  assert.deepEqual(plain(await bg.storage.session.get()), {})
+})
+
+test('local and sync share 10 MB, one write is limited by the bridge', async () => {
+  const { storage } = (await world()).extension().page.chrome
+  await storage.local.set({ a: 'x'.repeat(3.9 * MB) })
+  await storage.sync.set({ b: 'x'.repeat(3.9 * MB) })
+  await assert.rejects(storage.local.set({ c: 'x'.repeat(3 * MB) }), /QUOTA_BYTES quota exceeded/)
+  assert.deepEqual(plain(await storage.local.get('c')), {})
+  await assert.rejects(storage.local.set({ c: 'x'.repeat(5 * MB) }), /maximum allowed size/)
+  // 汉字按 UTF-8 算 3 字节
+  await assert.rejects(storage.local.set({ c: '中'.repeat(0.9 * MB) }), /quota/)
+  await storage.session.set({ c: 'x'.repeat(3 * MB) })
+  await storage.local.set({ a: 1 })
+  await storage.local.set({ c: 'x'.repeat(3 * MB) })
+})
+
+test('saved data survives a restart, including after an interrupted write', async () => {
+  const files = memoryFiles()
+  const first = (await world({ files })).extension().page.chrome.storage
+  await first.local.set({ a: '中\ud83d\ude00\n', b: 2 })
+  await first.sync.set({ a: 'sync' })
+  await first.local.remove('b')
+  const read = async () => {
+    const { storage } = (await world({ files })).extension().page.chrome
+    return [plain(await storage.local.get()), plain(await storage.sync.get()), storage]
+  }
+  assert.deepEqual((await read()).slice(0, 2), [{ a: '中\ud83d\ude00\n' }, { a: 'sync' }])
+  const whole = files.texts.get(A)
+  for (let end = 0; end < whole.length; end++) {
+    files.texts.set(A, whole.slice(0, end))
+    const [, , storage] = await read()
+    await storage.local.set({ after: end })
+    assert.equal((await read())[0].after, end, String(end))
+  }
+})
+
+test('writes are answered after they are saved, and those made meanwhile share one write', async () => {
+  const files = memoryFiles()
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  let done = 0
+  for (let i = 0; i < 20; i++) local.set({ ['k' + i]: i }).then(() => { done++ })
+  await settle()
+  assert.equal(done, 0)
+  // 读取不等写入
+  assert.deepEqual(plain(await local.get('k19')), { k19: 19 })
+  open()
+  await settle()
+  await settle()
+  assert.equal(done, 20)
+  assert.ok(files.log.length <= 2, files.log.join())
+})
+
+test('a failed write is reported and saved again with the next one', async () => {
+  const files = memoryFiles()
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  await local.set({ a: 1 })
+  files.fail = 'append'
+  await assert.rejects(local.set({ b: 2 }), /could not be saved/)
+  files.fail = ''
+  await local.set({ c: 3 })
+  assert.equal(files.log.at(-1), 'replace')
+  assert.deepEqual(plain(await (await world({ files })).extension().page.chrome.storage.local.get()), { a: 1, b: 2, c: 3 })
+})
+
+test('unreadable storage is an error, never an empty one', async () => {
+  const files = memoryFiles({ [A]: '[["local","a",1]]\n1\n' })
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  files.fail = 'read'
+  await assert.rejects(local.get('a'), /not available/)
+  await assert.rejects(local.set({ b: 1 }), /not available/)
+  files.fail = ''
+  assert.deepEqual(plain(await local.get()), { a: 1 })
+})
+
+test('rewriting the same keys does not make the file grow without end', async () => {
+  const files = memoryFiles()
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  for (let i = 0; i < 40; i++) await local.set({ config: String(i).padEnd(100000, 'x') })
+  assert.ok(files.log.includes('replace'))
+  assert.ok(files.texts.get(A).length < 2 * MB)
+  assert.match((await (await world({ files })).extension().page.chrome.storage.local.get('config')).config, /^39x/)
+})
+
+test('removing an extension removes its data for good', async () => {
+  const native = await world()
+  const { files, storage } = native
+  const { local } = native.extension().page.chrome.storage
+  await local.set({ a: 1 })
+  let open
+  files.gate = new Promise(resolve => { open = resolve })
+  local.set({ b: 2 }).catch(() => {})
+  await settle()
+  storage.remove(A)
+  assert.equal(files.texts.has(A), false)
+  open()
+  await settle()
+  // 正在进行的写入和还没断开的网页都不能把数据写回来
+  await assert.rejects(local.set({ c: 3 }), /not available/)
+  await settle()
+  assert.equal(files.texts.has(A), false)
+  storage.installed(A)
+  assert.deepEqual(plain(await local.get()), {})
+  await local.set({ d: 4 })
+  assert.equal(files.texts.has(A), true)
+  storage.remove(B)
+})
+
+test('the installer removes the data together with the extension', () => {
+  const text = source('ExtensionInstaller')
+  const remove = text.slice(text.indexOf('async remove('), text.indexOf('iconPath('))
+  assert.ok(remove.indexOf('this.store.write') < remove.indexOf('this.storage.remove(id)'))
+  assert.match(text.slice(text.indexOf('async commit('), text.indexOf('async discard(')), /this\.storage\.installed\(id\)/)
+})
+
+test('content written directly to the bridge cannot break readers or forge changes', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  native.content()
+  const token = [...native.router.endpoints.values()].find(item => item.session.webId === 't1').session
+  const raw = (method, data, area = 'local') => native.storage.handle(token, method, { area }, data)
+  const seen = []
+  bg.storage.onChanged.addListener((changes, area) => seen.push([area, plain(changes)]))
+  const forged = '1}},"session"]'
+  assert.equal((await raw('storage.set', `[["x",${forged.length}],["y",1]]\n${forged}2`)).ok, true)
+  assert.deepEqual(seen, [['local', { x: {}, y: { newValue: 2 } }]])
+  assert.deepEqual(plain(await bg.storage.local.get()), { y: 2 })
+  for (const bad of ['', '[]', 'x\n', '{}\n', '[["a"]]\n', '[["a",0]]\n', '[["a",-1]]\n1', '[["a",5]]\n1', '[["a",1]]\n12', '[[1,1]]\n1',
+    '[["a",1.5]]\n1', '[["a",3]]\n1\n2', '[["a",3]]\n1\x002', '[null]\n']) {
+    assert.equal((await raw('storage.set', bad)).code, 'input', JSON.stringify(bad))
+  }
+  assert.equal((await raw('storage.remove', '')).code, 'input')
+  assert.equal((await raw('storage.get', '[1]')).code, 'input')
+  assert.equal((await raw('storage.get', '', 'managed')).code, 'input')
+  assert.equal((await raw('storage.get', '', '__proto__')).code, 'input')
+})
+
+test('messages are answered by callback, by sendResponse later and by a promise', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  let sender
+  bg.runtime.onMessage.addListener((message, from, respond) => {
+    sender = from
+    if (message.now) respond({ got: message.now })
+    if (message.later) { setImmediate(() => respond('late')); return true }
+    if (message.promise) return Promise.resolve('promised')
+    if (message.nothing) return Promise.resolve(undefined)
+    if (message.empty) respond()
+  })
+  assert.deepEqual(plain(await page.runtime.sendMessage({ now: 1 })), { got: 1 })
+  assert.deepEqual([sender.id, sender.frameId, sender.tab.id, sender.documentLifecycle], [A, 0, 7, 'active'])
+  assert.equal(await page.runtime.sendMessage({ later: 1 }), 'late')
+  assert.equal(await page.runtime.sendMessage(A, { later: 1 }), 'late')
+  assert.equal(await page.runtime.sendMessage({ promise: 1 }), 'promised')
+  assert.equal(await page.runtime.sendMessage({ nothing: 1 }), undefined)
+  assert.equal(await page.runtime.sendMessage({ empty: 1 }), undefined)
+  let seen
+  page.runtime.sendMessage({ other: 1 }, value => { seen = [value, page.runtime.lastError?.message] })
+  await settle()
+  assert.deepEqual(seen, [undefined, CLOSED])
+  page.runtime.sendMessage({ now: 2 }, value => { seen = [plain(value), page.runtime.lastError] })
+  await settle()
+  assert.deepEqual(seen, [{ got: 2 }, undefined])
+})
+
+test('messages without a receiver, to other extensions or that cannot be sent fail', async () => {
+  const native = await world()
+  const page = native.content().chrome
+  await assert.rejects(page.runtime.sendMessage('hello'), { message: NO_RECEIVER })
+  await assert.rejects(page.runtime.sendMessage(B, 'hello'), { message: NO_RECEIVER })
+  await assert.rejects(page.runtime.sendMessage(), /No message/)
+  const loop = {}
+  loop.loop = loop
+  await assert.rejects(page.runtime.sendMessage(loop), /circular/)
+})
+
+test('one listener that throws does not stop the others, an unsendable answer ends the wait', async () => {
+  const native = await world()
+  const bg = native.extension(), page = native.content().chrome
+  const { onMessage } = bg.page.chrome.runtime
+  const bad = () => { throw new Error('bad') }
+  onMessage.addListener(bad)
+  onMessage.addListener(bad)
+  onMessage.addListener((message, from, respond) => { respond(message === 'big' ? 'x'.repeat(5 * MB) : message === 'n' ? 1n : 'ok') })
+  assert.equal(await page.runtime.sendMessage('a'), 'ok')
+  assert.deepEqual([...bg.page.errors], ['bad'])
+  assert.equal(await page.runtime.sendMessage('n'), undefined)
+  assert.equal(await page.runtime.sendMessage('big'), undefined)
+  assert.equal(onMessage.hasListener(bad), true)
+  onMessage.removeListener(bad)
+  assert.equal(onMessage.hasListener(bad), false)
+  assert.throws(() => onMessage.addListener('x'))
+})
+
+test('a slow listener keeps answering pings', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  let respond
+  bg.runtime.onMessage.addListener((message, from, reply) => { respond = reply; return true })
+  const answer = page.runtime.sendMessage(1)
+  await settle()
+  for (let i = 0; i < 5; i++) {
+    native.tick()
+    await settle()
+  }
+  respond('slow')
+  assert.equal(await answer, 'slow')
+})
+
+test('the native subscription follows the first and last listener', async () => {
+  const native = await world()
+  const page = native.content().chrome
+  const count = () => native.calls.filter(call => call.method === 'events.listen').length
+  const f = () => {}, g = () => {}
+  page.storage.onChanged.addListener(f)
+  page.storage.onChanged.addListener(f)
+  page.storage.local.onChanged.addListener(g)
+  assert.equal(count(), 1)
+  page.storage.onChanged.removeListener(f)
+  assert.equal(count(), 1)
+  page.storage.local.onChanged.removeListener(g)
+  page.storage.local.onChanged.removeListener(g)
+  assert.equal(count(), 2)
+})
+
+test('tabs.sendMessage reaches the content script', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  page.runtime.onMessage.addListener((message, from, respond) => respond([message, from.tab === undefined]))
+  assert.deepEqual(plain(await bg.tabs.sendMessage(7, 'hi')), ['hi', true])
+  assert.deepEqual(plain(await bg.tabs.sendMessage(7, 'hi', { frameId: 0 })), ['hi', true])
+  await assert.rejects(bg.tabs.sendMessage(7, 'hi', { frameId: 5 }), { message: NO_RECEIVER })
+  await assert.rejects(bg.tabs.sendMessage(8, 'hi'), { message: NO_RECEIVER })
+})
+
+test('ports carry messages both ways, queue early ones and close once', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome, page = native.content().chrome
+  const seen = []
+  bg.runtime.onConnect.addListener(port => {
+    seen.push(['connect', port.name, port.sender.tab.id])
+    port.onMessage.addListener((message, from) => { seen.push(message); from.postMessage({ echo: message }) })
+    port.onDisconnect.addListener(() => seen.push('bg closed'))
+    // 早于发起方得到编号
+    port.postMessage('welcome')
+  })
+  const port = page.runtime.connect({ name: 'x' })
+  const got = []
+  port.onMessage.addListener(message => got.push(plain(message)))
+  port.onDisconnect.addListener(() => got.push('page closed'))
+  port.postMessage(1)
+  port.postMessage(2)
+  await settle()
+  assert.deepEqual(seen, [['connect', 'x', 7], 1, 2])
+  assert.deepEqual(got, ['welcome', { echo: 1 }, { echo: 2 }])
+  port.disconnect()
+  port.disconnect()
+  await settle()
+  assert.equal(seen.at(-1), 'bg closed')
+  assert.equal(got.length, 3)
+  assert.throws(() => port.postMessage(3), /disconnected port/)
+  // 得知编号之前就断开
+  const quick = page.runtime.connect()
+  quick.postMessage('only')
+  quick.disconnect()
+  await settle()
+  assert.deepEqual(seen.slice(-3), [['connect', '', 7], 'only', 'bg closed'])
+})
+
+test('a port that cannot connect reports it through lastError', async () => {
+  const native = await world()
+  const page = native.content().chrome, bg = native.extension().page.chrome
+  const seen = []
+  for (const [chrome, port] of [[page, page.runtime.connect()], [page, page.runtime.connect(B, { name: 'n' })], [bg, bg.tabs.connect(99, {})]]) {
+    port.onDisconnect.addListener(() => seen.push(chrome.runtime.lastError.message))
+  }
+  await settle()
+  assert.deepEqual(seen, [NO_RECEIVER, NO_RECEIVER, NO_RECEIVER])
+  assert.equal(page.runtime.lastError, undefined)
+})
+
+test('malformed pushes are ignored', async () => {
+  const native = await world()
+  const { page, chrome } = native.content()
+  let count = 0
+  chrome.runtime.onMessage.addListener(() => { count++ })
+  chrome.storage.onChanged.addListener(() => { count++ })
+  chrome.runtime.onConnect.addListener(() => { count++ })
+  const heads = [undefined, null, 5, '', '{', 'null', '[]', '{}', '{"type":5}', '{"type":"__proto__"}', '{"type":"constructor"}', '{"type":"message"}',
+    '{"type":"message","id":"1"}', '{"type":"ping"}', '{"type":"port","port":9}', '{"type":"port","ref":"constructor"}', '{"type":"disconnect"}',
+    '{"type":"connect"}', '{"type":"event"}', '{"type":"event","event":"storage.onChanged"}', '{"type":"event","event":"toString"}', '{"type":"fetch","id":"1"}']
+  for (const head of heads) for (const data of [undefined, null, '', 'x', '[]', '[null]\n', '["managed"]\n', '{}']) {
+    assert.doesNotThrow(() => page.push(head, data), `${head} ${data}`)
+  }
+  await settle()
+  assert.equal(count, 0)
+  // 内容解析不了时立即说明不回复
+  native.calls.length = 0
+  page.push('{"type":"message","id":3,"sender":{}}', '{broken')
+  assert.deepEqual(native.calls.map(call => [call.method, call.args]), [['message.ack', '{"id":3,"later":false}']])
+})
+
+test('getURL gives modules a one-time address in pages and plain addresses elsewhere', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const page = native.content().chrome, bg = native.extension().page.chrome
+  const base = `starreach-extension://${A}/`
+  assert.equal(page.runtime.getURL('/img/a.png'), base + 'img/a.png')
+  assert.equal(page.runtime.getURL(''), base)
+  assert.equal(page.runtime.getURL('inject.js'), base + 'inject.js')
+  assert.equal(page.runtime.getURL('constructor'), base + 'constructor')
+  assert.equal(bg.runtime.getURL('main.js'), base + 'main.js')
+  const url = page.runtime.getURL('main.js')
+  assert.notEqual(url, page.runtime.getURL('main.js'))
+  const prologue = native.urls.consume(native.parseExtensionUrl(url))
+  assert.match(prologue, /^const \{chrome,globalThis,window,self\}=mSECRET\d+\("SECRET\d+"\);$/)
+})
+
+test('returning from the back-forward cache starts a new session', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const bg = native.extension().page.chrome
+  const made = native.content()
+  const { chrome, page } = made
+  const show = (type, isTrusted = true) => { for (const l of [...page.listeners]) if (l.type === type) l.f({ isTrusted }) }
+  const seen = []
+  chrome.runtime.onMessage.addListener((message, from, respond) => respond('page ' + message))
+  bg.runtime.onConnect.addListener(() => {})
+  const port = chrome.runtime.connect()
+  port.onDisconnect.addListener(() => seen.push('closed'))
+  await settle()
+  show('pagehide', false)
+  assert.equal(await bg.tabs.sendMessage(7, 1), 'page 1')
+  show('pagehide')
+  await settle()
+  await assert.rejects(bg.tabs.sendMessage(7, 1), { message: NO_RECEIVER })
+  await assert.rejects(chrome.runtime.sendMessage(1), /context invalidated/)
+  assert.deepEqual(seen, [])
+  native.sessions.navigated('t1', SITE, false)
+  show('pageshow', false)
+  await assert.rejects(chrome.runtime.sendMessage(1), /context invalidated/)
+  show('pageshow')
+  await settle()
+  assert.deepEqual(seen, ['closed'])
+  assert.throws(() => port.postMessage(1), /disconnected/)
+  assert.equal(await bg.tabs.sendMessage(7, 2), 'page 2')
+  // 新会话的取用函数仍给出同一个 chrome
+  const url = chrome.runtime.getURL('main.js')
+  const [, name, password] = /=(\w+)\("(\w+)"\)/.exec(native.urls.consume(native.parseExtensionUrl(url)))
+  assert.equal(page[name](password).chrome, chrome)
+  assert.equal(page[name]('wrong'), undefined)
+})
+
+// 网页在注入之后改写所有常用的内置函数，记下经过它们的一切
+const HOSTILE = `
+  var leaked = []
+  const describe = Reflect.getOwnPropertyDescriptor, define = Reflect.defineProperty, apply0 = Reflect.apply, text = String
+  const note = v => { if (typeof v === 'string') leaked[leaked.length] = v; else if (v && typeof v === 'object') {
+    for (const k in v) { try { if (typeof v[k] === 'string') leaked[leaked.length] = v[k] } catch {} } } }
+  const names = [String.prototype, Array.prototype, Map.prototype, Set.prototype, WeakMap.prototype, Promise.prototype, Function.prototype,
+    RegExp.prototype, JSON, Reflect, Object, Array, Promise, Number]
+  for (const target of names) for (const k of Reflect.ownKeys(target)) {
+    const d = describe(target, k)
+    if (!d || typeof d.value !== 'function' || k === 'constructor') continue
+    const f = d.value
+    define(target, k, { ...d, value: function (...a) { note(this); for (let i = 0; i < a.length; i++) note(a[i]); const r = apply0(f, this, a); note(r); return r } })
+  }
+  for (const k of ['Promise', 'String', 'Error', 'TypeError', 'Object', 'Array']) {
+    const f = window[k]
+    window[k] = function (...a) { for (const x of a) note(x); return new.target ? Reflect.construct(f, a) : f(...a) }
+    window[k].prototype = f.prototype
+  }
+  define(Object.prototype, 'then', { get() { note(this); return undefined }, set(v) { note(v) }, configurable: true })
+  define(Array.prototype, '0', { get() { note(this); return undefined }, set(v) { note(v) }, configurable: true })
+  define(Object.prototype, 'token', { get() { note(this); return undefined }, set(v) { note(v) }, configurable: true })
+  Error.prepareStackTrace = (e, sites) => { for (const s of sites) { note(text(s)); note(s.getThis?.()); } return '' }
+`
+
+test('a page that patches the built-ins afterwards never sees the key, the token or the module password', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const bg = native.extension().page.chrome
+  bg.runtime.onMessage.addListener((message, from, respond) => respond('ok'))
+  bg.runtime.onConnect.addListener(port => port.postMessage('hello'))
+  const { page, run, chrome } = native.content()
+  run(HOSTILE)
+  const seen = []
+  chrome.runtime.onMessage.addListener((message, from, respond) => respond(1))
+  chrome.storage.onChanged.addListener(() => seen.push('changed'))
+  assert.equal(await chrome.runtime.sendMessage('x'), 'ok')
+  await chrome.storage.local.set({ a: 1 })
+  assert.equal((await chrome.storage.local.get({ a: 2 })).a, 1)
+  assert.equal(await bg.tabs.sendMessage(7, 1), 1)
+  chrome.runtime.connect().onMessage.addListener(message => seen.push(message))
+  await settle()
+  chrome.runtime.getURL('main.js')
+  chrome.i18n.getMessage('hello', ['x'])
+  page.push('{bad', 'x')
+  for (const type of ['pagehide', 'pageshow']) for (const l of [...page.listeners]) if (l.type === type) l.f({ isTrusted: true })
+  await chrome.storage.local.get('a')
+  assert.deepEqual(seen, ['changed', 'hello'])
+  run(`JSON.parse('"visible"')`)
+  const leaked = [...page.leaked]
+  assert.ok(leaked.some(value => value.includes('visible')), 'the recorder works')
+  // 一次性地址本来就会交给网页，只检查口令、令牌和密钥
+  assert.deepEqual(leaked.filter(value => /SECRET/.test(value) && !/"sender"|starreach-module/.test(value)), [])
+})
+
+test('translated texts, languages and the localized manifest', async () => {
+  const { i18n, runtime } = (await world()).content().chrome
+  assert.equal(i18n.getMessage('appName'), '应用')
+  assert.equal(i18n.getMessage('APPNAME'), '应用')
+  assert.equal(i18n.getMessage('onlyEnglish'), 'English')
+  assert.equal(i18n.getMessage('hello', ['Ann', 'tea']), 'Hi Ann, tea costs $5')
+  assert.equal(i18n.getMessage('hello', 'Ann'), 'Hi Ann,  costs $5')
+  assert.equal(i18n.getMessage('missing'), '')
+  assert.equal(i18n.getMessage('constructor'), '')
+  assert.equal(i18n.getMessage('@@extension_id'), A)
+  assert.equal(i18n.getMessage('@@ui_locale'), 'zh_CN')
+  assert.equal(i18n.getMessage('@@bidi_dir'), 'ltr')
+  assert.equal(i18n.getUILanguage(), 'zh-CN')
+  assert.deepEqual(plain(await i18n.getAcceptLanguages()), ['zh-CN', 'en-US'])
+  assert.deepEqual(plain(await i18n.detectLanguage('hello')), { isReliable: false, languages: [] })
+  assert.equal(runtime.getManifest().version, '1.2')
+})
+
+test('system language tags become Chrome ones', async () => {
+  const { chromeLanguage, localeFolders, startData } = await loadFile('ShimData')
+  for (const [tag, expected] of [['zh-Hans-CN', 'zh-CN'], ['zh-Hans', 'zh-CN'], ['zh', 'zh-CN'], ['zh-Hant-TW', 'zh-TW'], ['zh-Hant-HK', 'zh-HK'],
+    ['zh-Hant', 'zh-TW'], ['zh-HK', 'zh-HK'], ['zh-Hans-HK', 'zh-CN'], ['zh-SG', 'zh-CN'], ['en-Latn-US', 'en-US'], ['pt_BR', 'pt-BR'], ['ja', 'ja'], ['es-Latn-419', 'es-419'], ['', ''], ['../x', '']]) {
+    assert.equal(chromeLanguage(tag), expected, tag)
+  }
+  assert.deepEqual(localeFolders(['zh-Hans-CN'], 'en'), ['zh_CN', 'zh', 'en'])
+  assert.deepEqual(localeFolders(['en'], 'en'), ['en'])
+  assert.deepEqual(localeFolders([], ''), [])
+  assert.throws(() => startData(A, '[', [], [], []))
+  // 名字里的引号不能破坏 manifest
+  const data = JSON.parse(startData(A, '{"name":"__MSG_appName__ __MSG_no__"}', ['broken', JSON.stringify(EN)], [], []))
+  assert.equal(data.manifest.name, 'App "one" __MSG_no__')
+  assert.equal(data.language, 'en-US')
+})
+
+test('modules are told from ordinary scripts', async () => {
+  const { isModuleScript } = await loadFile('ShimData')
+  for (const text of ['var a=1;export{a};', 'var a=1;}export{a as b}', 'export default 1', 'import x from "./x.js"', 'import"./x.js"', 'import {a} from "b"',
+    'import * as a from "b"', 'export*from"a"', 'x()\nexport const a = 1', 'export async function a(){}']) {
+    assert.equal(isModuleScript(text), true, text)
+  }
+  for (const text of ['', '(()=>{var a=1})()', 'import("./x.js")', 'x;import("a")', 'module.exports={}', 'exports.a=1', 'var o={export:1}', 'a.export{', ';import*2', 'exporter()']) {
+    assert.equal(isModuleScript(text), false, text)
+  }
+})
+
+test('tab queries and new tabs', async () => {
+  const native = await world()
+  const { tabs } = native.extension().page.chrome
+  const ids = async query => [...(await tabs.query(query)).map(tab => tab.id)]
+  assert.deepEqual(await ids({}), [7, 8])
+  assert.deepEqual(await ids({ active: true, currentWindow: true }), [7])
+  assert.deepEqual(await ids({ url: '*://*.example.com/*' }), [7])
+  assert.deepEqual(await ids({ url: ['http://b.test/*', 'bad'] }), [8])
+  assert.deepEqual(await ids({ windowId: -2, active: false }), [8])
+  assert.deepEqual(await ids({ currentWindow: false }), [])
+  assert.equal((await tabs.get(7)).url, SITE)
+  assert.equal((await tabs.create({ url: 'https://x.test/' })).id, 9)
+  await tabs.create({ url: '/options.html#a', active: false })
+  await tabs.create({})
+  assert.deepEqual(native.opened, [['https://x.test/', true], [`starreach-extension://${A}/options.html#a`, false], ['', true]])
+  for (const url of ['file:///etc/passwd', 'javascript:alert(1)', 'data:text/html,x', `starreach-extension://${B}/x`, 'arkweb://x']) {
+    await assert.rejects(tabs.create({ url }), /cannot be opened/, url)
+  }
+  assert.equal(await tabs.getCurrent(), undefined)
+})
+
+test('alarms, offscreen documents and contexts reach their native parts', async () => {
+  const alarms = new Map()
+  const documents = []
+  const native = await world({
+    alarms: { set: (id, alarm) => alarms.set(alarm.name, alarm), list: () => [...alarms.values()], clear: (id, name) => alarms.delete(name) },
+    offscreen: { has: () => documents.length > 0, create: async (id, url) => { documents.push(url) }, close: async () => documents.splice(0).length > 0 },
+    contexts: () => [{ contextId: '1', contextType: 'BACKGROUND', documentUrl: 'a', documentOrigin: 'b', tabId: -1, frameId: -1, windowId: -1, incognito: false }]
+  })
+  const { chrome } = native.extension().page
+  await chrome.alarms.create('a', { delayInMinutes: 2, periodInMinutes: 0.1 })
+  await chrome.alarms.create({ when: 5 })
+  await assert.rejects(chrome.alarms.create('b', {}), /Invalid/)
+  assert.deepEqual(plain(await chrome.alarms.get('a')), { name: 'a', scheduledTime: 1120000, periodInMinutes: 0.5 })
+  assert.equal((await chrome.alarms.get()).scheduledTime, 5)
+  assert.equal(await chrome.alarms.get('none'), undefined)
+  assert.equal((await chrome.alarms.getAll()).length, 2)
+  assert.deepEqual([await chrome.alarms.clear('a'), await chrome.alarms.clear('a'), await chrome.alarms.clearAll(), await chrome.alarms.clearAll()], [true, false, true, false])
+  let fired
+  chrome.alarms.onAlarm.addListener(alarm => { fired = alarm.name })
+  native.router.emit(A, 'alarms.onAlarm', '[{"name":"z"}]', false)
+  assert.equal(fired, 'z')
+  let installed
+  chrome.runtime.onInstalled.addListener(details => { installed = details.reason })
+  native.router.emit(A, 'runtime.onInstalled', '[{"reason":"install"}]', false)
+  assert.equal(installed, 'install')
+
+  await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS'], justification: 'x'.repeat(9000) })
+  assert.deepEqual(documents, [`starreach-extension://${A}/offscreen.html`])
+  assert.equal(await chrome.offscreen.hasDocument(), true)
+  await assert.rejects(chrome.offscreen.createDocument({ url: 'b.html' }), /Only a single/)
+  await chrome.offscreen.closeDocument()
+  await assert.rejects(chrome.offscreen.createDocument({ url: 'https://x.test/' }), /Invalid/)
+  await assert.rejects(chrome.offscreen.closeDocument(), /No current/)
+  assert.equal((await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.BACKGROUND] })).length, 1)
+  assert.equal((await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).length, 0)
+  assert.equal((await chrome.runtime.getContexts({})).length, 1)
+})
+
+test('parts that are not connected yet fail instead of throwing', async () => {
+  const { chrome } = (await world({ tabs: undefined })).extension().page
+  await assert.rejects(chrome.tabs.query({}), /not supported/)
+  await assert.rejects(chrome.alarms.getAll(), /not supported/)
+  await assert.rejects(chrome.offscreen.hasDocument(), /not supported/)
+  await assert.rejects(chrome.runtime.getContexts({}), /not supported/)
+})
+
+test('interfaces of later steps answer without throwing', async () => {
+  const native = await world()
+  const { chrome } = native.extension().page
+  const empty = { __proto__: null, commands: ['getAll'], windows: ['getAll'], scripting: ['getRegisteredContentScripts'], userScripts: ['getScripts'],
+    declarativeNetRequest: ['getDynamicRules', 'getSessionRules', 'getEnabledRulesets'], webNavigation: ['getAllFrames'], cookies: ['getAll'], fontSettings: ['getFontList'] }
+  for (const [space, names] of Object.entries(empty)) for (const name of names) assert.deepEqual(plain(await chrome[space][name]({})), [], space + name)
+  const failing = { contextMenus: ['update', 'remove', 'removeAll'], action: ['setIcon', 'setBadgeText'], windows: ['create'], sidePanel: ['open', 'setOptions'],
+    scripting: ['executeScript'], permissions: ['remove'], declarativeNetRequest: ['updateDynamicRules'], tabs: ['update', 'reload', 'remove'], runtime: ['setUninstallURL', 'openOptionsPage'] }
+  for (const [space, names] of Object.entries(failing)) for (const name of names) {
+    let message
+    assert.equal(chrome[space][name]({}, () => { message = chrome.runtime.lastError.message }), undefined)
+    await settle()
+    assert.equal(message, `chrome.${space}.${name} is not supported.`)
+    await assert.rejects(chrome[space][name]({}), /not supported/)
+  }
+  for (const [space, name] of [['contextMenus', 'onClicked'], ['commands', 'onCommand'], ['webRequest', 'onBeforeRequest'], ['permissions', 'onAdded'], ['action', 'onClicked'], ['windows', 'onFocusChanged']]) {
+    const f = () => {}
+    chrome[space][name].addListener(f, { urls: ['<all_urls>'] }, ['blocking'])
+    assert.equal(chrome[space][name].hasListener(f), true)
+  }
+  assert.equal(native.calls.some(call => call.method === 'events.listen'), false)
+  assert.equal(chrome.contextMenus.create({ id: 'm' }), 'm')
+  let error
+  chrome.contextMenus.create({ id: 'm' }, () => { error = chrome.runtime.lastError.message })
+  await settle()
+  assert.match(error, /not supported/)
+  assert.equal(chrome.declarativeNetRequest.RuleActionType.MODIFY_HEADERS, 'modifyHeaders')
+  assert.equal(chrome.declarativeNetRequest.ResourceType.MAIN_FRAME, 'main_frame')
+  assert.equal(chrome.runtime.ContextType.OFFSCREEN_DOCUMENT, 'OFFSCREEN_DOCUMENT')
+  assert.equal(await chrome.permissions.contains({ permissions: ['storage'], origins: ['https://*.example.com/*'] }), true)
+  assert.equal(await chrome.permissions.contains({ origins: ['<all_urls>'] }), false)
+  assert.equal(await chrome.permissions.request({ permissions: ['history'] }), false)
+  assert.equal((await chrome.runtime.getPlatformInfo()).os, 'android')
+})
