@@ -286,6 +286,8 @@ export class TabViews implements TabsWork {
         // 标签页里不打开扩展自己的页面，所以不登记 id，也不会声明 pages
         serveExtension(view.controller, {
           context: this.work.context, bells: this.work.bells(view.webId), pages: new ExpectedPage(), modules: view.modules,
+          isModule: (id: string, path: string): boolean => this.packages.some((item: PagePackage): boolean =>
+            item.id === id && item.modules.indexOf(path) >= 0),
           prepared: view.prepared
         });
         view.isServing = true;

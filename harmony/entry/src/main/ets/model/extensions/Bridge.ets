@@ -68,8 +68,9 @@
 //   message.reply        {id}  data                               失败（例如超过 4 MB）时改用 message.ack 的 later:false，免得发送方一直等
 //   port.post            {port}  data        port.close  {port}
 //   events.listen        {event, on}
-//   session.close        {later?}                                 框架卸载（pagehide）时调用，只结束自己的会话。
-//                                                                 later 为 true 时 1 秒后才结束，这期间仍可保存数据
+//   session.close        {later?, replacement?}                   框架卸载（pagehide）时调用，只结束自己的会话。
+//                                                                 later 为 true 时 1 秒后才结束，这期间仍可保存数据。
+//                                                                 replacement 是取代它的会话的 documentId，见 Sessions.replace
 //
 // 额度（Quota.ets、Mailbox.ets）：恶意网页可以发很多、很大的内容，或者一直不来取，都不能影响后台和其他标签页。
 // - 每个网页组件里的每个扩展，进行中的调用和排队的内容合计有上限，整个应用也有上限。
@@ -127,7 +128,9 @@ export interface Session {
   extensionId: string
   caller: Caller
   origin: string
-  // 最近一次调用时平台给出的框架地址
+  // 握手时的框架地址
+  openedUrl: string
+  // 最近一次调用时平台给出的框架地址，pushState 会改变它
   url: string
   // 0 为主页面；其余由原生侧编号，不重复使用
   frameId: number
@@ -409,11 +412,13 @@ export class Sessions {
     }
   }
 
-  // 跳转没有换成新文档：失败、停止或变成下载。按地址去掉那一次，之后开始的保留；地址为空时全部去掉
+  // 跳转没有换成新文档：失败、停止或变成下载。地址为空时全部去掉。
+  // 同一个地址有几次时去掉最早的：后面的开始时，前面的被取代，也会报告失败
   abandoned(webId: string, url: string): void {
     const web = this.web(webId)
     if (web !== undefined) {
-      web.pending = url === '' ? [] : web.pending.slice(this.lastPending(web, url) + 1)
+      const first = web.pending.findIndex((item: Pending): boolean => withoutHash(item.url) === withoutHash(url))
+      web.pending = url === '' ? [] : web.pending.filter((item: Pending, index: number): boolean => index !== first)
     }
   }
 
@@ -452,7 +457,7 @@ export class Sessions {
   private openedSince(web: WebView, pending: Pending, url: string): Session[] {
     return this.sessions.filter((session: Session): boolean =>
       session.webId === web.webId && pending.old.indexOf(session.token) < 0 && session.caller === 'page' &&
-        withoutHash(session.url) === withoutHash(url))
+        withoutHash(session.openedUrl) === withoutHash(url))
   }
 
   // 密钥、组件或框架地址不对时返回 undefined
@@ -472,7 +477,7 @@ export class Sessions {
     const session: Session = {
       token: this.random(), webId: webId, tabId: web.tabId, incognito: web.incognito,
       extensionId: grant.extensionId, caller: caller,
-      origin: origin, url: frameUrl, frameId: this.frameNumber(web, grant, frameUrl), documentId: this.random()
+      origin: origin, openedUrl: frameUrl, url: frameUrl, frameId: this.frameNumber(web, grant, frameUrl), documentId: this.random()
     }
     this.sessions = this.sessions.concat([session])
     return session
@@ -513,6 +518,21 @@ export class Sessions {
 
   close(token: string): void {
     this.end((session: Session): boolean => session.token === token)
+  }
+
+  // 网页调用 document.open() 后，扩展脚本在同一个框架里又运行一次。之前的会话结束，框架编号交给新的。
+  // 新会话要与它同一个扩展、组件和来源，这样的框架本来就能互相控制。不符合时返回 false
+  replace(session: Session, documentId: string): boolean {
+    const next = this.sessions.slice(this.sessions.indexOf(session) + 1).find((item: Session): boolean =>
+      item.documentId === documentId && item.webId === session.webId && item.extensionId === session.extensionId &&
+        item.origin === session.origin && item.caller === session.caller)
+    if (next === undefined) {
+      return false
+    }
+    const frameId = session.frameId
+    this.close(session.token)
+    next.frameId = frameId
+    return true
   }
 
   closeWeb(webId: string): void {
@@ -802,6 +822,9 @@ export class Bridge {
       case 'events.listen':
         return this.listen(session, args)
       case 'session.close':
+        if (args['replacement'] !== undefined) {
+          return this.done(this.sessions.replace(session, textArg(args, 'replacement') ?? ''))
+        }
         if (args['later'] === true) {
           this.closeLater(session.token)
         } else {

@@ -58,3 +58,11 @@ test('prefetched document HTTP errors cannot replace the current page', async ()
   ]), false)
   assert.match(source('components/WebPane.ets'), /shouldDisplayHttpError\(true, event\.request\.getRequestUrl\(\), this\.tab\.address,\s*event\.request\.getRequestHeader\(\)\)/)
 })
+
+test('speculative requests are told from real navigations', async () => {
+  const { isSpeculative } = await model('model/BrowserCompatibility.ets')
+  assert.equal(isSpeculative([{ headerKey: 'Sec-Purpose', headerValue: 'prefetch;prerender' }]), true)
+  assert.equal(isSpeculative([{ headerKey: 'purpose', headerValue: 'prefetch' }]), true)
+  assert.equal(isSpeculative([{ headerKey: 'Accept', headerValue: 'prefetch' }]), false)
+  assert.equal(isSpeculative([]), false)
+})

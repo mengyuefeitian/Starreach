@@ -811,7 +811,8 @@ async function serving(id) {
     './Resources': pure, './Registry': registry, './Mailbox': {}, './PreparedFiles': prepared, './Injection': await loadFile('Injection'), '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
     './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, held: state.held, store: { read: () => state.list } }) },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: bytes => new TextDecoder().decode(bytes) }) },
-      TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
+      // 与系统相同：空文本得到 undefined
+      TextEncoder: class { encodeInto(text) { return text === '' ? undefined : new TextEncoder().encode(text) } } } },
     '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
       WebSchemeHandler: class { onRequestStart(run) { started = run } onRequestStop(run) { stopped = run } },
       WebSchemeHandlerResponse: class {
@@ -819,7 +820,7 @@ async function serving(id) {
       }
     } },
     '@kit.CoreFileKit': { fileIo: { OpenMode: {}, lstat: async path => ({ isDirectory: () => !/\.\w+$/.test(path), isFile: () => /\.\w+$/.test(path) && !path.includes('none') }),
-      open: async path => openFile(path), stat: async fd => ({ size: opened.get(fd).bytes.length }), close: async file => { opened.delete(file.fd) },
+      open: async path => openFile(path), stat: async fd => ({ size: opened.get(fd).bytes.length }), close: async file => { opened.delete(file.fd) }, closeSync: file => { opened.delete(file.fd) },
       read: async (fd, buffer) => {
         const file = opened.get(fd), part = file.bytes.subarray(file.at, file.at + buffer.byteLength)
         new Uint8Array(buffer).set(part)
@@ -834,7 +835,7 @@ async function serving(id) {
   served.scheme = { modules: new pure.ModuleUrls(random) }
   const files = new prepared.PreparedFiles(random, () => () => {})
   const serving = { context: { filesDir: '/f' }, prepared: files, modules: served.scheme.modules, incognito: false,
-    manifest: () => id === undefined ? state.manifest : undefined, bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) }, refused: number => { state.refused.push(number) }, isFree: () => state.free } }
+    isModule: (id, path) => path.startsWith('chunk'), manifest: () => id === undefined ? state.manifest : undefined, bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) }, refused: number => { state.refused.push(number) }, isFree: () => state.free } }
   scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
     ...serving, pages, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
   })
@@ -1709,7 +1710,53 @@ test('a tab reports navigations that do not show a new page', async () => {
 test('the web component tells about failed, stopped and downloaded navigations, but not about finished pages', () => {
   const pane = source('components/WebPane')
   assert.match(pane, /onBeforeDownload\(item => \{\s*this\.extensions\?\.abandoned\(item\.getUrl\(\)\)/)
-  assert.match(pane, /onErrorReceive\([^\n]*\n\s*if \(event\.request\.isMainFrame\(\)\) \{\s*this\.extensions\?\.abandoned\(event\.request\.getRequestUrl\(\)\)/)
+  // 预先加载的请求失败不算
+  assert.match(pane, /onErrorReceive\([^\n]*\n\s*if \(event\.request\.isMainFrame\(\) && !isSpeculative\(event\.request\.getRequestHeader\(\)\)\) \{\s*this\.extensions\?\.abandoned\(event\.request\.getRequestUrl\(\)\)/)
+  // 停止之后马上打开别的网页：先了结停止的，标记不能留到新的跳转
+  assert.match(pane, /if \(this\.tab\.loadStopped\) \{\s*this\.tab\.loadStopped = false;\s*this\.extensions\?\.abandoned\(''\);\s*\}\s*this\.extensions\?\.starting\(/)
   assert.match(pane, /if \(this\.tab\.loadStopped\) \{\s*(\/\/[^\n]*\s*)*this\.extensions\?\.abandoned\(''\)/)
-  assert.equal(pane.match(/extensions\?\.abandoned\(/g).length, 3)
+  assert.equal(pane.match(/extensions\?\.abandoned\(/g).length, 4)
+})
+
+test('every script of an extension keeps its address on web pages, and imported modules count themselves', async () => {
+  const { state, first, second, opened } = await serving(undefined)
+  state.manifest = JSON.stringify({ ...PAGE_MANIFEST, web_accessible_resources: [{ resources: ['*.js', '*.png'], matches: ['<all_urls>'] }] })
+  const address = async (path, how) => (await first(at(path), { frame: PAGE, ...how })).headers.location
+  for (const path of ['chunk-a.js', 'plain.js']) {
+    const one = await address(path), two = await address(path)
+    assert.equal(one, at(path + '?starreach-file=sharedmodulebody'))
+    assert.equal(two, one)
+    const text = second(one).text, own = `FILE /f/extensions/${A}/${path}`
+    assert.equal(text, path === 'plain.js' ? own :
+      `${own}\n;typeof starreach_${A}==='function'&&starreach_${A}('count',${own.length});`)
+    assert.equal(second(two).text, text)
+    assert.equal(second(two).status, 403)
+  }
+  // 不是脚本的仍是一次性地址，直接交出文件
+  const image = await address('a.png', { type: 4 })
+  assert.doesNotMatch(image, /sharedmodulebody/)
+  assert.equal(second(image, { headers: { 'Sec-Fetch-Dest': 'image' } }).isFile, true)
+  // 扩展自己的页面里，脚本不改
+  const own = await serving(A)
+  assert.equal(await own.open(), 200)
+  own.opened.clear()
+  assert.equal((await own.ask(at('chunk-a.js'), { frame: at('off.html') })).text, `FILE /f/extensions/${A}/chunk-a.js`)
+  assert.equal(opened.size, 1)
+})
+
+test('a file is closed when the answer cannot be made', async () => {
+  const { state, first, second, opened } = await serving(undefined)
+  state.manifest = JSON.stringify({ ...PAGE_MANIFEST, web_accessible_resources: [{ resources: ['*.png'], matches: ['<all_urls>'] }] })
+  const url = (await first(at('a.png'), { type: 4, frame: PAGE })).headers.location
+  const real = FakeResponse.prototype.setResponseData
+  FakeResponse.prototype.setResponseData = data => { if (typeof data === 'number') throw new Error('bad') }
+  try { assert.equal(second(url, { headers: { 'Sec-Fetch-Dest': 'image' } }).status, 404) } finally { FakeResponse.prototype.setResponseData = real }
+  assert.equal(opened.size, 0)
+})
+
+test('a tab without extensions lets every request pass without looking at it', async () => {
+  const { tab } = await browsing([], {}, [])
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  assert.equal(pane.view.intercept(new Proxy({}, { get() { throw new Error('looked at') } })), null)
 })

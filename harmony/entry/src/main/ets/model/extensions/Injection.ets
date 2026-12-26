@@ -277,6 +277,14 @@ export function moduleOpening(id: string, run: number): string {
   return EXTENSION_ID.test(id) ? moduleAccessor(id, run) + '("open",import.meta.url);' : ''
 }
 
+// 接在被其他模块导入的模块文件后面，说明它有多大，见 shim.js 的 countScript。它不能得到 chrome。
+// 单独一行：文件可能以注释结尾。名字前面不写 globalThis.，文件可能自己声明了它
+export function moduleCount(id: string, bytes: number): string {
+  const name = moduleAccessor(id, 1)
+  return EXTENSION_ID.test(id) && Number.isSafeInteger(bytes) && bytes >= 0 ?
+    '\n;typeof ' + name + "==='function'&&" + name + "('count'," + bytes + ');' : ''
+}
+
 // bytes 是文件大小
 export function modulePrologue(id: string, run: number, bytes: number): string {
   return EXTENSION_ID.test(id) && Number.isSafeInteger(bytes) && bytes >= 0 ?

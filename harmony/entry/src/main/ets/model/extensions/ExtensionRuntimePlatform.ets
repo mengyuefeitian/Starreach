@@ -352,6 +352,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
       });
       serveExtension(controller, {
         context: this.context, bells: bells, pages: expected, modules: modules, prepared: prepared,
+        // 扩展自己的页面里，脚本不改
+        isModule: (): boolean => false,
         id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);

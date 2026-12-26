@@ -248,8 +248,12 @@ export function shouldDisplayHttpError(mainFrame: boolean, requestUrl: string, p
   if (!mainFrame || !pageUrl || requestUrl.split('#')[0] !== pageUrl.split('#')[0]) {
     return false;
   }
-  // ArkWeb may report a speculative navigation as a main-frame error.
-  return !headers.some(header => {
+  return !isSpeculative(headers);
+}
+
+/** ArkWeb may report a speculative navigation as a main-frame error. */
+export function isSpeculative(headers: HttpRequestHeader[]): boolean {
+  return headers.some(header => {
     const name = header.headerKey.toLowerCase();
     return (name === 'sec-purpose' || name === 'purpose') && /\b(?:prefetch|prerender)\b/i.test(header.headerValue);
   });

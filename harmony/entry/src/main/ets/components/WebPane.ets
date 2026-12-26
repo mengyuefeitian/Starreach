@@ -1,7 +1,7 @@
 import { blockSiteNavigation } from '../model/SitePermissions';
 import { clearAdSlots, scanAdSlots } from '../model/AdProtection';
 import { shouldAcceptAdBlockReport } from '../model/AdBlockStats';
-import { isChallengeHttpError, shouldDisplayHttpError, transientErrorDelayMs, externalAppName } from '../model/BrowserCompatibility';
+import { isChallengeHttpError, isSpeculative, shouldDisplayHttpError, transientErrorDelayMs, externalAppName } from '../model/BrowserCompatibility';
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
@@ -108,6 +108,11 @@ export struct WebPane {
   private startNavigation(request: WebResourceRequest): boolean {
     const isBlocked = this.interceptNavigation(request);
     if (!isBlocked && request.isMainFrame()) {
+      // 停止之后马上又打开别的网页：之后的 onLoadFinished 不能算到新的跳转上
+      if (this.tab.loadStopped) {
+        this.tab.loadStopped = false;
+        this.extensions?.abandoned('');
+      }
       this.extensions?.starting(request.getRequestUrl());
     }
     return isBlocked;
@@ -431,6 +436,8 @@ export struct WebPane {
         this.extensions?.attached(this.tab.controller);
       })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
+      // 网页的每个请求都会调用，没有扩展时马上返回。不能只在需要时用 attributeModifier 装上：
+      // 那样装的回调能收到请求，但应答的响应头会丢失（模拟器上确认过）
       .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null =>
         this.extensions?.intercept(event.request) ?? null)
       .onAreaChange((_, area) => {
@@ -537,7 +544,7 @@ export struct WebPane {
         this.onChanged();
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
-        if (event.request.isMainFrame()) {
+        if (event.request.isMainFrame() && !isSpeculative(event.request.getRequestHeader())) {
           this.extensions?.abandoned(event.request.getRequestUrl());
         }
         if (event.request.isMainFrame() && !this.tab.error &&

@@ -39,7 +39,11 @@
   // 与 Resources.ets 的 MAX_UNUSED_MODULES 相同
   const MAX_ISSUED = 256
   const MAX_RUNS = 100
-  const fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
+  // 门铃至少接上这么久才算连得上，否则一接上就断时会不停地重连
+  const STABLE_MS = 5000
+  // 有调用在等，这么久没有动静就自己去取一次
+  const WATCH_MS = 25000
+  const now = Date.now, fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
   const readerOf = W.ReadableStream.prototype.getReader, readNext = W.ReadableStreamDefaultReader.prototype.read
 
   const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
@@ -104,7 +108,10 @@
   const ask = (method, args, data) => promised(resolve => {
     const ticket = token === '' ? '' : apply(callNative, bridge, [token, method, stringify(args), data])
     if (typeof ticket !== 'string' || ticket === '') resolve(invalid())
-    else calls[ticket] = resolve
+    else {
+      calls[ticket] = resolve
+      watch()
+    }
   })
   const answered = (ticket, text, data) => {
     const resolve = calls[ticket]
@@ -383,9 +390,23 @@
   // ---- 门铃 ----
   // 每次换连接加一，旧连接上迟到的事件不再处理
   let bell = 0, failures = 0
+  // 最近一次去取的时间，和有没有在计时
+  let collected = now(), isWatching = false
 
+  // 门铃可能没有送到。一段安静的时间里只取一次：扩展不回复的消息会一直没有结果
+  const watch = () => {
+    if (isWatching) return
+    isWatching = true
+    apply(startTimer, W, [() => {
+      isWatching = false
+      if (token === '' || keysOf(calls).length === 0) return
+      if (now() - collected < WATCH_MS) watch()
+      else try { collect() } catch (error) { report(error) }
+    }, WATCH_MS])
+  }
   const collect = () => {
     if (token === '') return
+    collected = now()
     const text = apply(takeNative, bridge, [token])
     if (typeof text !== 'string' || text === '') {
       ended()
@@ -405,7 +426,12 @@
   }
   const connectBell = number => {
     const mine = ++bell
-    const failed = () => { if (mine === bell) reconnect() }
+    let since
+    const failed = () => {
+      if (mine !== bell) return
+      if (since !== undefined && now() - since >= STABLE_MS) failures = 0
+      reconnect()
+    }
     const guard = run => value => {
       if (mine !== bell) return
       try { run(value) } catch { failed() }
@@ -413,13 +439,13 @@
     guard(() => {
       const options = { __proto__: null, cache: 'no-store', credentials: 'omit' }
       after(sealed(apply(fetch0, W, [BASE + '_starreach/wait/' + number, options])), guard(response => {
+        since = now()
         const reader = apply(readerOf, apply(bodyOf, response, []), [])
         const wait = () => after(sealed(apply(readNext, reader, [])), guard(result => {
           if (result.done) {
             failed()
             return
           }
-          failures = 0
           // 内容处理不了时不影响连接
           try { collect() } catch (error) { report(error) }
           if (mine === bell) wait()
@@ -535,6 +561,9 @@
   // 三个步骤见 Injection.ets 的 moduleWrapper，只有 take 能得到 chrome
   let isOpen = false
   const useModule = (step, value) => {
+    // 模块导入的其他文件，和 document.open() 之后新的一份。都不影响放行
+    if (step === 'count') { countScript(value); return false }
+    if (step === 'replaced') { giveWay(value); return false }
     const allowed = step === 'take' && isOpen
     isOpen = step === 'open' && isIssued(value)
     if (allowed) countScript(value)
@@ -943,6 +972,14 @@
       if (channels[names[i]].count > 0) tell('events.listen', { __proto__: null, event: names[i], on: true })
     }
   }
+  // 网页调用 document.open() 后，新的一份取代这一份。由原生侧核对，不符合时照常继续
+  let isReplaced = false
+  const giveWay = documentId => {
+    if (typeof documentId !== 'string' || token === '') return
+    isReplaced = true
+    after(ask('session.close', { __proto__: null, replacement: documentId }, ''),
+      outcome => { if (outcome.code === 'closed') isReplaced = false })
+  }
   const leave = () => {
     if (token === '') return
     tell('session.close', { __proto__: null })
@@ -950,13 +987,28 @@
     bell++
     forget()
   }
-  // 会话被原生侧结束，例如扩展已停用。正在离开的网页等回来时再处理
+  const openAgain = () => {
+    const again = handshake()
+    failCalls()
+    if (again !== undefined) {
+      connectBell(again.head.bell)
+      listenAgain()
+    }
+    return again !== undefined
+  }
+  // 会话被原生侧结束。正在离开的网页等回来时再处理。
+  // 可能是扩展已停用，也可能是原生侧认错了网页（它靠地址认，见 Bridge.ets 的 navigated），所以再握手一次；停用后密钥无效
+  let hasRetried = false
   const ended = () => {
     token = ''
     bell++
     forget()
     if (leaving) return
-    failCalls()
+    if (hasRetried || isReplaced) failCalls()
+    else {
+      hasRetried = true
+      openAgain()
+    }
     closeLost()
   }
   // 太久没有取，原生侧丢掉了所有内容，会话还在
@@ -967,15 +1019,11 @@
     closeLost()
   }
   const comeBack = () => {
-    if (!leaving) return
+    if (!leaving || isReplaced) return
     leaving = false
     leave()
-    const again = handshake()
-    failCalls()
-    if (again === undefined) return
-    connectBell(again.head.bell)
-    listenAgain()
-    closeLost()
+    hasRetried = false
+    if (openAgain()) closeLost()
   }
   const guarded = run => shown => {
     try { if (shown.isTrusted) run() } catch (error) { report(error) }
@@ -1000,6 +1048,13 @@
   if (!isPage && kind === 'offscreen') apply(listen, W, ['load', () => W.setTimeout(ready), { __proto__: null, once: true }])
 
   connectBell(opened.head.bell)
+  // 同一个 window 里的上一份，网页可能换成了别的
+  if (isPage && run > 1) {
+    run--
+    const before = accessorName()
+    run++
+    try { apply(W[before], undefined, ['replaced', opened.head.documentId]) } catch {}
+  }
 
   // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
   const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }

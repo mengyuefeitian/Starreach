@@ -19,6 +19,8 @@ const NO_RECEIVER = 'Could not establish connection. Receiving end does not exis
 const CLOSED = 'The message port closed before a response was received.'
 const MB = 1024 * 1024
 const MARK = 'M'.repeat(32)
+// 有调用在等时，隔这么久没有动静就自己去取一次
+const WATCH = 25000
 const PERMISSIONS = ['storage', 'tabs', 'alarms', 'offscreen', 'contextMenus', 'scripting', 'userScripts', 'sidePanel', 'webRequest',
   'declarativeNetRequest', 'webNavigation', 'cookies', 'notifications', 'fontSettings']
 const MANIFEST = {
@@ -59,6 +61,7 @@ function memoryFiles(initial = {}) {
 
 const PAGE = `
   var window = globalThis, self = globalThis, frames = globalThis, top = globalThis, parent = globalThis
+  Date.now = clock
   var errors = []
   var console = { error(...a) { errors.push(String(a[a.length - 1]?.message ?? a[a.length - 1])) } }
   // 与浏览器相同：每次分发前取监听列表，分发期间新加的不会执行。capture 为 undefined 时不分捕获和冒泡
@@ -186,7 +189,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     moduleUrl: (session, path) => urls.issue(session.extensionId, path),
     handle: (...args) => handlers.handle(...args)
   })
-  const native = { reset, delays: [], knocks: [], bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
+  const native = { reset, now: 1e12, watches: [], delays: [], knocks: [], bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
 
   const context = (webId, url) => {
     const at = new URL(url)
@@ -202,7 +205,11 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
       return true
     }
     const page = vm.createContext(Object.assign(Object.create(null), {
-      location, knock, setTimeout: (f, ms = 0) => { native.delays.push(ms); return setImmediate(f) }
+      location, knock, clock: () => native.now, setTimeout: (f, ms = 0) => {
+        if (ms === WATCH) return native.watches.push(f)
+        native.delays.push(ms)
+        return setImmediate(f)
+      }
     }))
     vm.runInContext(PAGE, page)
     // 与真机相同，网页的函数或对象一旦交给桥就会漏，所以只收文本、只给文本
@@ -1102,15 +1109,18 @@ test('a page that is written again gets its own chrome and its own copy of the m
   const native = await world({ modules: ['main.js'] })
   const made = native.content()
   const { page } = made, name = 'starreach_' + A
-  const second = made.again(), third = made.again()
-  assert.notEqual(second, made.chrome)
-  for (const [chrome, own, mark] of [[made.chrome, name, ''], [second, name + '_2', '&starreach-run=2'], [third, name + '_3', '&starreach-run=3']]) {
+  const names = [name, name + '_2', name + '_3']
+  let chrome = made.chrome
+  for (const [at, mark] of ['', '&starreach-run=2', '&starreach-run=3'].entries()) {
     const url = chrome.runtime.getURL('main.js')
     assert.match(url, new RegExp('starreach-module=\\w+' + mark + '$'))
-    for (const other of [name, name + '_2', name + '_3']) {
+    for (const other of names.slice(0, at + 1)) {
       page[other]('open', url + '&starreach-part=open')
-      assert.equal(page[other]('take', 1)?.chrome, other === own ? chrome : undefined)
+      assert.equal(page[other]('take', 1)?.chrome, other === names[at] ? chrome : undefined)
     }
+    const before = chrome
+    chrome = made.again()
+    assert.notEqual(chrome, before)
   }
 })
 
@@ -1814,4 +1824,142 @@ test('a page that locks the body only makes the page collect less often', async 
   assert.ok(page.locks > 0)
   native.sessions.closeWeb('t1')
   await settle()
+})
+
+test('a session that was ended by mistake is opened again, once', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  const { chrome, page } = native.content()
+  const events = []
+  chrome.runtime.onMessage.addListener((message, from, respond) => respond('page ' + message))
+  bg.runtime.onConnect.addListener(() => {})
+  chrome.runtime.connect().onDisconnect.addListener(() => events.push('closed'))
+  await settle()
+  const end = async () => {
+    native.sessions.ofWeb('t1').forEach(session => native.sessions.close(session.token))
+    for (let i = 0; i < 6; i++) await settle()
+  }
+  await end()
+  assert.deepEqual(events, ['closed'])
+  assert.equal(await bg.tabs.sendMessage(7, 1), 'page 1')
+  await chrome.storage.local.set({ a: 1 })
+  assert.equal(page.doors.size, 1)
+  await end()
+  await assert.rejects(chrome.storage.local.get('a'), /context invalidated/)
+  assert.equal(native.sessions.ofWeb('t1').length, 0)
+  // 离开再回来之后又可以一次
+  page.hide()
+  await settle()
+  native.sessions.navigated('t1', SITE, false)
+  page.show()
+  await end()
+  assert.equal(await bg.tabs.sendMessage(7, 2), 'page 2')
+})
+
+test('after document.open() the new run takes the place of the old one', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  const made = native.content()
+  const frames = []
+  bg.runtime.onMessage.addListener((message, from) => { frames.push(from.frameId) })
+  made.chrome.runtime.onMessage.addListener((message, from, respond) => respond('old'))
+  await settle()
+  for (let i = 0; i < 3; i++) {
+    const before = made.page.out.chrome
+    const chrome = made.again()
+    chrome.runtime.onMessage.addListener((message, from, respond) => respond('new ' + i))
+    for (let n = 0; n < 6; n++) await settle()
+    assert.equal(native.sessions.ofWeb('t1').length, 1)
+    assert.equal(made.page.doors.size, 1)
+    chrome.runtime.sendMessage(1).catch(() => {})
+    await settle()
+    assert.equal(await bg.tabs.sendMessage(7, 1, { frameId: 0 }), 'new ' + i)
+    await assert.rejects(before.runtime.sendMessage(1), /context invalidated/)
+  }
+  assert.deepEqual(frames, [0, 0, 0])
+  // 旧的一份不能在返回网页时又开一个
+  made.page.hide()
+  await settle()
+  native.sessions.navigated('t1', SITE, false)
+  made.page.show()
+  for (let n = 0; n < 6; n++) await settle()
+  assert.equal(native.sessions.ofWeb('t1').length, 1)
+  assert.equal(native.sessions.ofWeb('t1')[0].frameId, 0)
+})
+
+test('a page cannot end the session of an extension through its accessor', async () => {
+  const native = await world()
+  const { chrome, page } = native.content()
+  for (const value of ['x', undefined, 5, native.sessions.ofWeb('t1')[0].documentId]) page['starreach_' + A]('replaced', value)
+  await settle()
+  await chrome.storage.local.set({ a: 1 })
+  assert.deepEqual(plain(await chrome.storage.local.get('a')), { a: 1 })
+  native.sessions.ofWeb('t1').forEach(session => native.sessions.close(session.token))
+  for (let i = 0; i < 6; i++) await settle()
+  await chrome.storage.local.set({ a: 2 })
+})
+
+test('a file that a module imports is counted without opening the way to chrome', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const { chrome, page } = native.content('t1', { before: `var sizes = []; { const real = ArrayBuffer
+    window.ArrayBuffer = function (size) { sizes.push(size); return new real(size) } };` })
+  const use = page['starreach_' + A]
+  use('open', chrome.runtime.getURL('main.js'))
+  // 被导入的文件先执行
+  assert.equal(use('count', 300), undefined)
+  assert.equal(use('take', 10).chrome, chrome)
+  assert.equal(use('count', 'x'), undefined)
+  assert.equal(use('take', 10), undefined)
+  assert.deepEqual([...page.sizes], [600, 20])
+})
+
+test('connections that end at once are made less and less often, one that lasted starts afresh', async () => {
+  const native = await world()
+  const { page } = native.content()
+  await settle()
+  const drop = async lasted => {
+    native.now += lasted
+    ;[...page.doors][0].fail()
+    for (let i = 0; i < 4; i++) await settle()
+  }
+  native.delays.length = 0
+  for (let i = 0; i < 4; i++) await drop(200)
+  assert.deepEqual(native.delays, [100, 1000, 2000, 4000])
+  await drop(60000)
+  await drop(200)
+  assert.deepEqual(native.delays.slice(4), [100, 1000])
+})
+
+test('a call whose notice was lost is collected after a while, and nothing is asked without calls', async () => {
+  const native = await world()
+  const ring = native.bridge.connectBell.bind(native.bridge)
+  let deaf = false
+  native.bridge.connectBell = (web, id, url, number, bell) => ring(web, id, url, number, { ...bell, ring: () => { if (!deaf) bell.ring() } })
+  let takes = 0
+  const take = native.bridge.take.bind(native.bridge)
+  native.bridge.take = (...given) => { takes++; return take(...given) }
+  const { chrome } = native.content()
+  await chrome.storage.local.set({ a: 1 })
+  await settle()
+  const quiet = async () => {
+    native.now += WATCH
+    native.watches.splice(0).forEach(run => run())
+    await settle()
+  }
+  takes = 0
+  await quiet()
+  assert.equal(takes, 0)
+  assert.equal(native.watches.length, 0)
+  deaf = true
+  let done = false
+  chrome.storage.local.set({ a: 2 }).then(() => { done = true })
+  for (let i = 0; i < 4; i++) await settle()
+  assert.deepEqual([done, takes, native.watches.length], [false, 0, 1])
+  await quiet()
+  assert.deepEqual([done, takes], [true, 1])
+  // 一直没有结果的调用不会让它反复去取
+  native.files.gate = new Promise(() => {})
+  chrome.storage.local.set({ a: 3 }).catch(() => {})
+  for (let i = 0; i < 5; i++) await quiet()
+  assert.equal(takes, 2)
 })

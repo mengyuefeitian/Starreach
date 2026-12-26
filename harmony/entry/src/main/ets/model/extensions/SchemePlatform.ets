@@ -4,7 +4,7 @@ import { util } from '@kit.ArkTS';
 import { WebNetErrorList, webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { moduleOpening, modulePrologue, moduleWrapper } from './Injection';
+import { moduleCount, moduleOpening, modulePrologue, moduleWrapper } from './Injection';
 import { Bell } from './Mailbox';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
@@ -58,6 +58,8 @@ export interface ExtensionServing {
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
+  // 是不是用了 import、export 的脚本，见 PackageTasksPlatform 的 moduleScripts
+  isModule: (id: string, path: string) => boolean;
   // 每个网页组件单独一个，用 createPreparedFiles 创建。组件的 onInterceptRequest 要调用 interceptExtension
   prepared: PreparedFiles;
   // 这个网页组件属于哪个扩展，有 files 时必填
@@ -223,25 +225,35 @@ async function sendFile(file: fileIo.File, handler: webview.WebResourceHandler):
   }
 }
 
-// 整个文件只占一份内存，页面脚本约 5 MB
-async function moduleContent(url: ExtensionUrl, file: fileIo.File): Promise<ArrayBuffer> {
-  if (url.part !== 'body') {
-    const parts = moduleParts(url);
-    const text = url.part === 'open' ? moduleOpening(url.id, url.run) : moduleWrapper(url.id, url.run, parts.opening, parts.body);
-    return new util.TextEncoder().encodeInto(text).slice().buffer as ArrayBuffer;
-  }
+// 空文本时系统的 encodeInto 返回 undefined
+function bytesOf(text: string): Uint8Array {
+  return text === '' ? new Uint8Array(0) : new util.TextEncoder().encodeInto(text);
+}
+
+function shortModule(url: ExtensionUrl): ArrayBuffer {
+  const parts = moduleParts(url);
+  const text = url.part === 'open' ? moduleOpening(url.id, url.run) : moduleWrapper(url.id, url.run, parts.opening, parts.body);
+  return bytesOf(text).slice().buffer as ArrayBuffer;
+}
+
+// 网页里的脚本。整个文件只占一份内存，页面脚本约 5 MB。
+// import() 的正文开头取走 chrome；它导入的其他模块在末尾报告大小；普通脚本不改
+async function scriptContent(url: ExtensionUrl, file: fileIo.File, isModule: boolean): Promise<ArrayBuffer> {
   const size = (await fileIo.stat(file.fd)).size;
-  const start = new util.TextEncoder().encodeInto(modulePrologue(url.id, url.run, size));
-  const content = new Uint8Array(start.length + size);
+  const start = bytesOf(url.part === 'body' ? modulePrologue(url.id, url.run, size) : '');
+  const last = bytesOf(url.part !== 'body' && isModule ? moduleCount(url.id, size) : '');
+  const content = new Uint8Array(start.length + size + last.length);
   content.set(start);
+  content.set(last, start.length + size);
   const chunk = new ArrayBuffer(READ_BYTES);
   let at = start.length;
-  while (at < content.length) {
+  const end = start.length + size;
+  while (at < end) {
     const count = await fileIo.read(file.fd, chunk);
     if (count <= 0) {
       throw new Error('The file could not be read');
     }
-    content.set(new Uint8Array(chunk, 0, Math.min(count, content.length - at)), at);
+    content.set(new Uint8Array(chunk, 0, Math.min(count, end - at)), at);
     at += count;
   }
   return content.buffer as ArrayBuffer;
@@ -253,17 +265,17 @@ function isServedNow(context: common.UIAbilityContext, id: string, incognito: bo
   return shared.held.indexOf(id) < 0 && isServed(shared.store.read().filter(canRun), id, incognito);
 }
 
-// 正文，见 moduleContent。找不到文件时返回 undefined
-async function moduleBody(folder: string, url: ExtensionUrl, csp: string, toPage: boolean): Promise<PreparedFile | undefined> {
+// 见 scriptContent。找不到文件时返回 undefined
+async function pageScript(folder: string, url: ExtensionUrl, csp: string, isModule: boolean): Promise<PreparedFile | undefined> {
   const file = await openPackaged(folder, url.path);
   if (file === undefined) {
     return undefined;
   }
   try {
-    const body: PreparedFile = {
-      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: toPage, content: await moduleContent(url, file)
+    const script: PreparedFile = {
+      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: true, content: await scriptContent(url, file, isModule)
     };
-    return body;
+    return script;
   } finally {
     await fileIo.close(file);
   }
@@ -301,9 +313,10 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
   }
   const toPage = access === 'page';
   const origin = siteOrigin(request.frameUrl);
-  if (url.part === 'body') {
-    moveTo(serving.prepared, await serving.prepared.share(address, origin, version,
-      (): Promise<PreparedFile | undefined> => moduleBody(folder, url, csp, toPage)), origin, toPage, handler);
+  // 网页里的脚本每次都用相同的地址，见 PreparedFiles.ets；一次性地址的两段很短，除外
+  if (toPage && request.kind === 'script' && (url.part === 'body' || !isModule)) {
+    moveTo(serving.prepared, await serving.prepared.share(address, origin, version, (): Promise<PreparedFile | undefined> =>
+      pageScript(folder, url, csp, serving.isModule(url.id, url.path))), origin, toPage, handler);
     return;
   }
   const file = await openPackaged(folder, url.path);
@@ -322,7 +335,7 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
     }
     const prepared: PreparedFile = {
       location: folder + '/' + url.path, path: url.path, csp: csp, toPage: toPage,
-      content: isModule ? await moduleContent(url, file) : undefined
+      content: isModule ? shortModule(url) : undefined
     };
     moveTo(serving.prepared, serving.prepared.add(address, prepared, origin, version), origin, toPage, handler);
   } finally {
@@ -405,14 +418,22 @@ function preparedAnswer(file: PreparedFile | undefined): WebResourceResponse {
   if (file === undefined) {
     return refusal();
   }
-  let data: number | ArrayBuffer;
+  const headers = fileHeaders(file.path, file.csp, file.toPage);
+  if (file.content !== undefined) {
+    return interceptAnswer(OK, contentType(file.path), headers, file.content);
+  }
+  let opened: fileIo.File | undefined = undefined;
   try {
+    opened = fileIo.openSync(file.location, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW);
     // 文件由系统读完后关闭；File 对象被回收时不会再关一次，两点都在模拟器上确认过
-    data = file.content ?? fileIo.openSync(file.location, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW).fd;
+    return interceptAnswer(OK, contentType(file.path), headers, opened.fd);
   } catch {
+    // 没有交出去的要自己关
+    if (opened !== undefined) {
+      fileIo.closeSync(opened);
+    }
     return interceptAnswer(NOT_FOUND, 'text/plain', [], new ArrayBuffer(0));
   }
-  return interceptAnswer(OK, contentType(file.path), fileHeaders(file.path, file.csp, file.toPage), data);
 }
 
 function fail(handler: webview.WebResourceHandler, error: Error): void {

@@ -1163,3 +1163,90 @@ test('after an abandoned navigation an iframe at that address is an ordinary ifr
   assert.equal(sessions.check(early.token, 't1', NEXT)?.frameId, 0)
   assert.doesNotThrow(() => sessions.abandoned('none', NEXT))
 })
+
+test('a new page that changed its address before it was reported keeps its session', async () => {
+  const { sessions, tabKey } = await setup()
+  const NEXT = 'https://www.example.com/next', PUSHED = 'https://www.example.com/next/part'
+  sessions.starting('t1', NEXT)
+  const early = sessions.open(tabKey, 't1', NEXT)
+  // pushState 之后的调用带着新地址
+  assert.equal(sessions.check(early.token, 't1', PUSHED), early)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(early.token, 't1', PUSHED)?.frameId, 0)
+  // 反过来，旧网页改成要去的地址也不算新网页
+  const other = sessions.open(tabKey, 't1', NEXT + '/child')
+  sessions.starting('t1', NEXT)
+  sessions.check(other.token, 't1', NEXT)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(other.token, 't1', NEXT), undefined)
+})
+
+test('when one of two navigations to the same address fails, the other one stays', async () => {
+  const { sessions, tabKey } = await setup()
+  const NEXT = 'https://www.example.com/next'
+  const old = sessions.open(tabKey, 't1', SITE)
+  sessions.starting('t1', NEXT)
+  sessions.starting('t1', NEXT)
+  sessions.abandoned('t1', NEXT)
+  const early = sessions.open(tabKey, 't1', NEXT)
+  assert.equal(early.frameId, 0)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(early.token, 't1', NEXT)?.frameId, 0)
+  assert.equal(sessions.check(old.token, 't1', SITE), undefined)
+})
+
+test('of two navigations to the same address the last one decides which sessions are new', async () => {
+  const { sessions, tabKey } = await setup()
+  const NEXT = 'https://www.example.com/next'
+  sessions.starting('t1', NEXT)
+  const first = sessions.open(tabKey, 't1', NEXT)
+  sessions.starting('t1', NEXT)
+  const second = sessions.open(tabKey, 't1', NEXT)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(first.token, 't1', NEXT), undefined)
+  assert.equal(sessions.check(second.token, 't1', NEXT)?.frameId, 0)
+})
+
+test('only the last navigations are remembered', async () => {
+  const { sessions, tabKey } = await setup()
+  const at = i => 'https://www.example.com/' + i
+  sessions.open(tabKey, 't1', SITE)
+  for (let i = 0; i < 500; i++) sessions.starting('t1', at(i))
+  assert.ok(sessions.webs.find(web => web.webId === 't1').pending.length <= 8)
+  const early = sessions.open(tabKey, 't1', at(499))
+  sessions.navigated('t1', at(499), false)
+  assert.equal(sessions.check(early.token, 't1', at(499))?.frameId, 0)
+})
+
+test('a queue that is dropped lets everyone waiting for it go on', async () => {
+  const { Mailbox } = await loadFile('Mailbox')
+  for (const end of [box => { while (box.push(0, '', 'x'.repeat(4 * 1024 * 1024))); }, box => box.close()]) {
+    const box = new Mailbox(() => 'n'.repeat(16), () => {})
+    box.push(0, '', 'x'.repeat(3 * 1024 * 1024))
+    let released = 0
+    box.drained().then(() => { released++ })
+    box.drained().then(() => { released++ })
+    await Promise.resolve()
+    assert.equal(released, 0)
+    end(box)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(released, 2)
+  }
+})
+
+test('a session gives its place only to a later one of the same extension, site and web view', async () => {
+  const native = await setup()
+  const { sessions, tabKey } = native
+  const main = await native.frame('t1', SITE, tabKey)
+  const elsewhere = sessions.open(tabKey, 't1', 'https://ads.example.net/')
+  const mine = () => sessions.ofWeb('t1').find(one => one.frameId === 0)
+  for (const replacement of ['none', '', 5, elsewhere.documentId, mine().documentId]) {
+    assert.equal((await main.call('session.close', { replacement })).ok, false, String(replacement))
+    assert.notEqual(mine(), undefined)
+  }
+  const old = mine(), next = sessions.open(tabKey, 't1', SITE)
+  assert.notEqual(next.frameId, 0)
+  await main.call('session.close', { replacement: next.documentId })
+  assert.equal(sessions.check(old.token, 't1', SITE), undefined)
+  assert.equal(sessions.check(next.token, 't1', SITE)?.frameId, 0)
+})
