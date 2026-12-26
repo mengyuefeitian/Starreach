@@ -995,7 +995,7 @@ test('the web view reports when its page is shown', async () => {
 test('generated files are given only to the extension they were made for', async () => {
   const { hostedFile } = await loadFile('Resources')
   const files = new Map([['_starreach/shim.js', 'KEY']])
-  const url = id => ({ id, path: '_starreach/shim.js', token: '', part: '' })
+  const url = id => ({ id, path: '_starreach/shim.js', token: '', part: '', run: 1 })
   assert.equal(hostedFile(url(A), 'extension', A, files), 'KEY')
   assert.equal(hostedFile(url(B), 'extension', A, files), undefined)
   assert.equal(hostedFile(url(A), 'page', A, files), undefined)
@@ -1463,6 +1463,14 @@ test('a module asked for before the browser knows the page is judged by the page
   const file = `FILE /f/extensions/${A}/m.js`
   assert.equal(second(moved.headers.location).text, `const {chrome,globalThis,window,self}=starreach_${A}("take",${file.length});${file}`)
   for (const used of [opening, body]) assert.equal((await ask(used, { site: 'cross-site' })).status, 403)
+  // 同一个 window 里再运行一次的脚本，用另一个取用函数
+  const again = await ask(served.scheme.modules.issue(A, 'm.js', PAGE) + '&starreach-run=2', { site: 'cross-site' })
+  const parts = [...again.text.matchAll(/import[^"]*"([^"]+)"/g)].map(found => found[1])
+  assert.match(again.text, new RegExp(`;starreach_${A}_2\\("close"\\);$`))
+  assert.equal((await ask(parts[0], { site: 'cross-site' })).text, `starreach_${A}_2("open",import.meta.url);`)
+  const other = await first(parts[1], { site: 'cross-site' })
+  assert.notEqual(other.headers.location, moved.headers.location)
+  assert.match(second(other.headers.location).text, new RegExp(`=starreach_${A}_2\\("take",`))
   // 下一次加载，正文最终的地址不变
   await ask(served.scheme.modules.issue(A, 'm.js', PAGE), { site: 'cross-site' })
   assert.equal((await first(body, { site: 'cross-site' })).headers.location, moved.headers.location)

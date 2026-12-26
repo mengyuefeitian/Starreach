@@ -11,6 +11,8 @@ export interface ExtensionUrl {
   token: string
   // 模块的哪一段，见 ModuleUrls
   part: ModulePart
+  // 同一个 window 里第几次运行，见 Injection.ets 的 moduleAccessor。由网页一侧加上，不可信，只决定名字和地址
+  run: number
 }
 
 // 主页面跳转、子框架跳转、脚本（含 import()）、其他普通请求
@@ -48,6 +50,9 @@ interface ModuleGrant {
 export const EXTENSION_SCHEME = 'starreach-extension'
 const MODULE_KEY = 'starreach-module'
 const PART_KEY = 'starreach-part'
+const RUN_KEY = 'starreach-run'
+// 2 到 100，与 shim.js 的 MAX_RUNS 相同
+const LATER_RUN = /^(?:[2-9]|[1-9][0-9]|100)$/
 // 门铃，见 Bridge.ets
 const WAIT_FOLDER = '_starreach/wait/'
 const BELL_NUMBER = /^[A-Za-z0-9]{16,64}$/
@@ -110,6 +115,16 @@ function modulePart(query: string, token: string): ModulePart | undefined {
   return part === 'open' && token !== '' ? 'open' : part === 'body' && token === '' ? 'body' : undefined
 }
 
+// 没写时是第一次。只能用在模块地址上，写错时返回 0
+function moduleRun(query: string, isModule: boolean): number {
+  const marks = marksOf(query, RUN_KEY)
+  if (marks.length === 0) {
+    return 1
+  }
+  const run = marks[0].substring(RUN_KEY.length + 1)
+  return isModule && marks.length === 1 && LATER_RUN.test(run) ? Number(run) : 0
+}
+
 // 没有模块标记时为空；标记写错或重复时返回 undefined，不能当作普通地址
 function moduleToken(query: string): string | undefined {
   const marks = marksOf(query, MODULE_KEY)
@@ -137,7 +152,11 @@ export function parseExtensionUrl(url: string): ExtensionUrl | undefined {
   if (!isPackagePath(path) || token === undefined || part === undefined) {
     return undefined
   }
-  const parsed: ExtensionUrl = { id: found[1], path: path, token: token, part: part }
+  const run = moduleRun(found[3] ?? '', token !== '' || part !== '')
+  if (run === 0) {
+    return undefined
+  }
+  const parsed: ExtensionUrl = { id: found[1], path: path, token: token, part: part, run: run }
   return parsed
 }
 
@@ -443,10 +462,11 @@ export interface ModuleParts {
 
 // url 是 issue 发出的一次性地址。正文的地址里没有随机数，每次都相同
 export function moduleParts(url: ExtensionUrl): ModuleParts {
-  const address = extensionUrl(url.id, url.path)
+  const address = extensionUrl(url.id, url.path) + '?'
+  const run = url.run === 1 ? '' : RUN_KEY + '=' + url.run + '&'
   const parts: ModuleParts = {
-    opening: address + '?' + MODULE_KEY + '=' + url.token + '&' + PART_KEY + '=open',
-    body: address + '?' + PART_KEY + '=body'
+    opening: address + MODULE_KEY + '=' + url.token + '&' + run + PART_KEY + '=open',
+    body: address + run + PART_KEY + '=body'
   }
   return parts
 }

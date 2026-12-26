@@ -242,6 +242,11 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     const key = sessions.grant(webId, id)
     made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key))
     made.chrome = made.page.out.chrome
+    // document.open() 之后系统在同一个 window 里再注入一次
+    made.again = () => {
+      made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key))
+      return made.page.out.chrome
+    }
     return made
   }
   return native
@@ -1043,6 +1048,29 @@ test('a module gets chrome once, after its one-time address opened the way', asy
   assert.equal(use('take', 10), undefined)
   open(old[1])
   assert.equal(use('take', 10).chrome, chrome)
+})
+
+test('a page that is written again gets its own chrome and its own copy of the modules', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const made = native.content()
+  const { page } = made, name = 'starreach_' + A
+  const second = made.again(), third = made.again()
+  assert.notEqual(second, made.chrome)
+  for (const [chrome, own, mark] of [[made.chrome, name, ''], [second, name + '_2', '&starreach-run=2'], [third, name + '_3', '&starreach-run=3']]) {
+    const url = chrome.runtime.getURL('main.js')
+    assert.match(url, new RegExp('starreach-module=\\w+' + mark + '$'))
+    for (const other of [name, name + '_2', name + '_3']) {
+      page[other]('open', url + '&starreach-part=open')
+      assert.equal(page[other]('take', 1)?.chrome, other === own ? chrome : undefined)
+    }
+  }
+})
+
+test('a page cannot make the shim look for a free name forever', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const taken = `for (let i = 1; i < 500; i++) window['starreach_${A}' + (i === 1 ? '' : '_' + i)] = 1;`
+  const made = native.content('t1', { before: taken })
+  assert.equal(made.chrome, undefined)
 })
 
 // V8 不计算脚本原文占的内存，不会因此回收；ArrayBuffer 它会计算

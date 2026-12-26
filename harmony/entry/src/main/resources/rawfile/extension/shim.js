@@ -38,6 +38,7 @@
   const ArrayBuffer0 = ArrayBuffer, BYTES_PER_CHARACTER = 2
   // 与 Resources.ets 的 MAX_UNUSED_MODULES 相同
   const MAX_ISSUED = 256
+  const MAX_RUNS = 100
   const fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
   const readerOf = W.ReadableStream.prototype.getReader, readNext = W.ReadableStreamDefaultReader.prototype.read
 
@@ -499,6 +500,12 @@
   }
 
   // ---- 一次性模块 ----
+  // 网页调用 document.open() 后，系统在同一个 window 里再运行一次这段脚本，旧的取用函数和模块都还在，
+  // 所以从第二次起名字和模块地址带上次数，见 Injection.ets 的 moduleAccessor
+  let run = 1
+  const accessorName = () => 'starreach_' + ID + (run === 1 ? '' : '_' + run)
+  if (isPage) while (run <= MAX_RUNS && accessorName() in W) run++
+  if (run > MAX_RUNS) { tell('session.close', { __proto__: null }); return undefined }
   // 已经发出、还没有用过的地址
   const issued = { __proto__: null }
   const remember = address => {
@@ -546,7 +553,7 @@
         const address = apply(moduleUrlNative, bridge, [token, name])
         if (typeof address === 'string' && address !== '') {
           remember(address)
-          return address
+          return run === 1 ? address : address + '&starreach-run=' + run
         }
       }
       return BASE + name
@@ -996,5 +1003,5 @@
 
   // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
   const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }
-  return { chrome, moduleName: 'starreach_' + ID, useModule, network }
+  return { chrome, moduleName: accessorName(), useModule, network }
 })

@@ -26,8 +26,8 @@ const access = async (extra, text = SHARED) => {
 
 test('an extension address gives its id and decoded path', async () => {
   const { parseExtensionUrl } = await load()
-  assert.deepEqual(parseExtensionUrl(at('main.js')), { id: A, path: 'main.js', token: '', part: '' })
-  assert.deepEqual(parseExtensionUrl(at('a%20b/%E4%B8%AD.js?x=1#y')), { id: A, path: 'a b/中.js', token: '', part: '' })
+  assert.deepEqual(parseExtensionUrl(at('main.js')), { id: A, path: 'main.js', token: '', part: '', run: 1 })
+  assert.deepEqual(parseExtensionUrl(at('a%20b/%E4%B8%AD.js?x=1#y')), { id: A, path: 'a b/中.js', token: '', part: '', run: 1 })
 })
 
 test('addresses that leave the package are refused', async () => {
@@ -339,7 +339,7 @@ test('a one-time module address works once, and lets its two parts be loaded onc
   const url = modules.issue(A, 'a b/main.js')
   assert.equal(url, at(`a%20b/main.js?${TOKEN}=token-000000000001`))
   const parsed = parseExtensionUrl(url)
-  assert.deepEqual(parsed, { id: A, path: 'a b/main.js', token: 'token-000000000001', part: '' })
+  assert.deepEqual(parsed, { id: A, path: 'a b/main.js', token: 'token-000000000001', part: '', run: 1 })
   const { opening, body } = moduleParts(parsed)
   assert.equal(opening, url + `&${PART}=open`)
   // 正文的地址每次都一样，编译结果才能重复使用
@@ -351,6 +351,22 @@ test('a one-time module address works once, and lets its two parts be loaded onc
   assert.equal(modules.consume(parsed), false)
   assert.deepEqual([modules.consume(first), modules.consume(second)], [true, true])
   assert.deepEqual([modules.consume(first), modules.consume(second)], [false, false])
+})
+
+test('a script that runs again in the same window gets other addresses for its modules', async () => {
+  const { ModuleUrls, moduleParts, parseExtensionUrl } = await load()
+  const modules = new ModuleUrls(counter())
+  const url = modules.issue(A, 'main.js') + '&starreach-run=2'
+  const parsed = parseExtensionUrl(url)
+  assert.equal(parsed.run, 2)
+  const { opening, body } = moduleParts(parsed)
+  assert.deepEqual([opening, body], [`${url}&${PART}=open`, at(`main.js?starreach-run=2&${PART}=body`)])
+  assert.deepEqual([opening, body].map(address => parseExtensionUrl(address).run), [2, 2])
+  assert.deepEqual([url, opening, body].map(address => modules.consume(parseExtensionUrl(address))), [true, true, true])
+  for (const run of ['', '=', '=1', '=0', '=02', '=101', '=x', '=2&starreach-run=3']) {
+    assert.equal(parseExtensionUrl(at(`main.js?${PART}=body&starreach-run${run}`)), undefined, run)
+  }
+  assert.equal(parseExtensionUrl(at('main.js?starreach-run=2')), undefined)
 })
 
 test('module parts that do not fit together are refused', async () => {

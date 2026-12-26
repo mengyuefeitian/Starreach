@@ -9,7 +9,7 @@
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
 // - 第二个参数 kind 只有 buildPageShim 使用。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
-// - moduleName 是网页全局里取用函数的名字，与 moduleAccessor 相同。useModule(step, value) 只在可以交出 chrome 时返回 true，
+// - moduleName 是网页全局里取用函数的名字，规则与 moduleAccessor 相同。useModule(step, value) 只在可以交出 chrome 时返回 true，
 //   三个步骤见本文件末尾的 modulePrologue。
 //
 // 已知限制：
@@ -252,8 +252,10 @@ export function buildPageShim(shim: string, network: string, key: string, kind: 
     '{const made=(' + shim + '\n)("' + key + '","' + kind + '");if(made){window.chrome=made.chrome;(' + network + '\n)(made.network)}}' : ''
 }
 
-export function moduleAccessor(id: string): string {
-  return 'starreach_' + id
+// run：同一个 window 里第几次运行。网页调用 document.open() 后系统会再注入一次，旧的取用函数和模块都还在，所以要换名字和地址。
+// 名字的规则与 shim.js 的 moduleName 相同
+function moduleAccessor(id: string, run: number): string {
+  return 'starreach_' + id + (run === 1 ? '' : '_' + run)
 }
 
 // 网页里 import() 的模块分三段，浏览器按顺序执行，中间不会插入网页的代码：
@@ -262,18 +264,18 @@ export function moduleAccessor(id: string): string {
 // - moduleWrapper：扩展 import() 得到的就是它，也是一次性地址。加载前两段，转出正文的导出，最后收回放行（close）。
 // 正文的地址和内容每次都相同：V8 的编译缓存按地址和内容认脚本，不同时每个网页都留下一整份脚本和编译结果，普通的回收清不掉。
 // 所以凭据只能放在前面很短的一段里。id 不对时返回空，此时不要发出内容。
-export function moduleWrapper(id: string, opening: string, body: string): string {
+export function moduleWrapper(id: string, run: number, opening: string, body: string): string {
   return EXTENSION_ID.test(id) ?
     'import "' + opening + '";import * as m from "' + body + '";export * from "' + body + '";export default m.default;' +
-      moduleAccessor(id) + '("close");' : ''
+      moduleAccessor(id, run) + '("close");' : ''
 }
 
-export function moduleOpening(id: string): string {
-  return EXTENSION_ID.test(id) ? moduleAccessor(id) + '("open",import.meta.url);' : ''
+export function moduleOpening(id: string, run: number): string {
+  return EXTENSION_ID.test(id) ? moduleAccessor(id, run) + '("open",import.meta.url);' : ''
 }
 
 // bytes 是文件大小
-export function modulePrologue(id: string, bytes: number): string {
+export function modulePrologue(id: string, run: number, bytes: number): string {
   return EXTENSION_ID.test(id) && Number.isSafeInteger(bytes) && bytes >= 0 ?
-    'const {chrome,globalThis,window,self}=' + moduleAccessor(id) + '("take",' + bytes + ');' : ''
+    'const {chrome,globalThis,window,self}=' + moduleAccessor(id, run) + '("take",' + bytes + ');' : ''
 }

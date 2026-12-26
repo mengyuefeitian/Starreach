@@ -300,7 +300,7 @@ test('without a handshake only MAIN scripts run', async () => {
 test('modules get the extension objects only when the shim allows it', async () => {
   const { modulePrologue } = await loadFile('Injection')
   const page = await inject([isolated('window.mine = 1')])
-  const prologue = modulePrologue(ID, 5000)
+  const prologue = modulePrologue(ID, 1, 5000)
   assert.equal(prologue.includes('\n'), false)
   assert.equal(page.run(`(() => { ${prologue} return chrome.runtime.id + window.mine + (window === self && self === globalThis) })()`), 'ext1true')
   assert.deepEqual(list(page.run('opened')), [['take', 5000]])
@@ -309,14 +309,15 @@ test('modules get the extension objects only when the shim allows it', async () 
   assert.deepEqual(list(page.run(`(({ writable, enumerable, configurable }) => [writable, enumerable, configurable])(Object.getOwnPropertyDescriptor(window, '${NAME}'))`)),
     [false, false, false])
   for (const [id, bytes] of [['a b', 1], ['', 1], ['x'.repeat(32), 1], [ID, -1], [ID, 1.5], [ID, NaN]]) {
-    assert.equal(modulePrologue(id, bytes), '')
+    assert.equal(modulePrologue(id, 1, bytes), '')
   }
 })
 
 // 内容每次不同时，V8 的编译缓存会留下每个网页的整份脚本
 test('the line added to a module is the same for every page', async () => {
   const { modulePrologue } = await loadFile('Injection')
-  assert.equal(modulePrologue(ID, 4943344), `const {chrome,globalThis,window,self}=${NAME}("take",4943344);`)
+  assert.equal(modulePrologue(ID, 1, 4943344), `const {chrome,globalThis,window,self}=${NAME}("take",4943344);`)
+  assert.equal(modulePrologue(ID, 2, 5), `const {chrome,globalThis,window,self}=${NAME}_2("take",5);`)
 })
 
 // 用真正的模块执行一遍：先开门，再执行正文，最后关门，导出原样转出
@@ -326,16 +327,16 @@ test('the one-time module opens the way for the file right before it runs', asyn
   globalThis.log = text => steps.push(text)
   globalThis[NAME] = (step, value) => { steps.push([step, value]); return step === 'take' ? { chrome: 'mine', globalThis: 1, window: 1, self: 1 } : undefined }
   const module = text => 'data:text/javascript,' + encodeURIComponent(text)
-  const opening = module(moduleOpening(ID))
-  const load = async body => ({ ...await import(module(moduleWrapper(ID, opening, module(modulePrologue(ID, 7) + body)))) })
+  const opening = module(moduleOpening(ID, 1))
+  const load = async body => ({ ...await import(module(moduleWrapper(ID, 1, opening, module(modulePrologue(ID, 1, 7) + body)))) })
   const one = await load('log(chrome); export const a = 1; export default 2')
   assert.deepEqual(steps, [['open', opening], ['take', 7], 'mine', ['close', undefined]])
   assert.deepEqual(one, { a: 1, default: 2 })
   assert.deepEqual(await load('export const b = 1'), { b: 1, default: undefined })
   delete globalThis.log
   delete globalThis[NAME]
-  assert.equal(moduleOpening('x'), '')
-  assert.equal(moduleWrapper('x', 'a', 'b'), '')
+  assert.equal(moduleOpening('x', 1), '')
+  assert.equal(moduleWrapper('x', 1, 'a', 'b'), '')
 })
 
 test('a taken accessor name stops the isolated scripts', async () => {

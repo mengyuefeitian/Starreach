@@ -212,11 +212,11 @@ async function sendFile(file: fileIo.File, handler: webview.WebResourceHandler):
 async function moduleContent(url: ExtensionUrl, file: fileIo.File): Promise<ArrayBuffer> {
   if (url.part !== 'body') {
     const parts = moduleParts(url);
-    const text = url.part === 'open' ? moduleOpening(url.id) : moduleWrapper(url.id, parts.opening, parts.body);
+    const text = url.part === 'open' ? moduleOpening(url.id, url.run) : moduleWrapper(url.id, url.run, parts.opening, parts.body);
     return new util.TextEncoder().encodeInto(text).slice().buffer as ArrayBuffer;
   }
   const size = (await fileIo.stat(file.fd)).size;
-  const start = new util.TextEncoder().encodeInto(modulePrologue(url.id, size));
+  const start = new util.TextEncoder().encodeInto(modulePrologue(url.id, url.run, size));
   const content = new Uint8Array(start.length + size);
   content.set(start);
   const chunk = new ArrayBuffer(READ_BYTES);
