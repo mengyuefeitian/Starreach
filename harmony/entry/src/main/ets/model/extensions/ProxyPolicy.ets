@@ -6,6 +6,7 @@
 // 已知限制：
 // - 不看 198.18.0.0/15：不少 VPN 应用给所有域名返回这一段的虚拟地址，拦了就全都不能用。
 // - 用公网 IPv6 地址访问本机或同一局域网的设备，从地址上分辨不出来。
+// - 过长的地址、Fetch 标准禁止的端口（邮件、SSH 等其他服务的）也不允许，与写法不对的一样算 'scheme'。
 
 export type ProxyProblem = '' | 'scheme' | 'permission' | 'private'
 
@@ -15,13 +16,24 @@ export interface ProxyTarget {
   host: string
   port: number
   isAddress: boolean
-  // 规范化之后的完整地址，不含 #。实际连接用它，和检查的是同一个
+  // 规范化之后的完整地址，不含 #，主机由解析结果重新写出。实际连接用它，和检查的是同一个
   url: string
 }
 
 const WEB_URL = /^(https?):\/\/(\[[0-9a-f:.]+\]|(?:[a-z0-9_-]+\.)*[a-z0-9_-]+\.?)(?::(\d{1,5}))?([\/?][^#]*)?(?:#.*)?$/i
 const UNSAFE = /[\\\x00-\x20\x7F-\uFFFF]/
 const MAX_PORT = 65535
+// 改头规则要在界面线程上逐条查找整个地址
+const MAX_URL = 64 * 1024
+// https://fetch.spec.whatwg.org/#port-blocking
+const BLOCKED_PORTS: Set<number> = new Set([
+  0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113,
+  115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556,
+  563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+  6668, 6669, 6679, 6697, 10080
+])
+// IPv6 地址末尾的 IPv4 只认标准写法：010 有的程序当八进制，有的当十进制，猜错就会放过内网地址
+const TAIL = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?!$)|$)){4}$/
 const NUMBER = /^(?:0x[0-9a-f]*|\d+)$/i
 const GROUPS = 8
 
@@ -71,11 +83,8 @@ function ipv6(text: string): number[] | undefined {
     const parts = halves[half] === '' ? [] : halves[half].split(':')
     for (let index = 0; index < parts.length; index++) {
       const isTail = half === halves.length - 1 && index === parts.length - 1
-      if (isTail && /^\d+\.\d+\.\d+\.\d+$/.test(parts[index])) {
+      if (isTail && TAIL.test(parts[index])) {
         const value = ipv4(parts[index])
-        if (Number.isNaN(value)) {
-          return undefined
-        }
         groups.push(Math.floor(value / 65536), value % 65536)
       } else if (/^[0-9a-f]{1,4}$/i.test(parts[index])) {
         groups.push(parseInt(parts[index], 16))
@@ -92,6 +101,24 @@ function ipv6(text: string): number[] | undefined {
   return missing < 1 ? undefined : lists[0].concat(new Array<number>(missing).fill(0), lists[1])
 }
 
+// 按 RFC 5952 写出，最长的一段 0 写成 ::
+function ipv6Text(groups: number[]): string {
+  let start = 0
+  let length = 1
+  for (let from = 0; from < GROUPS; from++) {
+    let end = from
+    while (end < GROUPS && groups[end] === 0) {
+      end++
+    }
+    if (end - from > length) {
+      start = from
+      length = end - from
+    }
+  }
+  const text = groups.map((group: number): string => group.toString(16))
+  return length === 1 ? text.join(':') : text.slice(0, start).join(':') + '::' + text.slice(start + length).join(':')
+}
+
 function privateIpv4(value: number): boolean {
   const first = Math.floor(value / 16777216)
   const second = Math.floor(value / 65536) % 256
@@ -106,19 +133,15 @@ function privateIpv6(groups: number[]): boolean {
   const first = groups[0]
   const tail = groups[6] * 65536 + groups[7]
   const isZero = (from: number, to: number): boolean => groups.slice(from, to).every((group: number): boolean => group === 0)
-  // ::、::1、::a.b.c.d、::ffff:a.b.c.d
-  if (isZero(0, 5) && (groups[5] === 0 || groups[5] === 0xFFFF)) {
+  // ::ffff:a.b.c.d 和 64:ff9b::a.b.c.d（纯 IPv6 网络用它访问 IPv4 网站），要看里面的地址
+  if ((isZero(0, 5) && groups[5] === 0xFFFF) || (first === 0x64 && groups[1] === 0xFF9B && isZero(2, 6))) {
     return privateIpv4(tail)
-  }
-  // 纯 IPv6 网络用它访问 IPv4 网站，要看里面的地址
-  if (first === 0x64 && groups[1] === 0xFF9B) {
-    return !isZero(2, 6) || privateIpv4(tail)
   }
   if (first === 0x2002) {
     return privateIpv4(groups[1] * 65536 + groups[2])
   }
-  // 唯一本地 fc00::/7、链路本地 fe80::/10、旧的站点本地 fec0::/10、组播 ff00::/8、Teredo 2001::/32
-  return (first >= 0xFC00 && first < 0xFE00) || first >= 0xFE80 || (first === 0x2001 && groups[1] === 0)
+  // 公网地址都在 2000::/3 里，其中 2001::/32 是 Teredo，里面也藏着 IPv4 地址
+  return first < 0x2000 || first >= 0x4000 || (first === 0x2001 && groups[1] === 0)
 }
 
 // 本机、私网、链路本地、组播、运营商内网和保留地址。不是 IP 地址时也返回 true
@@ -134,7 +157,7 @@ export function privateAddress(ip: string): boolean {
 
 // 不是可以代发的写法时返回 undefined
 export function proxyTarget(url: string): ProxyTarget | undefined {
-  const found = UNSAFE.test(url) ? null : WEB_URL.exec(url)
+  const found = url.length > MAX_URL || UNSAFE.test(url) ? null : WEB_URL.exec(url)
   if (found === null) {
     return undefined
   }
@@ -144,8 +167,12 @@ export function proxyTarget(url: string): ProxyTarget | undefined {
   let host = found[2].toLowerCase()
   host = host.endsWith('.') ? host.slice(0, -1) : host
   let isAddress = host.startsWith('[')
-  if (isAddress && ipv6(host.slice(1, -1)) === undefined) {
-    return undefined
+  if (isAddress) {
+    const groups = ipv6(host.slice(1, -1))
+    if (groups === undefined) {
+      return undefined
+    }
+    host = '[' + ipv6Text(groups) + ']'
   }
   // 最后一段是数字的都是 IPv4 地址，不会是域名
   if (!isAddress && NUMBER.test(host.substring(host.lastIndexOf('.') + 1))) {
@@ -156,7 +183,7 @@ export function proxyTarget(url: string): ProxyTarget | undefined {
     host = ipv4Text(value)
     isAddress = true
   }
-  if (port > MAX_PORT) {
+  if (port > MAX_PORT || BLOCKED_PORTS.has(port)) {
     return undefined
   }
   const path = found[4] ?? '/'

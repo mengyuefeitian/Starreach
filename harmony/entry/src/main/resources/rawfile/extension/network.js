@@ -99,7 +99,11 @@
         const head = JSON.parse(outcome.data)
         // 没有跟随的重定向，之后不会有推送
         if (head.status === 0) finish()
-        resolve(toResponse(head, stream, request))
+        try { resolve(toResponse(head, stream, request)) } catch (error) {
+          // 状态码超出浏览器允许的范围等，原生侧还在接收
+          if (jobs.has(id)) tell('fetch.cancel', { id })
+          throw error
+        }
       }).catch(() => {
         fail(failed())
         reject(failed())

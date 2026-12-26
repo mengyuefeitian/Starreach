@@ -44,6 +44,7 @@ const KNOWN_CONDITIONS: Set<string> = new Set([
 ])
 const REQUEST_TYPE = 'xmlhttprequest'
 const PERMISSIONS = ['declarativeNetRequest', 'declarativeNetRequestWithHostAccess']
+const MAX_FILES = 50
 const SEPARATOR = /[^A-Za-z0-9_.%-]/
 
 function isFields(value: Object | null | undefined): boolean {
@@ -159,7 +160,7 @@ export function ruleFiles(manifestJson: string): string[] {
       paths.push((path as string).replace(/^\//, ''))
     }
   }
-  return paths
+  return paths.filter((path: string, index: number): boolean => paths.indexOf(path) === index).slice(0, MAX_FILES)
 }
 
 function matchesAt(part: string, text: string, at: number): boolean {
@@ -218,9 +219,9 @@ function matchesParts(parts: string[], text: string, start: number, isFixedStart
   return true
 }
 
-function matchesFilter(rule: HeaderRule, url: string): boolean {
+// text：末尾多一个换行的地址，不区分大小写的规则要给小写的
+function matchesFilter(rule: HeaderRule, text: string): boolean {
   let filter = rule.isCaseSensitive ? rule.filter : rule.filter.toLowerCase()
-  const text = (rule.isCaseSensitive ? url : url.toLowerCase()) + '\n'
   const isDomain = filter.startsWith('||')
   const isStart = !isDomain && filter.startsWith('|')
   filter = filter.substring(isDomain ? 2 : isStart ? 1 : 0)
@@ -232,7 +233,9 @@ function matchesFilter(rule: HeaderRule, url: string): boolean {
 
 // 优先级高的先决定，一个请求头只由一条规则改
 export function applyHeaderRules(rules: HeaderRule[], url: string, headers: Header[]): Header[] {
-  const matched = rules.filter((rule: HeaderRule): boolean => matchesFilter(rule, url))
+  const text = url + '\n'
+  const lower = url.toLowerCase() + '\n'
+  const matched = rules.filter((rule: HeaderRule): boolean => matchesFilter(rule, rule.isCaseSensitive ? text : lower))
     .sort((one: HeaderRule, other: HeaderRule): number => other.priority - one.priority)
   const decided: Map<string, HeaderChange> = new Map()
   for (const rule of matched) {

@@ -45,11 +45,14 @@ function later(run: () => void, ms: number): () => void {
 }
 
 function requestHeaders(headers: Header[]): rcp.RequestHeaders {
-  const made: Record<string, string> = {};
+  // 名字由扩展决定，直接查对象会把 constructor 这样的当成已有的
+  const merged: Map<string, string> = new Map();
   headers.forEach((header: Header): void => {
-    const before: string | undefined = made[header.name];
-    made[header.name] = before === undefined ? header.value : before + ', ' + header.value;
+    const before = merged.get(header.name);
+    merged.set(header.name, before === undefined ? header.value : before + ', ' + header.value);
   });
+  const made: Record<string, string> = {};
+  merged.forEach((value: string, name: string): void => { made[name] = value; });
   return made;
 }
 

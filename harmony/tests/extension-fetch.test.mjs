@@ -31,6 +31,10 @@ test('this device, private networks and special ranges are private, public addre
     '::', '::1', '[::1]', '0:0:0:0:0:0:0:1', 'fc00::1', 'fd12:3456::1', 'fe80::1', 'fe80::1%wlan0', 'fec0::1', 'ff02::fb',
     '::ffff:127.0.0.1', '::ffff:7f00:1', '::ffff:c0a8:101', '::127.0.0.1', '64:ff9b::7f00:1', '64:ff9b::192.168.1.1', '64:ff9b:1::1',
     '2002:7f00:1::', '2002:c0a8:101::1', '2001:0:1::1',
+    // 段里多余的 0 有的程序当八进制，有的当十进制，不猜
+    '::ffff:0127.0.0.1', '::ffff:010.0.0.1', '::ffff:0172.16.0.1', '::ffff:08.8.8.8', '::ffff:8.8.8.010', '64:ff9b::010.0.0.1', '::ffff:8.8.8.1000',
+    // 只有 2000::/3 是分配给公网的
+    '::8.8.8.8', '100::1', '1fff::1', '4000::1', '5f00::1', '64:ff9b::1:808:808',
     // 认不出的一律当作内网
     '', 'example.com', '1.2.3.4.5', '256.1.1.1', '1.2.3.256', '08.1.1.1', '4294967296', ':::', '1::2::3', '12345::', '1:2:3:4:5:6:7', '::1.2.3']) {
     assert.equal(policy.privateAddress(ip), true, ip)
@@ -61,6 +65,27 @@ test('this device and the local network are refused in every way of writing them
     assert.equal(problem(`https://${host}:8443/a`), 'private', host)
   }
   assert.equal(problem('http://localhost.example.com/'), '')
+})
+
+test('the address that is sent is the one that was checked', () => {
+  for (const host of ['[::ffff:0127.0.0.1]', '[::ffff:010.0.0.1]', '[::ffff:0172.16.0.1]', '[::ffff:0x7f.0.0.1]', '[::ffff:127.1]']) {
+    assert.equal(problem(`http://${host}/`), 'scheme', host)
+    assert.equal(policy.proxyTarget(`http://${host}/`), undefined, host)
+  }
+  for (const [host, sent] of [['[::FFFF:8.8.8.8]', '[::ffff:808:808]'], ['[2606:4700:0:0:0:0:0:0001]', '[2606:4700::1]'], ['[2606:0:0:1:0:0:0:1]', '[2606:0:0:1::1]'],
+    ['[2606:0:1:1:1:1:1:1]', '[2606:0:1:1:1:1:1:1]'], ['[2606:4700::]', '[2606:4700::]'], ['[::]', '[::]'], ['010.8.8.8', '8.8.8.8']]) {
+    const target = policy.proxyTarget(`http://${host}:8080/x`)
+    assert.deepEqual([target.host, target.url], [sent, `http://${sent}:8080/x`], host)
+  }
+})
+
+test('very long addresses and ports of other services are refused', () => {
+  const long = length => 'https://a.com/'.padEnd(length, 'a')
+  assert.equal(problem(long(65536)), '')
+  assert.equal(problem(long(65537)), 'scheme')
+  // Fetch 标准的 port blocking
+  for (const port of [0, 22, 25, 53, 110, 143, 465, 587, 993, 2049, 5060, 6000, 6665, 6669, 10080]) assert.equal(problem(`http://a.com:${port}/`), 'scheme', port)
+  for (const port of [80, 443, 3000, 8080, 8443, 11434]) assert.equal(problem(`http://a.com:${port}/`), '', port)
 })
 
 test('the installed host permissions decide by scheme, host and port, never by path', () => {
@@ -176,6 +201,10 @@ test('only enabled rule files of an extension with the permission are read', () 
   assert.deepEqual(files({ ...declared, permissions: ['storage'] }), [])
   assert.deepEqual(files(declared), [])
   assert.deepEqual(headerRules.ruleFiles('{'), [])
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: String(i), enabled: true, path: i < 5 ? (i % 2 ? '/same.json' : 'same.json') : i + '.json' }))
+  const found = files({ permissions: ['declarativeNetRequest'], declarative_net_request: { rule_resources: many } })
+  assert.equal(found.length, 50)
+  assert.equal(new Set(found).size, 50)
 })
 
 test('what a script may not set itself is dropped before sending', () => {
@@ -307,6 +336,17 @@ test('a redirect is followed without its content, cookies or the authorization o
   await settle()
   assert.equal(state.done.url, 'https://b.com/z')
   assert.deepEqual(net.pushed, [['T', 'fetch.end', '1', '']])
+})
+
+test('a redirect cannot reach an address that is written ambiguously or is too long', async () => {
+  for (const to of ['http://[::ffff:0127.0.0.1]:8080/', 'http://[::ffff:010.0.0.1]/', '//[::ffff:0172.16.0.1]/', 'https://a.com:22/', '/' + 'a'.repeat(65536)]) {
+    const net = setup()
+    const state = net.fetch()
+    await settle()
+    net.last().on.replied(...redirect(to))
+    await settle()
+    assert.deepEqual([typeof state.failed, net.hops.length], ['string', 1], to.slice(0, 40))
+  }
 })
 
 test('307 and 308 keep the method and the content, 303 keeps HEAD', async () => {
@@ -583,6 +623,21 @@ test('failures are the TypeError a browser gives', async () => {
   await assert.rejects(left, TypeError)
 })
 
+test('an answer the page cannot represent is cancelled', async () => {
+  const net = page()
+  const asked = net.fetch('https://a.com/')
+  await settle()
+  net.reply({ status: 999 })
+  await assert.rejects(asked, { name: 'TypeError', message: 'Failed to fetch' })
+  assert.deepEqual(net.told, [['fetch.cancel', '1']])
+  // 原生侧已经说失败的，没有可取消的
+  const refused = net.fetch('https://a.com/')
+  await settle()
+  net.replies[1].resolve({ ok: false, code: 'failed', error: '', data: '' })
+  await assert.rejects(refused, TypeError)
+  assert.equal(net.told.length, 1)
+})
+
 test('answers without content and unfollowed redirects can be represented', async () => {
   const net = page()
   for (const status of [204, 205, 304]) {
@@ -749,4 +804,14 @@ test('XMLHttpRequest leaves the extension\'s own files to the system and refuses
   assert.deepEqual(net.own.at(-1), ['open', 'GET', '/b.json', 'false'])
   assert.throws(() => x.open('GET', 'https://a.com/', false))
   assert.deepEqual(net.asked, [])
+})
+
+test('rule matching reads a long address once, not once per rule', () => {
+  let lowered = 0
+  const url = Object.assign(new String('https://a.com/' + 'A'.repeat(1000)), {
+    toLowerCase() { lowered++; return String(this).toLowerCase() }
+  })
+  const rules = Array.from({ length: 20 }, () => ({ priority: 1, filter: 'nothing', isCaseSensitive: false, changes: [{ name: 'x', value: '1' }] }))
+  assert.deepEqual(headerRules.applyHeaderRules(rules, url, []), [])
+  assert.equal(lowered, 1)
 })

@@ -1353,7 +1353,7 @@ test('a proxied request reaches the network part with its session, malformed one
   assert.equal((await ask({ body: undefined })).ok, true)
   seen.length = 0
   for (const change of [{ url: 'file:///etc/hosts' }, { url: `starreach-extension://${A}/a` }, { url: 5 }, { method: 'GET /' }, { method: '' },
-    { headers: {} }, { headers: [['a']] }, { headers: [['a', 1]] }, { headers: ['ab'] }, { body: 5 }, { redirect: 'x' }, { redirect: undefined }]) {
+    { headers: {} }, { headers: [['a']] }, { headers: [['a', 1]] }, { headers: ['ab'] }, { body: 5 }, { redirect: 'x' }, { redirect: undefined }, { method: 'CONNECT' }, { method: 'trace' }, { method: 'Track' }]) {
     assert.equal((await ask(change)).code, 'input', JSON.stringify(change))
   }
   for (const args of [{}, { id: '' }, { id: 1 }]) assert.equal((await ask({}, args)).code, 'input')

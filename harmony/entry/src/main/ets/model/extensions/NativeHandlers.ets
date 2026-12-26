@@ -184,7 +184,7 @@ function positive(value: Object | null | undefined): number | undefined {
   return typeof value === 'number' && Number.isFinite(value as number) ? Math.max(value as number, 0) : undefined
 }
 
-// 格式不对时返回 undefined
+// 格式不对，或者是浏览器禁止脚本使用的方法时返回 undefined
 function proxyRequest(id: string, data: string): ProxyRequest | undefined {
   const given = parseObject(data)
   const url = given?.['url']
@@ -193,7 +193,7 @@ function proxyRequest(id: string, data: string): ProxyRequest | undefined {
   const body = given?.['body']
   const redirect = given?.['redirect']
   if (typeof url !== 'string' || !/^https?:\/\//i.test(url as string) ||
-    typeof method !== 'string' || !/^[A-Za-z]{1,20}$/.test(method as string) || !Array.isArray(headers) ||
+    typeof method !== 'string' || !/^(?!(?:connect|trace|track)$)[a-z]{1,20}$/i.test(method as string) || !Array.isArray(headers) ||
     !(headers as Object[]).every((pair: Object): boolean => Array.isArray(pair) && (pair as Object[]).length === 2 &&
       (pair as Object[]).every((text: Object): boolean => typeof text === 'string')) ||
     (body !== undefined && typeof body !== 'string') ||
