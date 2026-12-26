@@ -16,13 +16,14 @@ import { buildPageShim } from './Injection';
 import { HostedPage, PageHost, PageKind } from './Lifecycle';
 import { Bell, Mailbox } from './Mailbox';
 import { defaultLocale } from './Manifest';
+import { Reach } from './MatchPattern';
 import { Router, TabInfo } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
-import { PreparedFiles } from './PreparedFiles';
+import { Quota } from './Quota';
 import {
-  Bells, createModuleUrls, createPreparedFiles, preparedResponse, readManifestText, readPackaged, serveExtension
+  Bells, createModuleUrls, createPreparedFiles, ExtensionIntercepting, interceptExtension, readManifestText, readPackaged, serveExtension
 } from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
 import { localeFolders, startData } from './ShimData';
@@ -115,7 +116,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readonly storage: preferences.Preferences | undefined;
   private readonly controllers: Map<string, webview.WebviewController> = new Map();
   private readonly expected: Map<string, ExpectedPage> = new Map();
-  private readonly prepared: Map<string, PreparedFiles> = new Map();
+  private readonly intercepting: Map<string, ExtensionIntercepting> = new Map();
   // 每次启动后台时重新读取，握手时直接使用
   private readonly startTexts: Map<string, string> = new Map();
   private readonly builtIn: Map<string, string> = new Map();
@@ -145,7 +146,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       this.router.leave(session.token);
       this.network.proxy.closed(session.token);
       this.host.sessionEnded(session.token);
-    });
+    }, (id: string, url: string): Reach => this.tabs.reach(id, url));
     this.alarms = new AlarmClock({
       now: (): number => Date.now(),
       later: later,
@@ -161,7 +162,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
       show: (pages: HostedPage[], control: string): void => this.show(pages, control),
       closeWeb: (webId: string): void => {
         this.controllers.delete(webId);
-        this.prepared.delete(webId);
+        this.intercepting.get(webId)?.prepared.clear();
+        this.intercepting.delete(webId);
         this.expected.get(webId)?.cancel();
         this.expected.delete(webId);
         this.sessions.closeWeb(webId);
@@ -212,7 +214,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       now: (): number => Date.now()
     });
     this.bridge = new Bridge(this.sessions, this.router, {
-      mailbox: (overflowed: () => void): Mailbox => new Mailbox(random, overflowed),
+      mailbox: (overflowed: () => void): Mailbox => new Mailbox(random, overflowed), quota: new Quota(),
       reset: (token: string): void => {
         logFailure('collecting extension messages', new Error('a page left too many'));
         this.network.proxy.closed(token);
@@ -224,8 +226,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
       handle: (session: Session, method: string, args: Args, text: string): Promise<Outcome> =>
         handlers.handle(session, method, args, text)
     });
-    connectStorageEvents((id: string, event: string, text: string, toPages: boolean): void =>
-      this.router.emit(id, event, text, toPages));
+    connectStorageEvents((id: string, event: string, text: string, toPages: boolean, from: Session): void =>
+      this.router.emit(id, event, text, toPages, from));
     this.shared.watcher = this;
   }
 
@@ -342,9 +344,14 @@ export class ExtensionRuntime implements ExtensionWatcher {
         BRIDGE_METHODS);
       const expected = new ExpectedPage();
       const prepared = createPreparedFiles();
-      this.prepared.set(page.webId, prepared);
+      const modules = createModuleUrls();
+      const bells = this.bells(page.webId);
+      this.intercepting.set(page.webId, {
+        context: this.context, bells: bells, modules: modules, prepared: prepared, incognito: false,
+        manifest: (): string | undefined => undefined
+      });
       serveExtension(controller, {
-        context: this.context, bells: this.bells(page.webId), pages: expected, modules: createModuleUrls(), prepared: prepared,
+        context: this.context, bells: bells, pages: expected, modules: modules, prepared: prepared,
         id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);
@@ -361,7 +368,9 @@ export class ExtensionRuntime implements ExtensionWatcher {
     const bells: Bells = {
       connect: (extensionId: string, frameUrl: string, number: string, bell: Bell): boolean =>
         this.bridge.connectBell(webId, extensionId, frameUrl, number, bell),
-      stopped: (number: string): void => this.bridge.stoppedBell(webId, number)
+      stopped: (number: string): void => this.bridge.stoppedBell(webId, number),
+      refused: (number: string): void => this.bridge.refusedBell(webId, number),
+      isFree: (number: string): boolean => this.bridge.isFreeBell(webId, number)
     };
     return bells;
   }
@@ -374,9 +383,9 @@ export class ExtensionRuntime implements ExtensionWatcher {
   }
 
   // 每个请求都会问，返回 null 时照常进行
-  intercept(webId: string, address: string): WebResourceResponse | null {
-    const prepared = this.prepared.get(webId);
-    return prepared === undefined ? null : preparedResponse(prepared, address);
+  intercept(webId: string, request: WebResourceRequest): WebResourceResponse | null {
+    const work = this.intercepting.get(webId);
+    return work === undefined ? null : interceptExtension(request, work);
   }
 
   // 主页面已显示，之后的请求都带有页面地址

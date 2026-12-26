@@ -30,6 +30,14 @@ export interface ResourceRequest {
   fetchSite: string
 }
 
+// 系统在 onInterceptRequest 里给出的请求，origin、site、destination 是请求头 Origin、Sec-Fetch-Site、Sec-Fetch-Dest
+export interface EarlyRequest {
+  method: string
+  origin: string
+  site: string
+  destination: string
+}
+
 // 按扩展页面放行、按网页放行、拒绝
 export type ResourceAccess = 'extension' | 'page' | ''
 
@@ -51,6 +59,9 @@ export const EXTENSION_SCHEME = 'starreach-extension'
 const MODULE_KEY = 'starreach-module'
 const PART_KEY = 'starreach-part'
 const RUN_KEY = 'starreach-run'
+// 由 PreparedFiles.ets 加上
+const FILE_KEY = 'starreach-file'
+const MODULE_PARAMETERS = [MODULE_KEY, PART_KEY, RUN_KEY, FILE_KEY]
 // 2 到 100，与 shim.js 的 MAX_RUNS 相同
 const LATER_RUN = /^(?:[2-9]|[1-9][0-9]|100)$/
 // 门铃，见 Bridge.ets
@@ -72,6 +83,9 @@ const MAIN_TYPES = [0, 19]
 const SUB_TYPES = [1, 7, 20]
 const SCRIPT_TYPE = 3
 const SAME_ORIGIN = 'same-origin'
+const CROSS_SITE = 'cross-site'
+// 打开页面或框架，由资源服务应答
+const DOCUMENT_REQUESTS = ['', 'document', 'iframe', 'frame', 'embed', 'object']
 
 const PAGE_URL = /^(https?):\/\/(?:[^\/?#@\\]*@)?(\[[0-9a-f:.]+\]|[^\/?#:@\\\s]+)(?::(\d+))?(?:[\/?#]|$)/i
 // 声明里的路径只能是 /*，与 Chrome 一致
@@ -152,8 +166,11 @@ export function parseExtensionUrl(url: string): ExtensionUrl | undefined {
   if (!isPackagePath(path) || token === undefined || part === undefined) {
     return undefined
   }
-  const run = moduleRun(found[3] ?? '', token !== '' || part !== '')
-  if (run === 0) {
+  const isModule = token !== '' || part !== ''
+  const run = moduleRun(found[3] ?? '', isModule)
+  // 地址多一个参数，浏览器就多留一份编译结果，所以只收这里写的
+  if (run === 0 || (isModule && !(found[3] ?? '').split('&').every((item: string): boolean =>
+    MODULE_PARAMETERS.indexOf(item.split('=')[0]) >= 0))) {
     return undefined
   }
   const parsed: ExtensionUrl = { id: found[1], path: path, token: token, part: part, run: run }
@@ -347,6 +364,26 @@ export function resourceAccess(url: ExtensionUrl, request: ResourceRequest, mani
   return webAccessible(manifestJson, url.path, request.frameUrl) ? 'page' : ''
 }
 
+// 与请求头 Origin 的写法相同：小写，不带默认端口。不是 http、https 网页时返回空
+export function siteOrigin(url: string): string {
+  const page = pageOrigin(url)
+  return page === undefined ? '' :
+    page.scheme + '://' + page.host + (Number(page.port) === Number(defaultPort(page.scheme)) ? '' : ':' + page.port)
+}
+
+// 网站发来、不必等检查就能确定要拒绝的请求。url 看不懂时为 undefined，manifest 还没读到时为 undefined。
+// 资源服务每应答一次，系统就留下约 4 KB，恶意网页反复请求时会越来越多，所以尽早拒绝。放过去的仍要做全部检查
+export function isHopeless(url: ExtensionUrl | undefined, request: EarlyRequest, manifest: string | undefined): boolean {
+  if (request.site !== CROSS_SITE || DOCUMENT_REQUESTS.indexOf(request.destination) >= 0) {
+    return false
+  }
+  if (url === undefined || request.method.toUpperCase() !== 'GET') {
+    return true
+  }
+  return manifest !== undefined && bellNumber(url) === undefined && siteOrigin(request.origin) !== '' &&
+    !webAccessible(manifest, url.path, request.origin)
+}
+
 // 可能被网页加载的包内脚本。不看是哪些网站，取用时再由 resourceAccess 判断
 export function accessibleScripts(manifestJson: string, paths: string[]): string[] {
   const manifest = parseObject(manifestJson)
@@ -505,6 +542,17 @@ export class ModuleUrls {
   // 对不上时返回空。不会用掉它
   pageOf(url: ExtensionUrl): string {
     return this.find(url)?.pageUrl ?? ''
+  }
+
+  has(url: ExtensionUrl): boolean {
+    return this.find(url) !== undefined
+  }
+
+  // 扩展停用、更新、删除时，或不写 id：网页组件关闭、重新开始时
+  clear(id?: string): void {
+    const isOther = (grant: ModuleGrant): boolean => id !== undefined && grant.id !== id
+    this.grants = this.grants.filter(isOther)
+    this.parts = this.parts.filter(isOther)
   }
 
   consume(url: ExtensionUrl): boolean {

@@ -15,6 +15,8 @@ export interface SitePattern {
 
 export type RunAt = 'document_start' | 'document_end' | 'document_idle'
 export type ScriptWorld = 'ISOLATED' | 'MAIN'
+// 在这个地址里：不运行、只在主页面里运行、在所有框架里运行
+export type Reach = '' | 'main' | 'all'
 
 // js、css 是包内路径
 export interface ContentScript {
@@ -136,9 +138,10 @@ function matchesGlob(glob: string, text: string): boolean {
 export function matchesPattern(pattern: string, url: string): boolean {
   const site = parsePattern(pattern)
   const page = parseAddress(url)
-  if (site === undefined || page === undefined) {
-    return false
-  }
+  return site !== undefined && page !== undefined && matchesSite(site, page)
+}
+
+function matchesSite(site: SitePattern, page: PageAddress): boolean {
   return (site.scheme === '*' || site.scheme === page.scheme) &&
     (site.port === '*' || site.port === page.port) && matchesHost(site, page.host) &&
     // Chrome 里 /a/* 也匹配 /a
@@ -259,4 +262,18 @@ export function contentScripts(manifestJson: string): ContentScript[] {
     }
   }
   return scripts
+}
+
+// 会得到 chrome 的脚本（ISOLATED，有 js）能不能在这个地址运行。url 为整个地址，glob 与它比较
+export function contentReach(scripts: ContentScript[], url: string): Reach {
+  const page = parseAddress(url)
+  if (page === undefined) {
+    return ''
+  }
+  const active = scripts.filter((script: ContentScript): boolean => script.world === 'ISOLATED' && script.js.length > 0 &&
+    script.matches.some((site: SitePattern): boolean => matchesSite(site, page)) &&
+    !script.excludeMatches.some((site: SitePattern): boolean => matchesSite(site, page)) &&
+    (script.includeGlobs.length === 0 || script.includeGlobs.some((glob: string): boolean => matchesGlob(glob, url))) &&
+    !script.excludeGlobs.some((glob: string): boolean => matchesGlob(glob, url)))
+  return active.length === 0 ? '' : active.some((script: ContentScript): boolean => script.allFrames) ? 'all' : 'main'
 }

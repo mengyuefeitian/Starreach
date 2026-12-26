@@ -3,7 +3,7 @@
 //
 // 向已被移除的框架推送不会报错，所以清理靠三条：会话结束时调用 leave；
 // 有消息等它回复的框架每 30 秒要确认一次，连续两次没有就不再等它；数量上限。
-import type { Deliver, Outcome, OutcomeCode, Session, TabTarget } from './Bridge'
+import type { Deliver, Outcome, OutcomeCode, Parcel, Session, TabTarget } from './Bridge'
 
 // 由原生侧填写。扩展没有权限看到的字段不要填
 export interface TabInfo {
@@ -116,6 +116,11 @@ function busy(): Outcome {
   return failed('busy', 'Too many pending messages.')
 }
 
+function parcelOf(from: Session | undefined): Parcel {
+  const parcel: Parcel = { from: from, charges: new Map() }
+  return parcel
+}
+
 function sameOwner(left: Session, right: Session): boolean {
   return left.webId === right.webId && left.extensionId === right.extensionId
 }
@@ -180,12 +185,15 @@ export class Router {
   }
 
   // runtime.sendMessage：只发给本扩展自己的页面，不发给页面脚本，也不发给发送者
-  async send(from: Session, data: string): Promise<Outcome> {
+  // released：不再占着 data 时调用
+  async send(from: Session, data: string, released: () => void): Promise<Outcome> {
     const sender = this.sender(from)
     if (!await this.awake(from, data.length)) {
       return busy()
     }
-    return this.dispatch(from, this.extensionPages(from, ON_MESSAGE), '', sender, data)
+    const answer = this.dispatch(from, this.extensionPages(from, ON_MESSAGE), '', sender, data)
+    released()
+    return answer
   }
 
   // tabs.sendMessage：只发给指定标签页里本扩展的脚本和页面
@@ -214,7 +222,9 @@ export class Router {
     if (item === undefined || !item.receivers.some((one: Receiver): boolean => one.token === session.token)) {
       return false
     }
-    this.settle(item, answered('', data))
+    const outcome = answered('', data)
+    outcome.payer = session
+    this.settle(item, outcome)
     return true
   }
 
@@ -243,17 +253,30 @@ export class Router {
     }
     this.ports.set(port.id, port)
     const head: Head = { type: 'connect', port: port.id, name: name, sender: sender }
-    receivers.forEach((item: Endpoint): void => { this.deliver(item.session.token, head, '') })
+    const parcel = parcelOf(from)
+    const refused = receivers.filter((item: Endpoint): boolean => !this.deliver(item.session.token, head, '', parcel))
+    if (refused.length === receivers.length) {
+      this.ports.delete(port.id)
+      return busy()
+    }
+    refused.forEach((item: Endpoint): void => this.leavePort(port, item.session.token))
     return answered('', String(port.id))
   }
 
+  // 对方积压太多、放不进去时断开它，而不是悄悄丢掉一条。断开后返回 false，双方都会收到 disconnect
   post(from: Session, id: number, data: string): boolean {
     const port = this.portOf(from, id)
     if (port === undefined) {
       return false
     }
-    this.toOtherSide(port, from.token, 'port', data)
-    return true
+    const parcel = parcelOf(from)
+    const others = port.opener.token === from.token ? port.receivers.slice() : [port.opener.token]
+    others.filter((one: string): boolean => !this.deliver(one, this.portHead(port, one, 'port'), data, parcel))
+      .forEach((one: string): void => {
+        this.deliver(one, this.portHead(port, one, 'disconnect'), '')
+        this.leavePort(port, one)
+      })
+    return this.ports.has(port.id)
   }
 
   closePort(from: Session, id: number): boolean {
@@ -265,13 +288,15 @@ export class Router {
     return true
   }
 
-  // 推送事件给订阅了它的会话。toPages 为 false 时只给扩展自己的页面（例如 storage.session 的变化）
-  emit(id: string, event: string, data: string, toPages: boolean): void {
+  // 推送事件给订阅了它的会话。toPages 为 false 时只给扩展自己的页面（例如 storage.session 的变化）。
+  // from 是引起它的会话，由应用引起的没有。积压太多的会话收不到这一次
+  emit(id: string, event: string, data: string, toPages: boolean, from?: Session): void {
     const head: Head = { type: 'event', event: event }
+    const parcel = parcelOf(from)
     for (const item of Array.from(this.endpoints.values())) {
       if (item.session.extensionId === id && item.events.indexOf(event) >= 0 &&
         (toPages || item.session.caller === 'extension')) {
-        this.deliver(item.session.token, head, data)
+        this.deliver(item.session.token, head, data, parcel)
       }
     }
   }
@@ -382,7 +407,13 @@ export class Router {
       }
       this.pending.set(id, item)
       const head: Head = { type: 'message', id: id, sender: sender }
-      targets.forEach((target: Endpoint): void => { this.deliver(target.session.token, head, data) })
+      const parcel = parcelOf(from)
+      const refused = targets.filter((target: Endpoint): boolean => !this.deliver(target.session.token, head, data, parcel))
+      if (refused.length === targets.length) {
+        this.settle(item, busy())
+      } else {
+        refused.forEach((target: Endpoint): void => this.dropReceiver(item, target.session.token, true))
+      }
     })
   }
 
@@ -434,14 +465,10 @@ export class Router {
       (port.opener.token === session.token || port.receivers.indexOf(session.token) >= 0) ? port : undefined
   }
 
-  private toOtherSide(port: Port, token: string, type: string, data: string): void {
-    if (port.opener.token === token) {
-      const head: Head = { type: type, port: port.id }
-      port.receivers.forEach((one: string): void => { this.deliver(one, head, data) })
-    } else {
-      const head: Head = { type: type, port: port.id, ref: port.ref }
-      this.deliver(port.opener.token, head, data)
-    }
+  private portHead(port: Port, to: string, type: string): Head {
+    const plain: Head = { type: type, port: port.id }
+    const opener: Head = { type: type, port: port.id, ref: port.ref }
+    return port.opener.token === to ? opener : plain
   }
 
   // 发起方离开，或最后一个接收方离开，连接就断开
@@ -454,11 +481,13 @@ export class Router {
       port.receivers = rest
     }
     if ((port.opener.token === token || rest.length === 0) && this.ports.delete(port.id)) {
-      this.toOtherSide(port, token, 'disconnect', '')
+      const others = port.opener.token === token ? port.receivers : [port.opener.token]
+      others.forEach((one: string): void => { this.deliver(one, this.portHead(port, one, 'disconnect'), '') })
     }
   }
 
-  private deliver(token: string, head: Head, data: string): boolean {
-    return this.endpoints.get(token)?.deliver(JSON.stringify(head), data) ?? false
+  // 没有 parcel 的是一定要送到的短内容，和由发送方等着取的代发请求
+  private deliver(token: string, head: Head, data: string, parcel?: Parcel): boolean {
+    return this.endpoints.get(token)?.deliver(JSON.stringify(head), data, parcel) ?? false
   }
 }

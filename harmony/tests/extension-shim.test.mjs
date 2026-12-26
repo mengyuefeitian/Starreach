@@ -18,6 +18,7 @@ const SITE = 'https://www.example.com/a?b'
 const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
 const CLOSED = 'The message port closed before a response was received.'
 const MB = 1024 * 1024
+const MARK = 'M'.repeat(32)
 const PERMISSIONS = ['storage', 'tabs', 'alarms', 'offscreen', 'contextMenus', 'scripting', 'userScripts', 'sidePanel', 'webRequest',
   'declarativeNetRequest', 'webNavigation', 'cookies', 'notifications', 'fontSettings']
 const MANIFEST = {
@@ -149,8 +150,9 @@ const PAGE = `
 // 真正的桥、会话、路由、存储和一次性地址，只有网页环境是假的
 async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], ...work } = {}) {
   const { Mailbox } = await loadFile('Mailbox')
+  const { Quota } = await loadFile('Quota')
   const [{ Bridge, Sessions, EXTENSION_BRIDGE }, { Router }, { ExtensionStorage }, { NativeHandlers }, { startData },
-    { buildInjection, buildPageShim }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
+    { buildInjection, buildPageShim }, { contentScripts, contentReach, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
     await Promise.all(['Bridge', 'Messaging', 'StorageArea', 'NativeHandlers', 'ShimData', 'Injection', 'MatchPattern', 'Resources'].map(loadFile))
   let count = 0
   const random = () => 'SECRET' + String(++count).padStart(26, '0')
@@ -160,7 +162,10 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     wake: async () => {}, tab: (id, tabId) => ({ id: tabId, url: SITE }),
     later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
   })
-  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token) })
+  // 各扩展声明的页面脚本
+  const declared = new Map()
+  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token) },
+    (id, url) => contentReach(declared.get(id) ?? [], url))
   const storage = new ExtensionStorage(files, (...args) => router.emit(...args))
   const opened = []
   const handlers = new NativeHandlers({
@@ -175,6 +180,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
   const calls = []
   const reset = []
   bridge = new Bridge(sessions, router, {
+    quota: new Quota(),
     mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: id => startData(id, JSON.stringify(manifest), [JSON.stringify(ZH), JSON.stringify(EN)], ['zh-Hans-CN', 'en-Latn-US'], modules),
     moduleUrl: (session, path) => urls.issue(session.extensionId, path),
@@ -233,24 +239,66 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     return made
   }
   // 网页里的页面脚本，经过真正的注入脚本。out 是网页和测试都看得到的对象
-  native.content = (webId = 't1', { tabId = 7, id = A, js = 'out.chrome = chrome; out.window = window', before = '' } = {}) => {
+  native.content = (webId = 't1', { tabId = 7, id = A, js = 'out.chrome = chrome; out.window = window', before = '', url = SITE, matches = ['<all_urls>'] } = {}) => {
     sessions.addWeb(webId, tabId, false)
-    sessions.navigated(webId, SITE, false)
-    const made = context(webId, SITE)
+    sessions.navigated(webId, url, false)
+    const made = context(webId, url)
     made.run('var out = {};' + before)
-    const [script] = contentScripts(JSON.stringify({ content_scripts: [{ matches: ['<all_urls>'], js: ['a.js'], run_at: 'document_start' }] }))
+    const [script] = contentScripts(JSON.stringify({ content_scripts: [{ matches, js: ['a.js'], run_at: 'document_start' }] }))
+    declared.set(id, [script])
     const key = sessions.grant(webId, id)
-    made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key))
+    made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK))
     made.chrome = made.page.out.chrome
     // document.open() 之后系统在同一个 window 里再注入一次
     made.again = () => {
-      made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key))
+      made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK))
       return made.page.out.chrome
     }
     return made
   }
   return native
 }
+
+// 网页在 document.open() 之前改写内置函数、伪造桥，系统再注入时密钥会经过它们。ArkWeb 上确认过
+const ATTACK = `
+  var stolen = [], real = starreachExtension
+  starreachExtension = { ...real, open: key => { stolen.push(key); return real.open(key) } }
+  { const apply0 = Reflect.apply, some0 = Array.prototype.some
+    Reflect.apply = (f, self, args) => { if (args.length === 1 && /^SECRET/.test(args[0])) stolen.push(args[0]); return apply0(f, self, args) }
+    // 让匹配规则总是通过，垫片在没有声明的网站上也会握手
+    Array.prototype.some = function (f) { return apply0(some0, this, [f]) || (typeof this[0] === 'object' && this[0] !== null && ('matches' in this[0] || 'subdomains' in this[0])) } }
+`
+
+test('a key stolen through document.open() opens nothing on a site the extension does not run on', async () => {
+  const native = await world()
+  const matches = ['https://bank.test/*']
+  const bank = native.content('t2', { matches, url: 'https://bank.test/' })
+  await bank.chrome.storage.local.set({ secret: 1 })
+  const evil = native.content('t1', { matches, url: 'https://evil.test/' })
+  assert.equal(evil.chrome, undefined)
+  evil.run(ATTACK)
+  evil.again()
+  assert.ok(evil.run('stolen.length') > 0)
+  assert.equal(evil.page.out.chrome, undefined)
+  assert.deepEqual(plain(evil.run('stolen.map(key => real.open(key))')), plain(evil.run('stolen.map(() => "")')))
+  assert.deepEqual(native.calls.filter(call => call.webId === 't1'), [])
+  assert.equal(native.sessions.ofWeb('t1').length, 0)
+})
+
+test('on a site the extension runs on, a stolen key gives only what a page script has', async () => {
+  const native = await world()
+  const page = native.content('t1')
+  page.run(ATTACK)
+  page.again()
+  assert.ok(page.run('stolen.length') > 0)
+  const opened = page.run('real.open(stolen[0])')
+  assert.equal(JSON.parse(opened.slice(0, opened.indexOf('\n'))).caller, 'page')
+  // 同一把密钥在别的网站的框架里没有用
+  const key = page.run('stolen[0]')
+  native.sessions.navigated('t1', 'https://evil.test/', false)
+  assert.equal(native.bridge.open('t1', 'about:blank', key), '')
+  assert.equal(native.bridge.open('t1', '', key), '')
+})
 
 test('the native files have no runtime imports and the shim uses the agreed bridge name', async () => {
   for (const name of ['StorageArea', 'NativeHandlers', 'ShimData']) assert.doesNotMatch(source(name), /^import (?!type )/m)
@@ -1657,6 +1705,27 @@ test('when the session ends, waiting calls fail, ports close and the page stops 
   for (let i = 0; i < 5; i++) await settle()
   assert.equal(native.knocks.length, knocks)
   assert.equal(page.doors.size, 0)
+})
+
+test('a port that sent too much is closed for the page, and the background keeps running', async () => {
+  const native = await world()
+  const bg = native.extension()
+  const { chrome } = native.content()
+  let got = 0, closed = 0
+  bg.page.chrome.runtime.onConnect.addListener(port => {
+    port.onMessage.addListener(() => { got++ })
+    port.onDisconnect.addListener(() => { closed++ })
+  })
+  await settle()
+  const port = chrome.runtime.connect()
+  let ended = 0
+  port.onDisconnect.addListener(() => { ended++ })
+  await settle()
+  await settle()
+  for (let i = 0; i < 20; i++) try { port.postMessage('x'.repeat(3.9 * MB)) } catch {}
+  for (let i = 0; i < 5; i++) await settle()
+  assert.ok(got > 0 && got <= 4)
+  assert.deepEqual([ended, closed, native.reset.length], [1, 1, 0])
 })
 
 test('a page that was frozen for too long starts over and works again', async () => {

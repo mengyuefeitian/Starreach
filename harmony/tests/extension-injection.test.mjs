@@ -8,6 +8,7 @@ const loadFile = async name => import('data:text/javascript,' + encodeURICompone
   readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8'))))
 
 const KEY = 'k3yK3yk3yK3yk3yK3y99'
+const MARK = 'm4rkM4rkm4rkM4rkm4rk'
 const ID = 'abcdefghijklmnop'.repeat(2)
 const NAME = 'starreach_' + ID
 const SHIM = `(function (key) {
@@ -50,12 +51,12 @@ const ALL = { matches: ['<all_urls>'], run_at: 'document_start' }
 const parsed = async (...entries) => (await loadFile('MatchPattern')).contentScripts(manifest(...entries))
 
 // entries 里的 js、css 直接写内容
-const build = async (entries, shim = SHIM, key = KEY) => {
+const build = async (entries, shim = SHIM, key = KEY, mark = MARK) => {
   const { buildInjection } = await loadFile('Injection')
   const names = (list, end) => list?.map((_, i) => `f${i}.${end}`)
   const scripts = await parsed(...entries.map(e => ({ ...e, js: names(e.js, 'js'), css: names(e.css, 'css') })))
   assert.equal(scripts.length, entries.length)
-  return buildInjection(scripts.map((script, i) => ({ script, js: entries[i].js ?? [], css: entries[i].css ?? [] })), shim, key)
+  return buildInjection(scripts.map((script, i) => ({ script, js: entries[i].js ?? [], css: entries[i].css ?? [] })), shim, key, mark)
 }
 const inject = async (entries, page = open(), shim) => {
   page.run(await build(entries, shim))
@@ -146,6 +147,43 @@ test('the injected script decides the same way', async () => {
     const page = await inject([{ ...ALL, matches: [pattern, 'file:///*'], js: ['order.push(1)'] }], open(url))
     assert.equal(page.run('order.length'), expected ? 1 : 0, `${pattern} ${url}`)
   }
+})
+
+test('the native side decides the same way, and only for scripts that get chrome', async () => {
+  const { contentReach } = await loadFile('MatchPattern')
+  const reach = async (url, ...entries) => contentReach(await parsed(...entries), url)
+  const js = ['a.js']
+  for (const [pattern, url, expected] of CASES) {
+    const entry = { matches: [pattern, 'file:///*'], js }
+    assert.equal(await reach(url, entry), expected ? 'main' : '', `${pattern} ${url}`)
+    assert.equal(await reach(url, { ...entry, all_frames: true }), expected ? 'all' : '', `${pattern} ${url}`)
+    // 排除规则
+    if (expected) assert.equal(await reach(url, { ...ALL, js, exclude_matches: ['file:///*', pattern] }), '')
+  }
+  const url = 'https://a.com/x?q#frag'
+  assert.equal(await reach(url), '')
+  assert.equal(await reach(url, { ...ALL, js, world: 'MAIN' }, { ...ALL, css: ['a.css'] }), '')
+  assert.equal(await reach(url, { ...ALL, js }, { matches: ['https://b.com/*'], js, all_frames: true }), 'main')
+  assert.equal(await reach(url, { ...ALL, js }, { ...ALL, js, all_frames: true }), 'all')
+  for (const [globs, expected] of [[{ include_globs: ['*frag'] }, 'main'], [{ include_globs: ['*other'] }, ''],
+    [{ exclude_globs: ['*x*'] }, ''], [{ exclude_globs: ['x'] }, 'main']]) {
+    assert.equal(await reach(url, { ...ALL, js, ...globs }), expected, JSON.stringify(globs))
+  }
+})
+
+test('the page never sees the key or the whole script, even when it replaced the built-in functions first', async () => {
+  const page = open()
+  page.run(`{ const apply0 = Reflect.apply, text = Function.prototype.toString
+    Reflect.apply = (f, self, args) => { seen.push(apply0(text, f, [])); return apply0(f, self, args) } }`)
+  const code = await build([isolated('order.push(chrome.runtime.id)')])
+  page.run(code)
+  assert.deepEqual(list(page.run('order')), ['ext'])
+  assert.ok(page.run('seen.length') > 0)
+  assert.equal(page.run(`seen.some(text => text.includes('${KEY}') || text.includes('${MARK}'))`), false)
+  // 密钥只作为参数出现一次
+  assert.equal(code.split(KEY).length, 2)
+  assert.equal(await build([isolated('1')], SHIM, KEY, 'short'), '')
+  assert.equal(await build([isolated('1')], SHIM, KEY, KEY), '')
 })
 
 test('content scripts are read with their defaults', async () => {

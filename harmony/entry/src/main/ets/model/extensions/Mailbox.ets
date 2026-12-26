@@ -11,17 +11,26 @@ export interface Bell {
   finish: () => void
 }
 
+// 内容由谁发来。没有它的是原生侧自己的内容：断开、询问、busy 等短内容，和由发送方等着取的代发请求
+export interface Stamp {
+  // 发送方（网页组件 + 扩展）；这个会话自己的调用结果为空
+  from: string
+  // 内容离开队列时调用一次
+  release: () => void
+}
+
 interface Item {
   // 对应哪次调用，推送为 0
   ticket: number
   head: string
   data: string
+  stamp?: Stamp
 }
 
 interface TakenHead {
   // 还有没取完的，门铃会再响一次
   more: boolean
-  // 之前的内容太多已全部丢掉
+  // 自己的内容太多，已全部丢掉
   reset: boolean
   // 每项三个数：ticket、head 的长度、data 的长度
   items: number[]
@@ -31,6 +40,10 @@ interface TakenHead {
 const MAX_TAKE = 1024 * 1024
 // 沉浸式翻译同时读几十次约 580 KB 的配置是正常的，不能卡到它
 const MAX_QUEUE = 64 * 1024 * 1024
+// 留给短内容。放不下的调用结果由 Bridge 换成 busy，所以每次调用都有结果
+const RESERVE = 1024 * 1024
+// 每个发送方在一个队列里能占的，超过时只拒绝它。不能让一个网页把后台的队列放满
+const MAX_SENDER = 16 * 1024 * 1024
 // 大量数据的发送方从多到少的这两条线之间等待
 const FLOW_HIGH = 2 * 1024 * 1024
 const FLOW_LOW = 1024 * 1024
@@ -47,12 +60,17 @@ export class Mailbox {
   private readonly overflowed: () => void
   private items: Item[] = []
   private size: number = 0
+  // 其中不是别人发来的
+  private ownSize: number = 0
+  private readonly senders: Map<string, number> = new Map()
   private bell: Bell | undefined = undefined
   // 响过，网页还没有来取
   private isRung: boolean = false
   private isClaimed: boolean = false
   private isReset: boolean = false
   private isClosed: boolean = false
+  // 被拒绝、还没有报告停止的同号请求
+  private refusals: number = 0
   private current: string
   private waiting: (() => void)[] = []
 
@@ -67,17 +85,25 @@ export class Mailbox {
     return this.current
   }
 
+  // 当前号码还没有人用
+  get isFree(): boolean {
+    return !this.isClosed && !this.isClaimed
+  }
+
   get isConnected(): boolean {
     return this.bell !== undefined
   }
 
-  // 没有放进去时返回 false：会话已结束，或内容太多
-  push(ticket: number, head: string, data: string): boolean {
+  // 没有放进去时返回 false：会话已结束，或内容太多。别人发来的内容再多，也不会丢掉已有的
+  push(ticket: number, head: string, data: string, stamp?: Stamp): boolean {
     if (this.isClosed || this.isReset) {
       return false
     }
-    const item: Item = { ticket: ticket, head: head, data: data }
-    if (this.size + cost(item) > MAX_QUEUE) {
+    const item: Item = { ticket: ticket, head: head, data: data, stamp: stamp }
+    if (stamp !== undefined && !this.hasRoom(stamp.from, cost(item))) {
+      return false
+    }
+    if (stamp === undefined && this.ownSize + cost(item) > MAX_QUEUE) {
       this.clear()
       this.isReset = true
       this.overflowed()
@@ -85,9 +111,33 @@ export class Mailbox {
       return false
     }
     this.items.push(item)
-    this.size += cost(item)
+    this.count(item, cost(item))
     this.ring()
     return true
+  }
+
+  private hasRoom(from: string, size: number): boolean {
+    return from === '' ? this.ownSize + size <= MAX_QUEUE - RESERVE : (this.senders.get(from) ?? 0) + size <= MAX_SENDER
+  }
+
+  private count(item: Item, size: number): void {
+    const from = item.stamp?.from ?? ''
+    this.size += size
+    if (from === '') {
+      this.ownSize += size
+      return
+    }
+    const now = (this.senders.get(from) ?? 0) + size
+    if (now === 0) {
+      this.senders.delete(from)
+    } else {
+      this.senders.set(from, now)
+    }
+  }
+
+  private left(item: Item): void {
+    this.count(item, -cost(item))
+    item.stamp?.release()
   }
 
   // 第一行为 JSON（TakenHead），之后依次是每项的 head 和 data
@@ -106,8 +156,9 @@ export class Mailbox {
       taken += cost(item)
       count++
     }
+    const gone = this.items.slice(0, count)
     this.items = this.items.slice(count)
-    this.size -= taken
+    gone.forEach((item: Item): void => this.left(item))
     if (this.size <= FLOW_LOW) {
       this.release()
     }
@@ -146,13 +197,24 @@ export class Mailbox {
   renew(): string {
     this.finishBell()
     this.isClaimed = false
+    this.refusals = 0
     this.current = this.isClosed ? '' : this.random()
     return this.current
   }
 
+  // 拒绝了一个用这个号码的请求。被拒绝的请求之后也会报告停止，而且平台每次给的请求对象都不同，
+  // 分不出是哪一个（模拟器上确认过），所以按数量抵消
+  refused(number: string): void {
+    if (number === this.current) {
+      this.refusals++
+    }
+  }
+
   // 浏览器取消了这个号码的请求。会话还在，网页会来换新号码
   stopped(number: string): void {
-    if (number === this.current && this.isClaimed) {
+    if (number === this.current && this.refusals > 0) {
+      this.refusals--
+    } else if (number === this.current && this.isClaimed) {
       this.bell = undefined
     }
   }
@@ -164,8 +226,9 @@ export class Mailbox {
   }
 
   private clear(): void {
+    const gone = this.items
     this.items = []
-    this.size = 0
+    gone.forEach((item: Item): void => this.left(item))
     this.release()
   }
 

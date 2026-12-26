@@ -7,8 +7,8 @@ import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
 import { BRIDGE_METHODS, EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
-import { buildInjection } from './Injection';
-import { matchesPattern } from './MatchPattern';
+import { buildInjection, InjectionSource } from './Injection';
+import { ContentScript, contentReach, matchesPattern, Reach } from './MatchPattern';
 import { TabInfo } from './Messaging';
 import { TabsWork } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
@@ -17,7 +17,7 @@ import { PagePackage, readPageManifest, readPagePackage } from './PagePackagePla
 import { PreparedFiles } from './PreparedFiles';
 import { InstalledExtension } from './Registry';
 import { ExpectedPage, ModuleUrls } from './Resources';
-import { Bells, createModuleUrls, createPreparedFiles, preparedResponse, serveExtension } from './SchemePlatform';
+import { Bells, createModuleUrls, createPreparedFiles, interceptExtension, serveExtension } from './SchemePlatform';
 import { TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
 
 const MODULES_KEY = 'modules:';
@@ -74,6 +74,10 @@ function newWebId(): string {
   return 'tab:' + util.generateRandomUUID(false);
 }
 
+function newMark(): string {
+  return util.generateRandomUUID(false).replace(/-/g, '');
+}
+
 export class TabViews implements TabsWork {
   readonly matches: (pattern: string, url: string) => boolean = matchesPattern;
   private readonly work: TabViewsWork;
@@ -117,6 +121,8 @@ export class TabViews implements TabsWork {
     if (this.views.indexOf(view) >= 0) {
       this.work.sessions.addWeb(view.webId, view.tabId, view.incognito);
       view.injected = [];
+      view.prepared.clear();
+      view.modules.clear();
       this.inject(view);
     }
   }
@@ -124,6 +130,18 @@ export class TabViews implements TabsWork {
   remove(view: TabView): void {
     this.views = this.views.filter((item: TabView): boolean => item !== view);
     this.work.sessions.closeWeb(view.webId);
+    view.prepared.clear();
+    view.modules.clear();
+  }
+
+  // 每个请求都会问，返回 null 时照常进行
+  intercept(view: TabView, request: WebResourceRequest): WebResourceResponse | null {
+    return view.injected.length === 0 && !view.isServing ? null : interceptExtension(request, {
+      context: this.work.context, bells: this.work.bells(view.webId), modules: view.modules, prepared: view.prepared,
+      incognito: view.incognito,
+      manifest: (id: string): string | undefined =>
+        this.packages.find((item: PagePackage): boolean => item.id === id)?.manifest
+    });
   }
 
   // 登记表变了，或文件替换之前和之后
@@ -149,6 +167,12 @@ export class TabViews implements TabsWork {
   // 握手时的内容，没有时返回 undefined
   startText(id: string): string | undefined {
     return this.packages.find((item: PagePackage): boolean => item.id === id)?.start;
+  }
+
+  // 页面脚本能不能在这个地址握手。扩展已停用或还没读出来时返回空，都不能握手
+  reach(id: string, url: string): Reach {
+    const known = this.packages.find((item: PagePackage): boolean => item.id === id);
+    return contentReach(known?.sources.map((source: InjectionSource): ContentScript => source.script) ?? [], url);
   }
 
   // 只有 isModuleScript 认出的脚本才发，其余的返回空
@@ -224,6 +248,11 @@ export class TabViews implements TabsWork {
     }
     const isSame = next.length === view.injected.length &&
       next.every((one: Injected, at: number): boolean => one === view.injected[at]);
+    // 停用、更新、删除，或关闭了无痕开关：准备好的文件和一次性地址都作废
+    view.injected.filter((one: Injected): boolean => next.indexOf(one) < 0).forEach((one: Injected): void => {
+      view.prepared.clear(one.from.id);
+      view.modules.clear(one.from.id);
+    });
     if (!isSame) {
       view.injected = next;
       view.show(next.map((one: Injected): ScriptItem => one.item));
@@ -233,7 +262,7 @@ export class TabViews implements TabsWork {
 
   private script(view: TabView, item: PagePackage): ScriptItem {
     const made: ScriptItem = {
-      script: buildInjection(item.sources, this.work.shim(), this.work.sessions.grant(view.webId, item.id)),
+      script: buildInjection(item.sources, this.work.shim(), this.work.sessions.grant(view.webId, item.id), newMark()),
       scriptRules: ['*']
     };
     return made;
@@ -365,8 +394,8 @@ export class ExtensionTab {
   }
 
   // 每个请求都会问，返回 null 时照常进行
-  intercept(address: string): WebResourceResponse | null {
-    return preparedResponse(this.view.prepared, address);
+  intercept(request: WebResourceRequest): WebResourceResponse | null {
+    return this.views.intercept(this.view, request);
   }
 
   // 主页面的跳转没有换成新文档：失败、停止，或变成下载。地址为空时表示全部

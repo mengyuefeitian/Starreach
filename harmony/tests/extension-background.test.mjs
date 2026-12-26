@@ -661,7 +661,7 @@ const packaged = (id = A, manifest = PAGE_MANIFEST) => ({
 
 async function app(list = [item()], files = {}) {
   const pure = {}
-  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Resources',
+  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Quota', 'Resources',
     'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
@@ -679,7 +679,7 @@ async function app(list = [item()], files = {}) {
   const manifest = JSON.stringify({ manifest_version: 3, name: 'x', version: '1.0', background: { service_worker: 'bg.js' } })
   const util = { generateRandomUUID: () => String(++count).padStart(32, '0'), TextDecoder: { create: () => ({ decodeToString: () => '(key => 0)' }) } }
   const i18n = { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } }
-  const schemes = { createModuleUrls: () => new pure['./Resources'].ModuleUrls(util.generateRandomUUID), serveExtension: (controller, given) => served.push(given), createPreparedFiles: () => ({}), preparedResponse: (files, url) => [files, url],
+  const schemes = { createModuleUrls: () => new pure['./Resources'].ModuleUrls(util.generateRandomUUID), serveExtension: (controller, given) => served.push(given), createPreparedFiles: () => new pure['./PreparedFiles'].PreparedFiles(util.generateRandomUUID, () => () => {}), interceptExtension: (request, work) => { work.request = request; return work },
     readManifestText: async () => manifest, readPackaged: async () => '' }
   const packages = platform('PagePackagePlatform', { ...pure, '@kit.CoreFileKit': diskOf(files) })
   const views = platform('TabViewsPlatform', {
@@ -806,10 +806,10 @@ async function serving(id) {
     opened.set(fd, { path, at: 0, bytes: new TextEncoder().encode(path.endsWith('manifest.json') ? state.manifest : 'FILE ' + path) })
     return { fd }
   }
-  const state = { manifest: '{}', bells: [], accepts: true, stopped: [], missing: false }
+  const state = { manifest: '{}', bells: [], accepts: true, stopped: [], refused: [], free: true, missing: false, list: [item(A), item(B)], held: [], gone: false }
   const scheme = platform('SchemePlatform', {
     './Resources': pure, './Registry': registry, './Mailbox': {}, './PreparedFiles': prepared, './Injection': await loadFile('Injection'), '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
-    './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
+    './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, held: state.held, store: { read: () => state.list } }) },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: bytes => new TextDecoder().decode(bytes) }) },
       TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
     '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
@@ -833,28 +833,31 @@ async function serving(id) {
   const random = () => String(++number).padStart(32, '0')
   served.scheme = { modules: new pure.ModuleUrls(random) }
   const files = new prepared.PreparedFiles(random, () => () => {})
+  const serving = { context: { filesDir: '/f' }, prepared: files, modules: served.scheme.modules, incognito: false,
+    manifest: () => id === undefined ? state.manifest : undefined, bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) }, refused: number => { state.refused.push(number) }, isFree: () => state.free } }
   scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
-    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, prepared: files, id,
-    bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) } }, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
+    ...serving, pages, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
   })
   // 只问一次，不跟随到第二步
-  const first = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
+  const first = (url, { type = 3, frame = '', site = 'same-origin', gone = false } = {}) => new Promise((resolve, reject) => {
     const got = { status: 0, text: '', headers: {} }
     started({
       getRequestUrl: () => url, getRequestResourceType: () => type, getRequestMethod: () => 'GET', getFrameUrl: () => frame,
       getHeader: () => [{ headerKey: 'Accept', headerValue: '*/*' }].concat([site].flat().map(value => ({ headerKey: 'Sec-Fetch-Site', headerValue: value })))
     }, {
-      didReceiveResponse: response => { got.status = response.status; got.headers = response.headers }, didReceiveResponseBody: body => { got.text += new TextDecoder().decode(body) },
+      didReceiveResponse: response => { if (gone) { resolve(got); throw Object.assign(new Error('gone'), { code: 17100021 }) } got.status = response.status; got.headers = response.headers }, didReceiveResponseBody: body => { got.text += new TextDecoder().decode(body) },
       didFinish: () => resolve(got), didFail: () => reject(new Error('failed'))
     })
   })
   // 第二步，系统先问网页组件的 onInterceptRequest
-  const second = url => {
-    const found = scheme.preparedResponse(files, url)
+  const second = (url, { method = 'GET', headers = {} } = {}) => {
+    const given = { 'Sec-Fetch-Dest': 'script', ...headers }
+    const found = scheme.interceptExtension({ getRequestUrl: () => url, getRequestMethod: () => method,
+      getRequestHeader: () => Object.entries(given).map(([headerKey, headerValue]) => ({ headerKey, headerValue })) }, serving)
     if (found === null) return undefined
-    const headers = Object.fromEntries((found.headers ?? []).map(one => [one.headerKey.toLowerCase(), one.headerValue]))
+    const answered = Object.fromEntries((found.headers ?? []).map(one => [one.headerKey.toLowerCase(), one.headerValue]))
     const file = typeof found.data === 'number' ? opened.get(found.data) : undefined
-    return { status: found.code, text: new TextDecoder().decode(file?.bytes ?? found.data), headers, type: found.mimeType, isFile: file !== undefined }
+    return { status: found.code, text: new TextDecoder().decode(file?.bytes ?? found.data), headers: answered, type: found.mimeType, isFile: file !== undefined }
   }
   const ask = async (url, how) => {
     const one = await first(url, how)
@@ -871,7 +874,7 @@ async function serving(id) {
     got.stop = () => stopped(request)
     return got
   }
-  return { state, pages, first, second, ask, knock, opened, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+  return { state, pages, files, first, second, ask, knock, opened, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
 }
 
 test('a packaged file is checked first and then handed over as an open file', async () => {
@@ -939,11 +942,96 @@ test('both web components hand over prepared files, and other requests go on as 
   runtime.attach(shown.pages[0], { registerJavaScriptProxy() {}, loadUrl() {} })
   const hosted = served.at(-1).prepared
   assert.notEqual(inTab, hosted)
-  assert.deepEqual([pane.view.intercept('u'), runtime.intercept(shown.pages[0].webId, 'v')], [[inTab, 'u'], [hosted, 'v']])
+  const [asked, other] = [pane.view.intercept('u'), runtime.intercept(shown.pages[0].webId, 'v')]
+  assert.deepEqual([asked.prepared === inTab, asked.request, asked.incognito], [true, 'u', false])
+  assert.deepEqual([other.prepared === hosted, other.request, other.manifest(A)], [true, 'v', undefined])
+  assert.equal(JSON.parse(asked.manifest(A)).name, PAGE_MANIFEST.name)
   assert.equal(runtime.intercept('gone', 'v'), null)
   runtime.end(shown.show)
   assert.match(source('components/WebPane'), /this\.extensions\?\.intercept\(/)
   assert.match(source('components/extensions/ExtensionBackground'), /onInterceptRequest\([^\n]*\n?[^\n]*this\.runtime\.intercept\(this\.page\.webId/)
+})
+
+test('the second step checks again: switched off, replaced, other method, other site, not a script', async () => {
+  const { state, first, second } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  const origin = PAGE.slice(0, PAGE.indexOf('/', 8))
+  const one = async () => (await first(at('m.js'), { frame: PAGE })).headers.location
+  const good = { headers: { Origin: origin } }
+  for (const change of [() => { state.list = [item(A, '1.0', false)] }, () => { state.list = [] }, () => { state.held.push(A) }]) {
+    const address = await one()
+    change()
+    assert.equal(second(address, good).status, 403)
+    state.list = [item(A)]
+    state.held.length = 0
+    assert.equal(second(address, good).status, 200)
+  }
+  const address = await one()
+  assert.equal(second(address, { headers: { Origin: 'https://evil.test' } }).status, 403)
+  assert.equal(second(address, { ...good, method: 'POST' }).status, 403)
+  assert.equal(second(address, good).status, 200)
+  // 正文的地址每次都相同，网页猜得到
+  const { url, token } = await issued(first, served.scheme.modules)
+  const body = (await first(url.replace(token, '').replace('starreach-module=', 'starreach-part=body'), { frame: PAGE })).headers.location
+  assert.equal(second(body, { headers: { Origin: origin, 'Sec-Fetch-Dest': 'empty' } }).status, 403)
+  assert.equal(second(body, good).status, 200)
+})
+
+// 网页已经取过一次性地址，接下来可以取正文
+async function issued(first, modules) {
+  const url = modules.issue(A, 'm.js')
+  assert.equal((await first(url, { frame: PAGE })).status, 307)
+  return { url, token: new URL(url).searchParams.get('starreach-module') }
+}
+
+test('a request the page cancelled leaves no file behind', async () => {
+  const { state, first, files } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  await first(at('m.js'), { frame: PAGE, gone: true })
+  await calm()
+  assert.equal(files.size, 0)
+})
+
+test('hopeless requests of a website are refused before they reach the resource service', async () => {
+  const { state, second } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  const site = { headers: { Origin: 'https://a.test', 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Dest': 'empty' } }
+  const script = { headers: { ...site.headers, 'Sec-Fetch-Dest': 'script' } }
+  assert.equal(second(at('bg.js'), site).status, 403)
+  assert.equal(second(at('../x'), site).status, 403)
+  assert.equal(second(at('m.js', 'p'.repeat(32)), site).status, 403)
+  assert.equal(second(at('m.js'), site), undefined)
+  // 编出来的一次性地址和门铃号码
+  assert.equal(second(at('m.js?starreach-module=' + 'x'.repeat(20)), script).status, 403)
+  assert.equal(second(served.scheme.modules.issue(A, 'm.js'), script), undefined)
+  assert.equal(second(at('_starreach/wait/' + 'x'.repeat(20)), site), undefined)
+  state.free = false
+  assert.equal(second(at('_starreach/wait/' + 'x'.repeat(20)), site).status, 403)
+})
+
+test('prepared files of a tab end with the extension, the renderer and the tab', async () => {
+  const { runtime, state, tab, queue } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  const { prepared, modules } = served.at(-1)
+  const fill = () => {
+    prepared.add(at('m.js'), { location: '', path: 'm.js', csp: '', toPage: true }, '', prepared.version(A))
+    assert.equal(prepared.size, 1)
+    return modules.issue(A, 'm.js')
+  }
+  const { parseExtensionUrl } = await loadFile('Resources')
+  let address = fill()
+  await queue.setSwitch(A, 'enabled', false)
+  assert.equal(prepared.size, 0)
+  assert.equal(modules.has(parseExtensionUrl(address)), false)
+  await queue.setSwitch(A, 'enabled', true)
+  address = fill()
+  pane.view.rendererExited()
+  assert.equal(prepared.size, 0)
+  assert.equal(modules.has(parseExtensionUrl(address)), false)
+  fill()
+  pane.view.closed()
+  assert.equal(prepared.size, 0)
 })
 
 test('a page gets its shim although its first requests arrive before the browser knows its address', async () => {
@@ -1514,6 +1602,8 @@ test('a never-ending request that is not accepted ends at once', async () => {
   state.accepts = false
   const refused = knock(WAIT('n'.repeat(32)))
   assert.deepEqual([refused.status, refused.ended], [403, 1])
+  // 它停止时不能当成有效的那一个断开
+  assert.deepEqual(state.refused, ['n'.repeat(32)])
   state.accepts = true
   state.bells = []
   // 只认脚本发起的 GET，打开成网页、当脚本或图片加载的都不算
@@ -1521,6 +1611,7 @@ test('a never-ending request that is not accepted ends at once', async () => {
     const got = knock(WAIT('n'.repeat(32)), given)
     assert.deepEqual([got.status >= 400, got.ended], [true, 1])
   }
+  assert.equal(state.refused.length, 5)
   for (const url of [WAIT(''), WAIT('a/b'), WAIT('n'.repeat(65)), WAIT('é'.repeat(20))]) {
     knock(url)
     await calm()

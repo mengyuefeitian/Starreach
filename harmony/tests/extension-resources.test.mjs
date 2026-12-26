@@ -451,3 +451,40 @@ test('scripts that pages may load are found among the packaged files', async () 
   assert.deepEqual(accessibleScripts(text, ['a/x.js', 'a/y.png', 'a/z/w.mjs', 'b.js', 'c.css', 'd.js']), ['a/x.js', 'a/z/w.mjs', 'b.js'])
   assert.deepEqual(accessibleScripts('{}', ['b.js']), [])
 })
+
+test('module addresses accept only the parameters the app writes', async () => {
+  const { parseExtensionUrl } = await load()
+  const token = 'starreach-module=' + 'x'.repeat(16), number = 'starreach-file=' + 'y'.repeat(16)
+  for (const query of [token, token + '&starreach-run=2', token + '&starreach-part=open&' + number, 'starreach-run=2&starreach-part=body&' + number]) {
+    assert.notEqual(parseExtensionUrl(at('a.js?' + query)), undefined, query)
+  }
+  // 每换一个参数就是一个新地址，浏览器会另留一份编译结果
+  for (const query of [token + '&v=1', 'v=1&' + token, 'starreach-part=body&1', 'starreach-part=body&', '&starreach-part=body', token + '&starreach-file2=1']) {
+    assert.equal(parseExtensionUrl(at('a.js?' + query)), undefined, query)
+  }
+  assert.notEqual(parseExtensionUrl(at('a.js?v=1&' + number)), undefined)
+})
+
+test('the origin of a page is written like the Origin header', async () => {
+  const { siteOrigin } = await load()
+  for (const [url, origin] of [['https://A.com/x?y#z', 'https://a.com'], ['https://a.com:443/', 'https://a.com'], ['http://a.com:8080/', 'http://a.com:8080'],
+    ['http://[::1]:80/', 'http://[::1]'], ['about:blank', ''], ['null', ''], ['', ''], [at('a.html'), '']]) assert.equal(siteOrigin(url), origin, url)
+})
+
+test('requests from websites that can only be refused are recognised without waiting', async () => {
+  const { isHopeless, parseExtensionUrl } = await load()
+  const manifest = JSON.stringify({ web_accessible_resources: [{ resources: ['open/*'], matches: ['https://a.com/*'] }] })
+  const ask = (path, more = {}, text = manifest) =>
+    isHopeless(parseExtensionUrl(at(path)), { method: 'GET', origin: 'https://a.com', site: 'cross-site', destination: 'empty', ...more }, text)
+  assert.equal(ask('open/a.js'), false)
+  assert.equal(ask('bg.js'), true)
+  assert.equal(ask('open/a.js', { origin: 'https://b.com' }), true)
+  assert.equal(ask('open/a.js', { method: 'POST' }), true)
+  assert.equal(isHopeless(undefined, { method: 'GET', origin: '', site: 'cross-site', destination: 'image' }, manifest), true)
+  // 不能确定的都照常检查：扩展自己的页面、没有来源、还没读到清单、打开页面
+  assert.equal(ask('bg.js', { site: 'same-origin' }), false)
+  assert.equal(ask('bg.js', { site: '' }), false)
+  assert.equal(ask('bg.js', { origin: 'null' }), false)
+  assert.equal(isHopeless(parseExtensionUrl(at('bg.js')), { method: 'GET', origin: 'https://a.com', site: 'cross-site', destination: 'empty' }, undefined), false)
+  for (const destination of ['document', 'iframe', 'embed', '']) assert.equal(ask('bg.js', { destination }), false, destination)
+})

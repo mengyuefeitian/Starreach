@@ -432,7 +432,7 @@ export struct WebPane {
       })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
       .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null =>
-        this.extensions?.intercept(event.request.getRequestUrl()) ?? null)
+        this.extensions?.intercept(event.request) ?? null)
       .onAreaChange((_, area) => {
         this.webX = Number(area.globalPosition.x);
         this.webY = Number(area.globalPosition.y);

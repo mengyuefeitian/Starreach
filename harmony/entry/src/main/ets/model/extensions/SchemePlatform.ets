@@ -8,10 +8,10 @@ import { moduleOpening, modulePrologue, moduleWrapper } from './Injection';
 import { Bell } from './Mailbox';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
-  bellNumber, contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isModulePart, isServed,
-  moduleParts, ModuleUrls, parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
+  bellNumber, contentType, EarlyRequest, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isModulePart, isServed,
+  isHopeless, moduleParts, ModuleUrls, parseExtensionUrl, requestKind, resourceAccess, ResourceRequest, siteOrigin
 } from './Resources';
-import { isPreparedAddress, PreparedFile, PreparedFiles } from './PreparedFiles';
+import { isPreparedAddress, PreparedFile, PreparedFiles, PreparedRequest } from './PreparedFiles';
 import { canRun } from './Registry';
 import { sharedExtensions } from './SharedQueuePlatform';
 
@@ -44,6 +44,10 @@ const attached: WeakMap<webview.WebviewController, webview.WebSchemeHandler> = n
 // 一个网页组件的门铃，见 Bridge.connectBell 和 Bridge.stoppedBell
 export interface Bells {
   connect: (extensionId: string, frameUrl: string, number: string, bell: Bell) => boolean;
+  // 拒绝了一个用这个号码的请求，要在应答之前调用
+  refused: (number: string) => void;
+  // 号码有效，还没有人用
+  isFree: (number: string) => boolean;
   stopped: (number: string) => void;
 }
 
@@ -54,7 +58,7 @@ export interface ExtensionServing {
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
-  // 每个网页组件单独一个，用 createPreparedFiles 创建。组件的 onInterceptRequest 要调用 preparedResponse
+  // 每个网页组件单独一个，用 createPreparedFiles 创建。组件的 onInterceptRequest 要调用 interceptExtension
   prepared: PreparedFiles;
   // 这个网页组件属于哪个扩展，有 files 时必填
   id?: string;
@@ -62,6 +66,17 @@ export interface ExtensionServing {
   files?: Map<string, string>;
   // 加在用 pages.expect 打开的页面最前面。扩展自己的 HTML 不能改，用它让垫片最先执行
   preface?: string;
+}
+
+// interceptExtension 要用的，与同一个网页组件的 ExtensionServing 相同
+export interface ExtensionIntercepting {
+  context: common.UIAbilityContext;
+  bells: Bells;
+  modules: ModuleUrls;
+  prepared: PreparedFiles;
+  incognito: boolean;
+  // 已经读好的 manifest。没有时返回 undefined，不提前拒绝
+  manifest: (id: string) => string | undefined;
 }
 
 // 必须在任何网页组件或 WebviewController 静态方法使用之前调用。
@@ -232,13 +247,34 @@ async function moduleContent(url: ExtensionUrl, file: fileIo.File): Promise<Arra
   return content.buffer as ArrayBuffer;
 }
 
+// 每次都读登记表，停用后马上生效。正在替换文件的也不给
+function isServedNow(context: common.UIAbilityContext, id: string, incognito: boolean): boolean {
+  const shared = sharedExtensions(context);
+  return shared.held.indexOf(id) < 0 && isServed(shared.store.read().filter(canRun), id, incognito);
+}
+
+// 正文，见 moduleContent。找不到文件时返回 undefined
+async function moduleBody(folder: string, url: ExtensionUrl, csp: string, toPage: boolean): Promise<PreparedFile | undefined> {
+  const file = await openPackaged(folder, url.path);
+  if (file === undefined) {
+    return undefined;
+  }
+  try {
+    const body: PreparedFile = {
+      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: toPage, content: await moduleContent(url, file)
+    };
+    return body;
+  } finally {
+    await fileIo.close(file);
+  }
+}
+
 async function serve(address: string, url: ExtensionUrl, request: ResourceRequest, incognito: boolean, serving: ExtensionServing,
   handler: webview.WebResourceHandler): Promise<void> {
-  const shared = sharedExtensions(serving.context);
   // 恢复完成之前，安装目录可能是更新到一半的
-  await shared.recovered();
-  // 每次都读登记表，停用后马上生效
-  if (!isServed(shared.store.read().filter(canRun), url.id, incognito)) {
+  await sharedExtensions(serving.context).recovered();
+  const version = serving.prepared.version(url.id);
+  if (!isServedNow(serving.context, url.id, incognito)) {
     refuse(handler, FORBIDDEN);
     return;
   }
@@ -263,6 +299,13 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
     handler.didFinish();
     return;
   }
+  const toPage = access === 'page';
+  const origin = siteOrigin(request.frameUrl);
+  if (url.part === 'body') {
+    moveTo(serving.prepared, await serving.prepared.share(address, origin, version,
+      (): Promise<PreparedFile | undefined> => moduleBody(folder, url, csp, toPage)), origin, toPage, handler);
+    return;
+  }
   const file = await openPackaged(folder, url.path);
   if (file === undefined) {
     refuse(handler, NOT_FOUND);
@@ -271,30 +314,42 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
   try {
     // 网页的地址不能变，所以只有 HTML 仍由这里发送，通常只有几 KB
     if (request.kind === 'main' || request.kind === 'sub') {
-      handler.didReceiveResponse(accept(url.path, csp, access === 'page'));
+      handler.didReceiveResponse(accept(url.path, csp, toPage));
       sendText(request.expected ? serving.preface ?? '' : '', handler);
       await sendFile(file, handler);
       handler.didFinish();
       return;
     }
     const prepared: PreparedFile = {
-      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: access === 'page',
+      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: toPage,
       content: isModule ? await moduleContent(url, file) : undefined
     };
-    moveTo(serving.prepared.add(address, prepared, url.part === 'body'), prepared.toPage, handler);
+    moveTo(serving.prepared, serving.prepared.add(address, prepared, origin, version), origin, toPage, handler);
   } finally {
     await fileIo.close(file);
   }
 }
 
-function moveTo(address: string, toPage: boolean, handler: webview.WebResourceHandler): void {
+// address 来自 PreparedFiles：没有文件时为 undefined，期间扩展已停用时为空
+function moveTo(files: PreparedFiles, address: string | undefined, origin: string, toPage: boolean,
+  handler: webview.WebResourceHandler): void {
+  if (address === undefined || address === '') {
+    refuse(handler, address === '' ? FORBIDDEN : NOT_FOUND);
+    return;
+  }
   const response = answer(REDIRECT, 'text/plain');
   response.setHeaderByName('Location', address, true);
   if (toPage) {
     setHeaders(response, PAGE_HEADERS);
   }
-  handler.didReceiveResponse(response);
-  handler.didFinish();
+  try {
+    handler.didReceiveResponse(response);
+    handler.didFinish();
+  } catch (error) {
+    // 请求已取消，不会有人来取
+    files.release(address, origin);
+    throw error as Error;
+  }
 }
 
 function interceptAnswer(status: number, mimeType: string, headers: Header[], data: number | ArrayBuffer): WebResourceResponse {
@@ -309,14 +364,46 @@ function interceptAnswer(status: number, mimeType: string, headers: Header[], da
   return response;
 }
 
-// 在 onInterceptRequest 里调用，它先于 WebSchemeHandler。不是一次性地址时返回 null，请求照常进行
-export function preparedResponse(files: PreparedFiles, address: string): WebResourceResponse | null {
-  if (!isPreparedAddress(address)) {
+function headerOf(headers: Header[], name: string): string {
+  const found = headers.filter((header: Header): boolean => header.headerKey.toLowerCase() === name);
+  return found.length === 1 ? found[0].headerValue : '';
+}
+
+function refusal(): WebResourceResponse {
+  return interceptAnswer(FORBIDDEN, 'text/plain', [], new ArrayBuffer(0));
+}
+
+// 在 onInterceptRequest 里调用，它先于 WebSchemeHandler，网页的每个请求都会问。返回 null 时请求照常进行
+export function interceptExtension(request: WebResourceRequest, work: ExtensionIntercepting): WebResourceResponse | null {
+  const address = request.getRequestUrl();
+  if (!address.startsWith(EXTENSION_SCHEME + ':')) {
     return null;
   }
-  const file = files.take(address);
+  const headers = request.getRequestHeader();
+  const asked: EarlyRequest = {
+    method: request.getRequestMethod(), origin: headerOf(headers, 'origin'), site: headerOf(headers, 'sec-fetch-site'),
+    destination: headerOf(headers, 'sec-fetch-dest')
+  };
+  const url = parseExtensionUrl(address);
+  // 从检查到现在，扩展可能已经停用
+  const isServing = url !== undefined && isServedNow(work.context, url.id, work.incognito);
+  if (isPreparedAddress(address)) {
+    const wanted: PreparedRequest = {
+      address: address, method: asked.method, origin: asked.origin, destination: asked.destination
+    };
+    return preparedAnswer(isServing ? work.prepared.take(wanted) : undefined);
+  }
+  if (url === undefined || !isServing) {
+    return isHopeless(undefined, asked, undefined) ? refusal() : null;
+  }
+  const number = bellNumber(url);
+  const isUnknown = (number !== undefined && !work.bells.isFree(number)) || (isModulePart(url) && !work.modules.has(url));
+  return isHopeless(isUnknown ? undefined : url, asked, work.manifest(url.id)) ? refusal() : null;
+}
+
+function preparedAnswer(file: PreparedFile | undefined): WebResourceResponse {
   if (file === undefined) {
-    return interceptAnswer(FORBIDDEN, 'text/plain', [], new ArrayBuffer(0));
+    return refusal();
   }
   let data: number | ArrayBuffer;
   try {
@@ -372,22 +459,25 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
     refuse(handler, FORBIDDEN);
     return;
   }
+  // 回调返回后 request 可能失效，先把要用的取出来
+  const frameUrl = request.getFrameUrl() ?? '';
+  const isGet = request.getRequestMethod().toUpperCase() === 'GET';
+  const number = bellNumber(url);
+  if (number !== undefined) {
+    if (!isGet || isPreparedAddress(address) || kind !== 'other' || number === '' ||
+      !serving.bells.connect(url.id, frameUrl, number, bellOf(handler))) {
+      serving.bells.refused(number);
+      refuse(handler, FORBIDDEN);
+    }
+    return;
+  }
   if (isPreparedAddress(address)) {
-    // 有效的已经在 preparedResponse 里应答
+    // 有效的已经在 interceptExtension 里应答
     refuse(handler, FORBIDDEN);
     return;
   }
-  if (request.getRequestMethod().toUpperCase() !== 'GET') {
+  if (!isGet) {
     refuse(handler, WRONG_METHOD);
-    return;
-  }
-  // 回调返回后 request 可能失效，先把要用的取出来
-  const frameUrl = request.getFrameUrl() ?? '';
-  const number = bellNumber(url);
-  if (number !== undefined) {
-    if (kind !== 'other' || number === '' || !serving.bells.connect(url.id, frameUrl, number, bellOf(handler))) {
-      refuse(handler, FORBIDDEN);
-    }
     return;
   }
   const asked: ResourceRequest = {

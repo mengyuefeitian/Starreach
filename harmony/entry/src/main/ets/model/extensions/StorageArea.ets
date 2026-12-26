@@ -36,8 +36,8 @@ export interface StorageFiles {
   remove: (id: string) => void
 }
 
-// 通常是 Router.emit
-export type EmitEvent = (id: string, event: string, data: string, toPages: boolean) => void
+// 通常是 Router.emit。from 是改动内容的会话
+export type EmitEvent = (id: string, event: string, data: string, toPages: boolean, from: Session) => void
 
 interface Entry {
   text: string
@@ -267,7 +267,7 @@ export class ExtensionStorage {
     if (shelf === undefined || (area !== 'session' && !await this.load(shelf)) || shelf.removed) {
       return unavailable()
     }
-    return this.run(shelf, area as AreaName, method, data)
+    return this.run(shelf, area as AreaName, method, data, session)
   }
 
   // 扩展停用或更新时调用，不发事件。只是重建后台时不能调用：session 的内容要比后台活得久
@@ -377,11 +377,11 @@ export class ExtensionStorage {
     }
   }
 
-  private async run(shelf: Shelf, area: AreaName, method: string, data: string): Promise<Outcome> {
+  private async run(shelf: Shelf, area: AreaName, method: string, data: string, from: Session): Promise<Outcome> {
     const entries = this.entries(shelf, area)
     if (method === 'storage.set') {
       const items = parseItems(data)
-      return items === undefined ? invalid() : this.change(shelf, area, items)
+      return items === undefined ? invalid() : this.change(shelf, area, items, from)
     }
     const keys = data === '' ? Array.from(entries.keys()) : parseKeys(data)
     if (keys === undefined || (method === 'storage.remove' && data === '')) {
@@ -397,7 +397,7 @@ export class ExtensionStorage {
         return this.change(shelf, area, keys.map((key: string): Change => {
           const change: Change = { key: key }
           return change
-        }))
+        }), from)
       default:
         return invalid()
     }
@@ -425,7 +425,7 @@ export class ExtensionStorage {
   }
 
   // 没有变化的键不写文件，也不发事件。不用 async：等待写入期间不能占着这次的内容，它可能有 4 MB
-  private change(shelf: Shelf, area: AreaName, wanted: Change[]): Promise<Outcome> {
+  private change(shelf: Shelf, area: AreaName, wanted: Change[], from: Session): Promise<Outcome> {
     const entries = this.entries(shelf, area)
     const seen: Set<string> = new Set()
     const changes = wanted.filter((item: Change): boolean => {
@@ -443,7 +443,7 @@ export class ExtensionStorage {
     changes.forEach((item: Change): void => this.put(shelf, area, item.key, item.entry))
     // 先排好写入再发事件，事件里的后续改动排在它后面
     const answer = area === 'session' ? Promise.resolve(success('')) : this.save(shelf, area, changes)
-    this.emit(shelf.id, EVENT, event, area !== 'session')
+    this.emit(shelf.id, EVENT, event, area !== 'session', from)
     return answer
   }
 

@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
+import { Session } from './Bridge';
 import { EmitEvent, ExtensionStorage, StorageFiles } from './StorageArea';
 
 // 与安装目录分开：更新会整个替换安装目录
@@ -115,12 +116,13 @@ let send: EmitEvent | undefined = undefined;
 export function extensionStorage(context: common.UIAbilityContext): ExtensionStorage {
   if (shared === undefined) {
     shared = new ExtensionStorage(new PlatformFiles(context.filesDir + FOLDER),
-      (id: string, event: string, data: string, toPages: boolean): void => send?.(id, event, data, toPages));
+      (id: string, event: string, data: string, toPages: boolean, from: Session): void =>
+        send?.(id, event, data, toPages, from));
   }
   return shared;
 }
 
-// 建好 Router 后调用一次：(id, event, data, toPages) => router.emit(id, event, data, toPages)
+// 建好 Router 后调用一次：(id, event, data, toPages, from) => router.emit(id, event, data, toPages, from)
 export function connectStorageEvents(emit: EmitEvent): void {
   send = emit;
 }

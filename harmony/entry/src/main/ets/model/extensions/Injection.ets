@@ -7,6 +7,7 @@
 // - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, useModule }。
 // - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
+//   网页改写内置函数后调用 document.open()，仍可能拿到它，所以原生侧还要核对地址，见 Bridge.ets。
 // - 第二个参数 kind 只有 buildPageShim 使用。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
 // - moduleName 是网页全局里取用函数的名字，规则与 moduleAccessor 相同。useModule(step, value) 只在可以交出 chrome 时返回 true，
@@ -188,7 +189,8 @@ const api = {
     apply(listen, W, ['DOMContentLoaded', loaded, true]);
   }
 };
-return content => { apply(content, api, []) };
+// 不经过 Reflect.apply：网页改写它就能拿到整段脚本的文字
+return content => { api.content = content; api.content() };
 }`
 
 function toRule(source: InjectionSource): Rule {
@@ -215,28 +217,29 @@ function body(files: string[]): string {
   return files.map((text: string): string => 'try{' + text + '\n}catch(e){arguments[0](e)}').join('\n')
 }
 
-// 扩展文件里多写几个括号就能跳出外层函数，在没声明的网页上运行。所以每个条目放进一个标签带密钥的代码块，
+// 扩展文件里多写几个括号就能跳出外层函数，在没声明的网页上运行。所以每个条目放进一个标签带随机数的代码块，
 // 末尾有 break：跳出代码块后标签不存在，整段脚本成为语法错误，什么都不运行。
 // 文件也可以用 /* 或反引号吞掉后面的内容，所以最后一个文件之后只能有这里的固定文字，不能有 */、引号或反引号，
 // 也不能有样式、匹配规则和垫片：它们可能含有闭合注释的文字。
-function gated(source: InjectionSource, index: number, key: string): string {
+function gated(source: InjectionSource, index: number, mark: string): string {
   if (source.js.length === 0) {
     return ''
   }
-  const label = 'L' + key + '_' + index
+  const label = 'L' + mark + '_' + index
   const code = 'return function(){' + body(source.js) + '}'
   const file = source.script.world === 'MAIN' ? code : 'with(this){' + code + '}'
   return label + ':{if(!this.on(' + index + '))break ' + label + ';this.add(' + index + ',function(){' + file + '});break ' +
     label + ';}\n'
 }
 
-// key 由原生侧为每个扩展、每个网页组件随机生成，16 到 64 个字母和数字；格式不对时返回空，不注入。
+// key 和 mark 由原生侧为每个扩展、每个网页组件随机生成，16 到 64 个字母和数字；格式不对或两者相同时返回空，不注入。
+// key 只作为参数出现一次；mark 用在代码块的标签里，网页可能读到。
 // 扩展代码要非严格模式，而核心是严格模式，所以分开写；外层函数里没有任何变量，扩展代码不会碰到。
-export function buildInjection(scripts: InjectionSource[], shim: string, key: string): string {
-  if (scripts.length === 0 || !SECRET.test(key)) {
+export function buildInjection(scripts: InjectionSource[], shim: string, key: string, mark: string): string {
+  if (scripts.length === 0 || !SECRET.test(key) || !SECRET.test(mark) || key === mark) {
     return ''
   }
-  const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, key)).join('')
+  const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, mark)).join('')
   const rules = JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source)))
   return '(' + CORE + ')(' + JSON.stringify(key) + ',' + rules + ',(' + shim + '\n))(function(){\n' + files + 'this.start();});'
 }

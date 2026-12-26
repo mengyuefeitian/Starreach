@@ -21,6 +21,8 @@ async function setup(extra = {}) {
   const { Bridge, Sessions } = await loadFile('Bridge')
   const { Router } = await loadFile('Messaging')
   const { Mailbox } = await loadFile('Mailbox')
+  const { Quota } = await loadFile('Quota')
+  const quota = new Quota()
   let count = 0
   const timers = new Set()
   const handled = []
@@ -33,8 +35,10 @@ async function setup(extra = {}) {
     tab: extra.tab ?? ((id, tabId) => ({ id: tabId, url: 'https://native.example/', active: true })),
     later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
   })
-  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token); closed.push(session.documentId); extra.closed?.(session) })
+  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token); closed.push(session.documentId); extra.closed?.(session) },
+    extra.reach ?? (() => 'all'))
   bridge = new Bridge(sessions, router, {
+    quota,
     mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: extra.startData ?? (id => JSON.stringify({ id })),
     moduleUrl: (session, path) => `${session.extensionId}/${path}`,
@@ -44,7 +48,7 @@ async function setup(extra = {}) {
     })
   })
   const tick = () => { for (const timer of [...timers]) { timers.delete(timer); timer.run() } }
-  const native = { reset, bridge, sessions, router, timers, handled, closed, tick }
+  const native = { quota, reset, bridge, sessions, router, timers, handled, closed, tick }
   native.key = (webId, id = A) => sessions.grant(webId, id)
   native.frame = (webId, frameUrl, key, options) => frame(bridge, webId, frameUrl, key, options)
   sessions.addWeb('bg', -1, false)
@@ -128,7 +132,7 @@ async function pair(extra) {
 }
 
 test('the files have no runtime imports', () => {
-  for (const name of ['Bridge', 'Messaging', 'Mailbox']) {
+  for (const name of ['Bridge', 'Messaging', 'Mailbox', 'Quota']) {
     assert.doesNotMatch(source(name), /^import (?!type )/m)
   }
 })
@@ -217,6 +221,55 @@ test('an extension address inside or in place of a web page gives no access', as
 test('a website frame inside an extension page is still a page', async () => {
   const native = await setup()
   assert.equal(native.frame('bg', 'https://evil.example/', native.bgKey).opened.caller, 'page')
+})
+
+// bank.test 只在主页面里运行，every.test 在所有框架里运行
+const declared = (id, url) => url.startsWith('https://every.test/ok') ? 'all' : url.startsWith('https://bank.test/ok') ? 'main' : ''
+
+test('a key opens a session only where the extension declares its scripts', async () => {
+  const asked = []
+  const native = await setup({ reach: (id, url) => { asked.push(id); return declared(id, url) } })
+  native.sessions.navigated('t1', 'https://evil.test/', false)
+  assert.equal(native.frame('t1', 'https://evil.test/', native.tabKey).opened, undefined)
+  assert.equal(native.frame('t1', 'https://every.test/other', native.tabKey).opened, undefined)
+  // 只在主页面里运行的扩展，不能从别的网站里的框架握手
+  assert.equal(native.frame('t1', 'https://bank.test/ok', native.tabKey).opened, undefined)
+  assert.notEqual(native.frame('t1', 'https://every.test/ok', native.tabKey).opened, undefined)
+  assert.deepEqual([...new Set(asked)], [A])
+  native.sessions.navigated('t1', 'https://bank.test/ok', false)
+  const page = native.frame('t1', 'https://bank.test/ok', native.tabKey)
+  assert.equal(native.sessions.check(page.token, 't1', page.url).frameId, 0)
+  // 先于“已显示”的通知到达的握手
+  native.sessions.starting('t1', 'https://bank.test/ok/2')
+  native.sessions.navigated('t1', 'https://evil.test/', false)
+  native.sessions.starting('t1', 'https://bank.test/ok')
+  assert.notEqual(native.frame('t1', 'https://bank.test/ok', native.tabKey).opened, undefined)
+})
+
+test('a refused handshake costs nothing: no frame number is used and nobody is pushed out', async () => {
+  const native = await setup({ reach: declared })
+  native.sessions.navigated('t1', 'https://every.test/ok', false)
+  const kept = Array.from({ length: 100 }, () => native.frame('t1', 'https://every.test/ok', native.tabKey))
+  for (let i = 0; i < 5; i++) assert.equal(native.frame('t1', 'https://evil.test/', native.tabKey).opened, undefined)
+  assert.equal(native.closed.length, 0)
+  assert.ok(kept.every(page => native.sessions.check(page.token, 't1', page.url) !== undefined))
+})
+
+test('a page that changed its own address may open a session again, other sites still may not', async () => {
+  const native = await setup({ reach: declared })
+  native.sessions.navigated('t1', 'https://bank.test/ok', false)
+  const page = native.frame('t1', 'https://bank.test/ok', native.tabKey)
+  // pushState 之后，之前的会话和重新握手都有效
+  assert.notEqual(native.sessions.check(page.token, 't1', 'https://bank.test/moved'), undefined)
+  assert.notEqual(native.frame('t1', 'https://bank.test/moved', native.tabKey).opened, undefined)
+  // 换到别的网站后，它只在主页面里运行这一点不变
+  native.sessions.navigated('t1', 'https://evil.test/', false)
+  assert.equal(native.frame('t1', 'https://bank.test/moved', native.tabKey).opened, undefined)
+  assert.equal(native.frame('t1', 'https://evil.test/', native.tabKey).opened, undefined)
+  // 只记在这个扩展的这个网页组件里
+  native.sessions.addWeb('t2', 8, false)
+  native.sessions.navigated('t2', 'https://bank.test/moved', false)
+  assert.equal(native.frame('t2', 'https://bank.test/moved', native.key('t2')).opened, undefined)
 })
 
 test('a token works by origin, not by full address', async () => {
@@ -535,6 +588,29 @@ test('the bell belongs to one session and one extension', async () => {
   assert.equal(connect('t1', A, SITE, next), true)
 })
 
+test('a refused second request for the same number does not end the live one when it stops', async () => {
+  const native = await pair()
+  const { page, bridge } = native
+  const number = page.opened.bell
+  const door = () => ({ open: () => {}, ring: () => {}, finish: () => {} })
+  for (let i = 0; i < 2; i++) {
+    assert.equal(bridge.connectBell('t1', A, SITE, number, door()), false)
+    bridge.refusedBell('t1', number)
+  }
+  bridge.refusedBell('t1', 'other')
+  bridge.stoppedBell('t1', number)
+  bridge.stoppedBell('t1', number)
+  let answer
+  page.call('storage.get').then(value => { answer = value })
+  await flush()
+  assert.notEqual(answer, undefined)
+  // 真的断开了
+  bridge.stoppedBell('t1', number)
+  page.call('storage.get').then(() => { answer = 'late' })
+  await flush()
+  assert.notEqual(answer, 'late')
+})
+
 test('replies that arrive while the bell is down are collected after it is connected again', async () => {
   const native = await pair()
   native.bridge.stoppedBell('t1', native.page.opened.bell)
@@ -563,12 +639,13 @@ test('every way a session ends finishes its bell', async () => {
 })
 
 test('a page that stopped collecting starts over with the same session', async () => {
-  const native = await pair({ handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(4 * MB) }) })
+  const native = await pair()
   const lazy = native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false })
   lazy.listen('runtime.onMessage')
   const sent = native.bg.call('tabs.sendMessage', { tabId: 7, frameId: lazy.opened.frameId, documentId: lazy.opened.documentId }, '1')
   await flush()
-  for (let i = 0; i < 20; i++) lazy.call('storage.get')
+  // 代发请求的内容由发送方等着取，见 drained；真的放满时才从头开始
+  while (native.router.push(lazy.token, 'fetch.data', '1', 'x'.repeat(4 * MB)));
   await flush()
   assert.deepEqual(native.reset, [lazy.token])
   // 发给它的消息不会再有回复
@@ -581,6 +658,158 @@ test('a page that stopped collecting starts over with the same session', async (
   await lazy.call('message.reply', { id: lazy.got.at(-1).id }, '3')
   assert.equal((await again).data, '3')
   assert.equal(native.closed.length, 0)
+})
+
+// 一个不取内容的标签页网页，不影响谁的额度由调用的测试检查
+const second = native => {
+  native.sessions.addWeb('t2', 8, false)
+  native.sessions.navigated('t2', SITE, false)
+  return native.frame('t2', SITE, native.key('t2'))
+}
+const big = 'x'.repeat(4 * MB)
+
+test('a page that floods the background loses its own connection, other tabs notice nothing', async () => {
+  const native = await setup()
+  const bg = native.frame('bg', at('_background'), native.bgKey, { connects: false })
+  const page = native.frame('t1', SITE, native.tabKey), other = second(native)
+  bg.listen('runtime.onConnect')
+  bg.listen('runtime.onMessage')
+  await flush()
+  const port = async from => Number((await from.call('runtime.connect', { name: '', ref: 1 })).data)
+  const mine = await port(page), theirs = await port(other)
+  const codes = []
+  for (let i = 0; i < 20; i++) codes.push((await page.call('port.post', { port: mine }, big)).code)
+  assert.equal(codes[0], '')
+  assert.equal(codes.at(-1), 'closed')
+  assert.ok(codes.filter(code => code === '').length <= 4)
+  // 发送的一方也会知道
+  assert.equal(page.got.at(-1).type, 'disconnect')
+  assert.equal((await page.call('runtime.sendMessage', {}, big)).code, 'busy')
+  assert.deepEqual(native.reset, [])
+  assert.equal((await other.call('port.post', { port: theirs }, '"ok"')).code, '')
+  bg.connect(bg.opened.bell)
+  await flush()
+  assert.equal(bg.resets, 0)
+  assert.ok(bg.got.some(item => item.type === 'disconnect' && item.port === mine))
+  assert.ok(bg.got.some(item => item.type === 'port' && item.port === theirs))
+  const reply = page.call('runtime.sendMessage', {}, '1')
+  await flush()
+  bg.call('message.reply', { id: bg.got.at(-1).id }, '2')
+  assert.equal((await reply).data, '2')
+  assert.ok(native.quota.used < 1000)
+})
+
+test('storage events from one page are dropped when too many wait, those of others still arrive', async () => {
+  const native = await setup()
+  const bg = native.frame('bg', at('_background'), native.bgKey, { connects: false })
+  const page = native.frame('t1', SITE, native.tabKey), other = second(native)
+  bg.listen('storage.onChanged')
+  await flush()
+  const session = one => native.sessions.check(one.token, one.webId, SITE)
+  for (let i = 0; i < 20; i++) native.router.emit(A, 'storage.onChanged', big, true, session(page))
+  native.router.emit(A, 'storage.onChanged', 'other', true, session(other))
+  native.router.emit(A, 'storage.onChanged', 'app', true)
+  assert.deepEqual(native.reset, [])
+  bg.connect(bg.opened.bell)
+  assert.deepEqual(bg.got.slice(-2).map(item => item.data), ['other', 'app'])
+  assert.ok(bg.got.length < 7)
+})
+
+test('one event for many frames of a page counts once', async () => {
+  const native = await setup()
+  const frames = Array.from({ length: 50 }, () => native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false }))
+  frames.forEach(one => one.listen('storage.onChanged'))
+  await flush()
+  native.router.emit(A, 'storage.onChanged', big, true)
+  for (const one of frames) one.connect(one.opened.bell)
+  assert.ok(frames.every(one => one.got.length === 1))
+  assert.equal(native.quota.used, 0)
+})
+
+test('results nobody collects are limited for all frames of a page together', async () => {
+  const native = await setup({ handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(4 * MB) }) })
+  const frames = Array.from({ length: 10 }, () => native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false }))
+  const codes = []
+  for (const one of frames) for (let i = 0; i < 10; i++) one.call('storage.get').then(reply => codes.push(reply.code))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(native.quota.used <= 96 * MB)
+  for (const one of frames) one.connect(one.opened.bell)
+  await flush()
+  // 每次调用都有结果，放不下的是 busy
+  assert.equal(codes.length, 100)
+  assert.ok(codes.filter(code => code === '').length >= 20)
+  assert.ok(codes.filter(code => code === 'busy').length >= 70)
+  assert.deepEqual(native.reset, [])
+  assert.equal(native.quota.used, 0)
+})
+
+test('one frame that collects nothing gets busy for its own calls, not a reset', async () => {
+  const native = await setup({ handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(4 * MB) }) })
+  const lazy = native.frame('t1', SITE, native.tabKey, { connects: false })
+  const codes = []
+  for (let i = 0; i < 20; i++) lazy.call('storage.get').then(reply => codes.push(reply.code))
+  await flush()
+  assert.deepEqual(native.reset, [])
+  lazy.connect(lazy.opened.bell)
+  await flush()
+  assert.equal(codes.filter(code => code === '').length, 15)
+  assert.equal(codes.filter(code => code === 'busy').length, 5)
+})
+
+test('calls that are still running count too, even after their session ended', async () => {
+  const waiting = []
+  const native = await setup({ handle: () => new Promise(resolve => waiting.push(resolve)) })
+  const codes = []
+  for (let i = 0; i < 40; i++) {
+    const page = native.frame('t1', SITE, native.tabKey)
+    page.call('storage.set', {}, big).then(reply => codes.push(reply.code))
+    await flush()
+    // 控制用的调用不受影响
+    assert.equal((await page.call('events.listen', { event: 'runtime.onMessage', on: true })).code, '')
+    page.call('session.close')
+  }
+  assert.ok(waiting.length <= 24)
+  assert.equal(codes.filter(code => code === 'busy').length, 40 - waiting.length)
+  assert.ok(native.quota.used > 80 * MB)
+  waiting.forEach(resolve => resolve({ ok: true, code: '', error: '', data: '' }))
+  await flush()
+  assert.equal(native.quota.used, 0)
+})
+
+test('a page that collects nothing cannot use up the space of the background', async () => {
+  const native = await setup()
+  const bg = native.frame('bg', at('_background'), native.bgKey)
+  const lazy = Array.from({ length: 10 }, () => native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false }))
+  lazy.forEach(one => one.listen('runtime.onMessage'))
+  const other = second(native)
+  await other.listen('runtime.onMessage')
+  const codes = []
+  for (const one of lazy) for (let i = 0; i < 5; i++) {
+    bg.call('tabs.sendMessage', { tabId: 7, frameId: one.opened.frameId, documentId: one.opened.documentId }, big).then(reply => codes.push(reply.code))
+  }
+  await flush()
+  assert.ok(codes.length >= 25 && codes.every(code => code === 'busy'))
+  const sent = bg.call('tabs.sendMessage', { tabId: 8 }, big)
+  await flush()
+  await other.call('message.reply', { id: other.got[0].id }, '1')
+  assert.equal((await sent).data, '1')
+})
+
+test('large replies count for the page that sends them', async () => {
+  const native = await setup()
+  const bg = native.frame('bg', at('_background'), native.bgKey, { connects: false })
+  const page = native.frame('t1', SITE, native.tabKey)
+  await page.listen('runtime.onMessage')
+  const codes = []
+  for (let i = 0; i < 10; i++) bg.call('tabs.sendMessage', { tabId: 7 }, '1').then(reply => codes.push(reply.code))
+  await flush()
+  for (const item of page.got) await page.call('message.reply', { id: item.id }, big)
+  await flush()
+  bg.connect(bg.opened.bell)
+  await flush()
+  assert.equal(codes.filter(code => code === '').length, 3)
+  assert.equal(codes.filter(code => code === 'busy').length, 7)
+  assert.deepEqual(native.reset, [])
 })
 
 test('a sender of chunks can wait for the page to collect them', async () => {

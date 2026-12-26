@@ -62,7 +62,7 @@ struct HostedWeb {
       .onControllerAttached(() => this.runtime.attach(this.page, this.controller))
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.blocks(event.data))
       .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null =>
-        this.runtime.intercept(this.page.webId, event.request.getRequestUrl()))
+        this.runtime.intercept(this.page.webId, event.request))
       .onNavigationEntryCommitted((details: LoadCommittedDetails): void => {
         if (details.isMainFrame) {
           this.runtime.committed(this.page.webId);

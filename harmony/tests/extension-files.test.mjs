@@ -18,36 +18,44 @@ async function setup() {
   return { files, timers }
 }
 const file = (name = 'a.js') => ({ location: '/f/' + name, path: name, csp: '', toPage: true })
+const PAGE = 'https://a.test'
+// 系统来取时的请求。取不到时返回 undefined
+const take = (files, address, { method = 'GET', origin = PAGE, destination = 'script' } = {}) => files.take({ address, method, origin, destination })
+const add = (files, url, one, origin = PAGE) => files.add(url, one, origin, files.version(A))
+const body = size => ({ ...file('m.js'), content: new ArrayBuffer(size) })
+const share = (files, url, read, origin = PAGE, version = files.version(A)) => files.share(url, origin, version, read)
+const BODY = at('m.js?starreach-part=body')
+const MB = 1024 * 1024
 
 test('a prepared file is given once, at its own address', async () => {
   const { files, timers } = await setup()
   const one = file(), two = file('b.js')
-  const first = files.add(at('a.js'), one), second = files.add(at('b.js?v=1'), two)
+  const first = add(files, at('a.js'), one), second = add(files, at('b.js?v=1'), two)
   assert.equal(first, at('a.js?starreach-file=' + '1'.padStart(32, '0')))
   // 原来的查询参数脚本可能要用
   assert.equal(second, at('b.js?v=1&starreach-file=' + '2'.padStart(32, '0')))
-  assert.equal(files.take(first.replace('/a.js', '/b.js')), undefined)
-  assert.equal(files.take(second), two)
-  assert.equal(files.take(second), undefined)
-  assert.equal(files.take(first), one)
+  assert.equal(take(files, first.replace('/a.js', '/b.js')), undefined)
+  assert.equal(take(files, second), two)
+  assert.equal(take(files, second), undefined)
+  assert.equal(take(files, first), one)
   assert.equal(timers.size, 0)
 })
 
 test('the hash is not part of the address', async () => {
   const { files } = await setup()
-  const address = files.add(at('a.js#x'), file())
+  const address = add(files, at('a.js#x'), file())
   assert.doesNotMatch(address, /#/)
-  assert.notEqual(files.take(address + '#x'), undefined)
+  assert.notEqual(take(files, address + '#x'), undefined)
 })
 
 test('files that are never fetched are dropped after a while, and there are never many', async () => {
   const { files, timers } = await setup()
-  const old = files.add(at('a.js'), file())
+  const old = add(files, at('a.js'), file())
   ;[...timers][0]()
-  assert.equal(files.take(old), undefined)
-  const all = Array.from({ length: 200 }, () => files.add(at('a.js'), file()))
-  assert.equal(files.take(all[0]), undefined)
-  assert.notEqual(files.take(all.at(-1)), undefined)
+  assert.equal(take(files, old), undefined)
+  const all = Array.from({ length: 200 }, () => add(files, at('a.js'), file()))
+  assert.equal(take(files, all[0]), undefined)
+  assert.notEqual(take(files, all.at(-1)), undefined)
   assert.ok(files.size <= 128)
 })
 
@@ -61,12 +69,91 @@ test('only addresses with a number are looked at', async () => {
   }
 })
 
-test('files with a fixed address are handed out one for each request', async () => {
-  const { PreparedFiles } = await load()
-  const files = new PreparedFiles(() => 'r'.repeat(20), () => () => {})
-  const file = name => ({ location: name, path: 'm.js', csp: '', toPage: true })
-  const url = 'starreach-extension://' + 'a'.repeat(32) + '/m.js?starreach-part=body'
-  const one = files.add(url, file('1'), true)
-  assert.equal(files.add(url, file('2'), true), one)
-  assert.deepEqual([files.take(one).location, files.take(one).location, files.take(one)], ['1', '2', undefined])
+test('a shared file is read once, handed out once for each request, and gone after the last', async () => {
+  const { files, timers } = await setup()
+  let reads = 0
+  const made = body(5 * MB)
+  const read = async () => { reads++; return made }
+  const addresses = await Promise.all(Array.from({ length: 5 }, () => share(files, BODY, read)))
+  assert.equal(new Set(addresses).size, 1)
+  assert.equal(addresses[0], BODY + '&starreach-file=sharedmodulebody')
+  assert.deepEqual([reads, files.size, files.bytes], [1, 1, 5 * MB])
+  for (let i = 0; i < 5; i++) assert.equal(take(files, addresses[0]), made)
+  assert.equal(take(files, addresses[0]), undefined)
+  assert.deepEqual([files.size, files.bytes, timers.size], [0, 0, 0])
+})
+
+test('large files are read one at a time and never fill the memory', async () => {
+  const { files } = await setup()
+  let running = 0, most = 0
+  const read = async () => { most = Math.max(most, ++running); await new Promise(resolve => setImmediate(resolve)); running--; return body(5 * MB) }
+  const urls = Array.from({ length: 20 }, (_, i) => at(`m${i}.js?starreach-part=body`))
+  const addresses = await Promise.all(urls.map(url => share(files, url, read)))
+  assert.equal(most, 1)
+  assert.ok(files.bytes <= 32 * MB)
+  assert.equal(take(files, addresses[0]), undefined)
+  assert.notEqual(take(files, addresses.at(-1)), undefined)
+  // 只有一个时，再大也要给出
+  const huge = await share(files, BODY, async () => body(33 * MB))
+  assert.equal(files.size, 1)
+  assert.notEqual(take(files, huge), undefined)
+})
+
+test('a read that fails hurts only those who wait for it', async () => {
+  const { files } = await setup()
+  await assert.rejects(share(files, BODY, async () => { throw new Error('io') }))
+  assert.equal(await share(files, BODY, async () => undefined), undefined)
+  assert.notEqual(take(files, await share(files, BODY, async () => body(1))), undefined)
+})
+
+test('an address the page was never told is taken back', async () => {
+  const { files } = await setup()
+  const once = add(files, at('a.js'), file())
+  files.release(once, PAGE)
+  assert.equal(files.size, 0)
+  const shared = await share(files, BODY, async () => body(1))
+  await share(files, BODY, async () => body(1), 'https://b.test')
+  files.release(shared, PAGE)
+  assert.equal(take(files, shared), undefined)
+  assert.notEqual(take(files, shared, { origin: 'https://b.test' }), undefined)
+  assert.equal(files.size, 0)
+})
+
+test('a file is given only to the page that was checked, and a shared one only to scripts', async () => {
+  const { files } = await setup()
+  const once = add(files, at('a.png'), file()), shared = await share(files, BODY, async () => body(1))
+  for (const address of [once, shared]) {
+    assert.equal(take(files, address, { method: 'POST' }), undefined)
+    assert.equal(take(files, address, { origin: 'https://evil.test' }), undefined)
+  }
+  assert.equal(take(files, shared, { destination: 'empty' }), undefined)
+  // 被拒绝的请求不会用掉它；沙盒框架和普通请求没有可以比较的来源
+  assert.notEqual(take(files, once, { destination: 'empty', origin: 'null' }), undefined)
+  assert.notEqual(take(files, shared, { destination: '', origin: '' }), undefined)
+  const unknown = add(files, at('a.js'), file(), '')
+  assert.notEqual(take(files, unknown), undefined)
+})
+
+test('files of an extension that was switched off or replaced are gone, also those still being read', async () => {
+  const { files, timers } = await setup()
+  const B = 'b'.repeat(32)
+  const other = files.add(`starreach-extension://${B}/a.js`, file(), PAGE, files.version(B))
+  const old = add(files, at('a.js'), file())
+  let finish
+  const reading = share(files, BODY, () => new Promise(resolve => { finish = resolve }))
+  await Promise.resolve()
+  const version = files.version(A)
+  files.clear(A)
+  finish(body(1))
+  assert.equal(await reading, '')
+  assert.equal(files.add(at('a.js'), file(), PAGE, version), '')
+  assert.equal(take(files, old), undefined)
+  // 新版本的内容，不能是还在读的旧内容
+  const fresh = body(2)
+  assert.equal(take(files, await share(files, BODY, async () => fresh)), fresh)
+  assert.notEqual(take(files, other), undefined)
+  add(files, at('a.js'), file())
+  files.clear()
+  assert.deepEqual([files.size, files.bytes, timers.size], [0, 0, 0])
+  assert.equal(files.add(at('a.js'), file(), PAGE, version), '')
 })

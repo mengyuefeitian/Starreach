@@ -2,6 +2,8 @@
 //
 // 网页有敌意：它能直接调用桥，也可能拿到本页的密钥和令牌。所以扩展 ID、标签页和来源只取自原生侧保存的会话，
 // 不取自消息；页面脚本能用的方法只有 PAGE_METHODS。
+// 密钥一定拿得到：网页先改写内置函数再调用 document.open()，系统会重新注入，密钥就经过它改过的函数。
+// 所以握手时由原生侧核对框架地址，扩展没有声明在那里运行脚本的一律拒绝，见 Sessions.reaches。
 //
 // 平台侧（每个网页组件注册一个名为 EXTENSION_BRIDGE 的对象，与密码桥分开）只做转发，每个方法的第一行都必须同步调用
 // controller.getLastJavascriptProxyCallingFrameUrl()，不能放在 await 或回调之后，取不到就传空：
@@ -25,7 +27,8 @@
 //   closeExtension(id)                 扩展停用、删除或更新时
 //   closeIncognito(id)                 关闭扩展的无痕开关时，只结束无痕网页里的会话
 // Sessions 说会话结束时，要调用 Bridge.ended 和 Router.leave。
-// 资源服务收到 _starreach/wait/<号码> 的请求时调用 connectBell，返回 false 就拒绝；请求被浏览器取消时调用 stoppedBell。
+// 资源服务收到 _starreach/wait/<号码> 的请求时调用 connectBell，返回 false 就拒绝，拒绝前调用 refusedBell；
+// 请求被浏览器取消或拒绝之后调用 stoppedBell。
 //
 // 传输格式。应答是一段文本：第一行为 JSON，换行之后全部是数据，数据不再转义：
 //   （垫片见 rawfile/extension/shim.js，startData 的内容见 ShimData.ets，其余方法的参数见 NativeHandlers.ets）
@@ -34,8 +37,8 @@
 //   call       马上返回这次调用的编号（正整数的文本），会话无效时为空字符串。结果之后用 take 取
 //   take       {"more","reset","items":[编号,长度,长度, …]}\n<依次是每一项的两段文本>，会话无效时为空字符串
 //              编号不为 0 的是调用的结果，两段是 {"ok":true|false,"code":"","error":""} 和数据；为 0 的是推送，两段是 head 和 data
-//              more：还有没取完的，门铃会再响。reset：太久没取，内容已全部丢掉，之前的调用不会有结果，连接已断开，
-//              事件要重新订阅；会话、令牌和框架编号不变
+//              more：还有没取完的，门铃会再响。reset：这个会话自己的内容太多又太久没取，已全部丢掉，之前的调用不会有结果，
+//              连接已断开，事件要重新订阅；会话、令牌和框架编号不变。别的网页发来的内容再多也不会这样，见下面的额度
 //   renewBell  新的门铃号码，会话无效时为空字符串
 //
 // 门铃：open 之后，网页请求一次 starreach-extension://<扩展 ID>/_starreach/wait/<bell>，响应一直不结束，收到任何字节就 take 一次。
@@ -68,6 +71,11 @@
 //   session.close        {later?}                                 框架卸载（pagehide）时调用，只结束自己的会话。
 //                                                                 later 为 true 时 1 秒后才结束，这期间仍可保存数据
 //
+// 额度（Quota.ets、Mailbox.ets）：恶意网页可以发很多、很大的内容，或者一直不来取，都不能影响后台和其他标签页。
+// - 每个网页组件里的每个扩展，进行中的调用和排队的内容合计有上限，整个应用也有上限。
+// - 每个发送方在一个队列里另有上限。放不下时：消息和调用得到 busy，连接断开（双方都收到 disconnect），事件不送达。
+// - 网页发来的内容算在它自己头上；发给网页的算在收的网页头上，它不来取时扩展自己不受影响。
+//
 // 限制：
 // - 拿到密钥的框架可以反复握手，挤掉同一标签页里本扩展的其他子框架会话；影响不到主页面和其他标签页。
 // - 只有 http、https 网页和应用打开的扩展页面能握手，srcdoc、about:blank、file 等框架不能。
@@ -75,7 +83,9 @@
 //   扩展页面里嵌自己的沙盒页面要靠资源服务拒绝（见 Resources.ets 的 isOwnPage）。
 // - 子框架跳到同源的新文档时，旧会话到 session.close、主页面跳转或数量上限时才清理。
 import type { Bell, Mailbox } from './Mailbox'
+import type { Reach } from './MatchPattern'
 import type { Router } from './Messaging'
+import type { Charge, Quota } from './Quota'
 
 export type Caller = 'page' | 'extension'
 
@@ -89,6 +99,8 @@ export interface Outcome {
   // 可直接作为 lastError.message
   error: string
   data: string
+  // data 是哪个会话给出的，没有时是原生侧
+  payer?: Session
 }
 
 export type Args = Record<string, Object | null>
@@ -96,8 +108,15 @@ export type Args = Record<string, Object | null>
 // 网页传来的值，实际类型不可信
 export type Raw = Object | null | undefined
 
-// 会话已结束，或内容太多时返回 false
-export type Deliver = (head: string, data: string) => boolean
+// 同一段内容发给一个或几个会话。from 没有时由应用发出
+export interface Parcel {
+  from?: Session
+  // 已经记过的账：按 ownerOf
+  charges: Map<string, Charge>
+}
+
+// 会话已结束，或内容太多时返回 false。没有 parcel 的内容不受额度限制
+export type Deliver = (head: string, data: string, parcel?: Parcel) => boolean
 
 export interface Session {
   token: string
@@ -125,6 +144,8 @@ export interface TabTarget {
 export interface BridgeWork {
   // new Mailbox(...)
   mailbox: (overflowed: () => void) => Mailbox
+  // 整个应用一个
+  quota: Quota
   // 会话太久没有取内容，已从头开始：取消它发起的请求
   reset: (token: string) => void
   // 握手时一并交给垫片的数据（manifest、语言文件等），供同步接口使用
@@ -140,6 +161,14 @@ interface Grant {
   extensionId: string
   // 本次主页面跳转后，主页面是否已经握手
   mainOpened: boolean
+  // 握手成功过的来源，见 Sessions.reaches
+  places: Place[]
+}
+
+interface Place {
+  origin: string
+  // 脚本在所有框架里运行，否则只在主页面里
+  isEverywhere: boolean
 }
 
 interface Pending {
@@ -188,12 +217,19 @@ const MAX_NAME = 1024
 const MAX_SESSIONS = 100
 // 还没有显示的跳转最多记几次，正常只有一两次
 const MAX_PENDING = 8
+const MAX_PLACES = 32
 // 离开的网页最后几次保存要在这之前到达
 const LEAVE_TIME = 1000
 
 // 与 Resources.ets 的规则相同，由测试保证一致
 const EXTENSION_PAGE = /^starreach-extension:\/\/([a-p]{32})\/[^?#]/
 const SITE = /^(https?):\/\/(?:[^\/?#@\\]*@)?(\[[0-9a-f:.]+\]|[^\/?#:@\\\s]+)(?::(\d+))?(?:[\/?#]|$)/i
+
+const SMALL_RESULT = 1024
+// 每次调用、每项内容另外占的
+const EXTRA_COST = 256
+// 马上完成的控制调用，不受额度限制：额度用完时正要靠它们结束会话
+const FREE_METHODS: Set<string> = new Set(['session.close', 'message.ack', 'port.close', 'events.listen'])
 
 const PAGE_METHODS: Set<string> = new Set([
   'runtime.sendMessage', 'runtime.connect', 'message.ack', 'message.reply', 'port.post', 'port.close',
@@ -312,19 +348,34 @@ function badInput(): Outcome {
   return failure('input', 'Invalid arguments.')
 }
 
+function busy(): Outcome {
+  return failure('busy', 'Too much extension data is waiting.')
+}
+
+function ownerOf(session: Session): string {
+  return session.webId + ' ' + session.extensionId
+}
+
+function lengthOf(value: Raw): number {
+  return typeof value === 'string' ? (value as string).length : 0
+}
+
 // 网页组件、密钥和会话。整个应用一个实例。
 export class Sessions {
   // 返回 16 到 63 个字母和数字，必须无法预测
   private readonly random: () => string
   // 会话因任何原因结束时调用一次：清理订阅和挂起的回复，取消它发起的请求
   private readonly closed: (session: Session) => void
+  // 这个扩展会得到 chrome 的脚本在这个地址里能不能运行，见 contentReach。读不到扩展内容时返回空
+  private readonly reach: (id: string, url: string) => Reach
   private webs: WebView[] = []
   private sessions: Session[] = []
   private lastFrame: number = 0
 
-  constructor(random: () => string, closed: (session: Session) => void) {
+  constructor(random: () => string, closed: (session: Session) => void, reach: (id: string, url: string) => Reach) {
     this.random = random
     this.closed = closed
+    this.reach = reach
   }
 
   addWeb(webId: string, tabId: number, incognito: boolean): void {
@@ -342,7 +393,7 @@ export class Sessions {
       return ''
     }
     const before = web.grants.find((item: Grant): boolean => item.extensionId === id)
-    const grant: Grant = { key: this.random(), extensionId: id, mainOpened: before?.mainOpened ?? false }
+    const grant: Grant = { key: this.random(), extensionId: id, mainOpened: before?.mainOpened ?? false, places: [] }
     web.grants = web.grants.filter((item: Grant): boolean => item.extensionId !== id).concat([grant])
     return grant.key
   }
@@ -414,7 +465,7 @@ export class Sessions {
     }
     const caller = callerKind(frameUrl, grant.extensionId, web.owner)
     // 网页里嵌入的扩展页面没有扩展身份，也不能以 page 身份冒用扩展的来源
-    if (caller === 'page' && extensionOf(frameUrl) !== '') {
+    if (caller === 'page' && (extensionOf(frameUrl) !== '' || !this.reaches(web, grant, frameUrl, origin))) {
       return undefined
     }
     this.makeRoom(webId, grant.extensionId)
@@ -425,6 +476,24 @@ export class Sessions {
     }
     this.sessions = this.sessions.concat([session])
     return session
+  }
+
+  // 地址要在扩展声明的范围里。只在主页面里运行的脚本，框架的来源还要与主页面相同：平台不说明是不是主页面，
+  // 而同源的框架本来就能互相控制，分开也没有意义。
+  // 网页可以用 pushState 改自己的地址，再返回它时要重新握手，所以握手成功过的来源记下来，之后不再看路径
+  private reaches(web: WebView, grant: Grant, frameUrl: string, origin: string): boolean {
+    const isMain = web.mainUrl === '' && web.pending.length === 0 || originOf(web.mainUrl) === origin ||
+      web.pending.some((item: Pending): boolean => originOf(item.url) === origin)
+    const reach = this.reach(grant.extensionId, frameUrl)
+    if (reach === 'all' || (reach === 'main' && isMain)) {
+      const isEverywhere = reach === 'all'
+      if (!grant.places.some((place: Place): boolean => place.origin === origin && place.isEverywhere === isEverywhere)) {
+        const place: Place = { origin: origin, isEverywhere: isEverywhere }
+        grant.places = grant.places.concat([place]).slice(-MAX_PLACES)
+      }
+      return true
+    }
+    return grant.places.some((place: Place): boolean => place.origin === origin && (place.isEverywhere || isMain))
   }
 
   // 令牌只在发给它的组件和来源里有效
@@ -577,8 +646,12 @@ export class Bridge {
     }
     this.lastTicket++
     const ticket = this.lastTicket
+    const isFree = typeof method === 'string' && FREE_METHODS.has(method as string)
+    const charge = isFree ? undefined :
+      this.work.quota.charge(ownerOf(session), lengthOf(args) + lengthOf(data) + EXTRA_COST)
     // 不需要等待的部分在返回之前就做完，离开网页时最后几次保存靠这一点
-    this.finish(session.token, ticket, this.start(session, method, args, data)).catch((): void => {})
+    const work = !isFree && charge === undefined ? Promise.resolve(busy()) : this.start(session, method, args, data, charge)
+    this.finish(session, ticket, charge, work).catch((): void => {})
     return String(ticket)
   }
 
@@ -604,6 +677,16 @@ export class Bridge {
     this.mailboxes.get(this.rung(webId, number)?.token ?? '')?.stopped(number)
   }
 
+  // 号码有效，还没有人用
+  isFreeBell(webId: string, number: string): boolean {
+    return this.mailboxes.get(this.rung(webId, number)?.token ?? '')?.isFree ?? false
+  }
+
+  // 拒绝了一个门铃请求，见 Mailbox.refused
+  refusedBell(webId: string, number: string): void {
+    this.mailboxes.get(this.rung(webId, number)?.token ?? '')?.refused(number)
+  }
+
   // 排队的内容太多时返回要等的 Promise，见 Mailbox.drained
   drained(token: string): Promise<void> | undefined {
     return this.mailboxes.get(token)?.drained()
@@ -615,8 +698,49 @@ export class Bridge {
   }
 
   private join(session: Session): void {
-    this.router.join(session, (head: string, data: string): boolean =>
-      this.mailboxes.get(session.token)?.push(0, head, data) ?? false)
+    this.router.join(session, (head: string, data: string, parcel?: Parcel): boolean => parcel === undefined ?
+      this.mailboxes.get(session.token)?.push(0, head, data) ?? false : this.load(session, 0, head, data, parcel))
+  }
+
+  // 记账并放进队列。放不下时返回 false
+  private load(to: Session, ticket: number, head: string, data: string, parcel: Parcel): boolean {
+    const mailbox = this.mailboxes.get(to.token)
+    const owner = ownerOf(parcel.from?.caller === 'page' ? parcel.from : to)
+    const known = parcel.charges.get(owner)
+    const charge = known ?? this.work.quota.charge(owner, head.length + data.length + EXTRA_COST)
+    if (mailbox === undefined || charge === undefined) {
+      return false
+    }
+    if (known !== undefined) {
+      charge.hold()
+    }
+    parcel.charges.set(owner, charge)
+    const from = parcel.from === undefined ? 'app' : ownerOf(parcel.from)
+    const isPushed = mailbox.push(ticket, head, data, {
+      from: ticket !== 0 && parcel.from === to ? '' : from, release: (): void => charge.release()
+    })
+    if (!isPushed) {
+      charge.release()
+    }
+    return isPushed
+  }
+
+  // 每次调用都要有结果：放不下时换成 busy。很短的总是照常给出，免得已经保存的内容被说成没有保存
+  private result(session: Session, ticket: number, outcome: Outcome): void {
+    const head = this.headOf(outcome)
+    if (outcome.data.length > SMALL_RESULT) {
+      const parcel: Parcel = { from: outcome.payer ?? session, charges: new Map() }
+      if (!this.load(session, ticket, head, outcome.data, parcel)) {
+        this.mailboxes.get(session.token)?.push(ticket, this.headOf(busy()), '')
+      }
+      return
+    }
+    this.mailboxes.get(session.token)?.push(ticket, head, outcome.data)
+  }
+
+  private headOf(outcome: Outcome): string {
+    const head: OutcomeHead = { ok: outcome.ok, code: outcome.code, error: outcome.error }
+    return JSON.stringify(head)
   }
 
   // 网页长时间被系统冻结时，内容会一直增加。丢掉之后会话还能继续用，否则这个标签页要刷新才恢复
@@ -626,7 +750,7 @@ export class Bridge {
     this.join(session)
   }
 
-  private async start(session: Session, method: Raw, args: Raw, data: Raw): Promise<Outcome> {
+  private async start(session: Session, method: Raw, args: Raw, data: Raw, charge: Charge | undefined): Promise<Outcome> {
     if (typeof method !== 'string' || !allowed(session.caller, method as string)) {
       return failure('method', 'This method is not available here.')
     }
@@ -637,11 +761,11 @@ export class Bridge {
     if (exceedsBytes(data as string, MAX_DATA)) {
       return failure('size', 'Message exceeded maximum allowed size of 4MB.')
     }
-    return this.run(session, method as string, values, data as string)
+    return this.run(session, method as string, values, data as string, charge)
   }
 
   // 单独成函数：等待期间不占着调用的 data，它可能有 4 MB
-  private async finish(token: string, ticket: number, work: Promise<Outcome>): Promise<void> {
+  private async finish(session: Session, ticket: number, charge: Charge | undefined, work: Promise<Outcome>): Promise<void> {
     let outcome: Outcome
     try {
       outcome = await work
@@ -649,23 +773,26 @@ export class Bridge {
       // 原因可能含本机路径，不告诉网页
       outcome = failure('failed', 'The operation failed.')
     }
-    const head: OutcomeHead = { ok: outcome.ok, code: outcome.code, error: outcome.error }
-    this.mailboxes.get(token)?.push(ticket, JSON.stringify(head), outcome.data)
+    charge?.release()
+    this.result(session, ticket, outcome)
   }
 
   private session(webId: string, frameUrl: string, token: Raw): Session | undefined {
     return typeof token === 'string' ? this.sessions.check(token as string, webId, frameUrl) : undefined
   }
 
-  private async run(session: Session, method: string, args: Args, data: string): Promise<Outcome> {
+  // 消息发出去之后就不再占着它的内容，但回复可能很久才来，所以先结清：否则不回复的网页能用光后台的额度
+  private async run(session: Session, method: string, args: Args, data: string, charge: Charge | undefined): Promise<Outcome> {
     switch (method) {
       case 'runtime.sendMessage':
-        return this.router.send(session, data)
+        return this.router.send(session, data, (): void => charge?.release())
       case 'runtime.connect':
         return this.connect(session, args, undefined)
       case 'tabs.sendMessage':
       case 'tabs.connect':
-        return this.toTab(session, method, args, data)
+        const sent = this.toTab(session, method, args, data)
+        charge?.release()
+        return sent
       case 'message.ack':
       case 'message.reply':
         return this.answer(session, method, args, data)
