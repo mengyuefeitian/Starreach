@@ -6,7 +6,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
-  contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, ExtensionUrl, isServed, ModuleUrls,
+  contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
   parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
 import { sharedExtensions } from './SharedQueuePlatform';
@@ -27,7 +27,9 @@ export interface ExtensionServing {
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
-  // 只在这个网页组件里提供的文件：包内路径 → 内容，优先于包内文件。可能含密钥，只应答扩展自己的页面
+  // 这个网页组件属于哪个扩展，有 files 时必填
+  id?: string;
+  // 只在这个网页组件里提供的文件：包内路径 → 内容，优先于包内文件。可能含密钥，只应答 id 自己的页面
   files?: Map<string, string>;
   // 加在用 pages.expect 打开的页面最前面。扩展自己的 HTML 不能改，用它让垫片最先执行
   preface?: string;
@@ -180,7 +182,7 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
     refuse(handler, FORBIDDEN);
     return;
   }
-  const builtIn = access === 'extension' ? serving.files?.get(url.path) : undefined;
+  const builtIn = hostedFile(url, access, serving.id, serving.files);
   if (builtIn !== undefined) {
     handler.didReceiveResponse(accept(manifest, url.path, false));
     sendText(builtIn, handler);

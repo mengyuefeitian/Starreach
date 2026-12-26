@@ -7,15 +7,15 @@ import { InstallQueue, QueueWork } from './InstallQueue';
 import { addedAccess, ExtensionInfo, permissionLines } from './Manifest';
 import { InstalledExtension, withSwitch } from './Registry';
 
-// 正在运行的扩展。没有界面时没有它
+// 正在运行的扩展。窗口关了也一直在，这样期间的更新和删除照样通知到
 export interface ExtensionWatcher {
   // 替换或删除文件之前，停掉这个扩展并结束它的会话
   hold: (id: string) => void;
-  // 无论成功与否都会调用，之后按登记表重新启动
-  release: (id: string) => void;
+  // 无论成功与否都会调用，之后按登记表重新启动。done：文件确实已替换或删除
+  release: (id: string, done: boolean) => void;
   // 开关变了
   changed: () => void;
-  // 后台多次崩溃，已停止
+  // 后台多次出错，已停止
   isStopped: (id: string) => boolean;
 }
 
@@ -24,6 +24,8 @@ export class SharedExtensions {
   readonly store: ExtensionStore;
   readonly queue: InstallQueue;
   watcher: ExtensionWatcher | undefined = undefined;
+  // 正在替换或删除文件的扩展，此时不能启动
+  held: string[] = [];
   private recovery: Promise<void> | undefined = undefined;
 
   constructor(context: common.UIAbilityContext) {
@@ -54,11 +56,17 @@ export class SharedExtensions {
   }
 
   private async paused(id: string, work: () => Promise<boolean>): Promise<boolean> {
-    this.watcher?.hold(id);
+    this.held = this.held.concat([id]);
+    let done = false;
     try {
-      return await work();
+      this.watcher?.hold(id);
+      done = await work();
+      return done;
     } finally {
-      this.watcher?.release(id);
+      // 同一个扩展可能同时有两次操作，只去掉自己的
+      const at = this.held.indexOf(id);
+      this.held = this.held.filter((item: string, index: number): boolean => index !== at);
+      this.watcher?.release(id, done);
     }
   }
 

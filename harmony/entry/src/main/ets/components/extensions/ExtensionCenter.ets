@@ -131,7 +131,7 @@ export struct ExtensionCenter {
         symbol: $r('sys.symbol.puzzle'), siteIcon: this.iconUri(item), tint: this.symbolTint()
       });
       if (this.shared?.watcher?.isStopped(item.id)) {
-        Text('后台多次出错，已停止运行。关闭“启用”再打开可以重试').width('100%').fontSize(13)
+        Text('后台多次出错，已暂停。过几分钟回到星域会再试，也可以关闭“启用”再打开').width('100%').fontSize(13)
           .fontColor(this.dark ? '#FF8FA3' : '#D93055').padding({ left: 14, right: 14, top: 2, bottom: 4 });
       }
       this.switchRow('启用', item.enabled, item.info.name, (value: boolean) => this.setSwitch(item.id, 'enabled', value));

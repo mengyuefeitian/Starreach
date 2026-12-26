@@ -1,11 +1,34 @@
 import { common } from '@kit.AbilityKit';
 import { webview } from '@kit.ArkWeb';
-import { ExtensionRuntime, extensionRuntime } from '../../model/extensions/ExtensionRuntimePlatform';
+import { ExtensionRuntime, extensionRuntime, ShowPages } from '../../model/extensions/ExtensionRuntimePlatform';
 import { HostedPage } from '../../model/extensions/Lifecycle';
+import { sameAddress } from '../../model/extensions/Resources';
 
 const START_DELAY_MS = 600;
 // 真机验证过的放法：Visibility.None 不加载网页，离屏节点的计时器会变慢
 const WEB_SIZE = 100;
+
+// 被系统结束的不算出错：内存不够时回收，或关闭标签页时一起结束
+function isCrash(event: OnRenderExitedEvent): boolean {
+  return event.renderExitReason !== RenderExitReason.ProcessAbnormalTermination &&
+    event.renderExitReason !== RenderExitReason.ProcessWasKilled;
+}
+
+/** 空白的对照网页，用来分辨是某个后台没有反应，还是共用的渲染进程没有反应。 */
+@Component
+struct ControlWeb {
+  @Require webId: string;
+  @Require runtime: ExtensionRuntime;
+  private readonly controller: webview.WebviewController = new webview.WebviewController();
+
+  build() {
+    Web({ src: 'about:blank', controller: this.controller })
+      .focusable(false)
+      .onControllerAttached(() => this.runtime.attachControl(this.webId, this.controller))
+      .onRenderExited((event: OnRenderExitedEvent): void => this.runtime.exited(this.webId, isCrash(event)))
+      .width(WEB_SIZE).height(WEB_SIZE);
+  }
+}
 
 /** 一个不显示的扩展网页。只用一次，重建时换新的组件。 */
 @Component
@@ -17,11 +40,11 @@ struct HostedWeb {
 
   // 主页面只能是应用打开的那一个
   private blocks(request: WebResourceRequest): boolean {
-    return request.isMainFrame() && (this.opened || request.getRequestUrl() !== this.page.address);
+    return request.isMainFrame() && (this.opened || !sameAddress(request.getRequestUrl(), this.page.address));
   }
 
   private failedLoading(request: WebResourceRequest): void {
-    if (request.isMainFrame() && request.getRequestUrl() === this.page.address) {
+    if (request.isMainFrame() && sameAddress(request.getRequestUrl(), this.page.address)) {
       this.runtime.failed(this.page.webId);
     }
   }
@@ -36,11 +59,11 @@ struct HostedWeb {
       .onControllerAttached(() => this.runtime.attach(this.page, this.controller))
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.blocks(event.data))
       .onPageBegin((event: OnPageBeginEvent): void => {
-        this.opened = this.opened || event.url === this.page.address;
+        this.opened = this.opened || sameAddress(event.url, this.page.address);
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => this.failedLoading(event.request))
       .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => this.failedLoading(event.request))
-      .onRenderExited((): void => this.runtime.failed(this.page.webId))
+      .onRenderExited((event: OnRenderExitedEvent): void => this.runtime.exited(this.page.webId, isCrash(event)))
       .onWindowExit((): void => { void this.runtime.closedItself(this.page); })
       // 用户看不到这个网页，不能让它弹出系统对话框
       .onAlert((event: OnAlertEvent): boolean => {
@@ -65,9 +88,12 @@ struct HostedWeb {
 export struct ExtensionBackground {
   @StorageProp('browserForegroundTick') @Watch('returned') private foregroundTick: number = 0;
   @State private pages: HostedPage[] = [];
+  // 对照网页，没有或只有一个
+  @State private controls: string[] = [];
   private runtime?: ExtensionRuntime;
-  private readonly show: (pages: HostedPage[]) => void = (pages: HostedPage[]): void => {
+  private readonly show: ShowPages = (pages: HostedPage[], control: string): void => {
     this.pages = pages;
+    this.controls = control === '' ? [] : [control];
   };
 
   aboutToAppear(): void {
@@ -99,6 +125,9 @@ export struct ExtensionBackground {
         ForEach(this.pages, (page: HostedPage) => {
           HostedWeb({ page: page, runtime: this.runtime });
         }, (page: HostedPage) => page.webId);
+        ForEach(this.controls, (webId: string) => {
+          ControlWeb({ webId: webId, runtime: this.runtime });
+        }, (webId: string) => webId);
       }
     }.visibility(Visibility.Hidden).hitTestBehavior(HitTestMode.None).accessibilityLevel('no-hide-descendants');
   }

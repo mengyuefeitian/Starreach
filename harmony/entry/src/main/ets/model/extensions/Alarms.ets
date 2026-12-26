@@ -7,7 +7,9 @@ export interface AlarmClockWork {
   // 返回取消函数
   later: (run: () => void, ms: number) => () => void
   save: (text: string) => void
-  // 触发 alarms.onAlarm。后台不在运行时由它先等后台启动
+  // 后台能不能接收事件。不能时到期的先留着，能接收之后要调用 check
+  isReady: (id: string) => boolean
+  // 触发 alarms.onAlarm
   fire: (id: string, alarm: AlarmInfo) => void
 }
 
@@ -99,7 +101,7 @@ export class AlarmClock implements AlarmsWork {
     return found
   }
 
-  // 扩展停用、更新或删除时调用
+  // 扩展更新或删除之后调用。停用时保留，再启用后继续
   forget(id: string): void {
     const rest = this.entries.filter((item: Entry): boolean => item.id !== id)
     if (rest.length < this.entries.length) {
@@ -109,7 +111,8 @@ export class AlarmClock implements AlarmsWork {
 
   check(): void {
     const now = this.work.now()
-    const due = this.entries.filter((item: Entry): boolean => item.alarm.scheduledTime <= now)
+    const isDue = (item: Entry): boolean => item.alarm.scheduledTime <= now && this.work.isReady(item.id)
+    const due = this.entries.filter(isDue)
       .sort((left: Entry, right: Entry): number => left.alarm.scheduledTime - right.alarm.scheduledTime)
     if (due.length === 0) {
       this.schedule()
@@ -118,7 +121,7 @@ export class AlarmClock implements AlarmsWork {
     const next: Entry[] = []
     for (const item of this.entries) {
       const period = item.alarm.periodInMinutes
-      if (item.alarm.scheduledTime > now) {
+      if (due.indexOf(item) < 0) {
         next.push(item)
       } else if (period !== undefined) {
         // 错过的几次合成一次，之后仍按原来的节奏
@@ -150,10 +153,11 @@ export class AlarmClock implements AlarmsWork {
 
   private schedule(): void {
     this.cancel()
-    if (this.entries.length === 0) {
+    const ready = this.entries.filter((item: Entry): boolean => this.work.isReady(item.id))
+    if (ready.length === 0) {
       return
     }
-    const first = this.entries.reduce((time: number, item: Entry): number =>
+    const first = ready.reduce((time: number, item: Entry): number =>
       Math.min(time, item.alarm.scheduledTime), Number.MAX_VALUE)
     this.cancel = this.work.later((): void => this.check(), Math.min(Math.max(first - this.work.now(), 0), MAX_WAIT))
   }

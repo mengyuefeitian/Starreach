@@ -296,6 +296,35 @@ function withoutHash(url: string): string {
   return hash < 0 ? url : url.substring(0, hash)
 }
 
+// 只比较整个地址去掉 # 之后的部分，空地址不与任何地址相同
+export function sameAddress(left: string, right: string): boolean {
+  return left !== '' && withoutHash(left) === withoutHash(right)
+}
+
+// 参数和 # 部分里不能直接写在网址里的字符编码，已经编码的不变
+function encoded(text: string): string {
+  return encodeURI(text).replace(/%25([0-9A-Fa-f]{2})/g, '%$1').replace(/'/g, '%27')
+}
+
+// 把扩展给出的地址写成浏览器报告的样子，才能和跳转请求比较。不是扩展地址时返回空
+export function pageAddress(url: string): string {
+  const parsed = parseExtensionUrl(url)
+  const rest = url.search(/[?#]/)
+  try {
+    return parsed === undefined ? '' :
+      extensionUrl(parsed.id, parsed.path) + (rest < 0 ? '' : encoded(url.substring(rest)))
+  } catch (error) {
+    // 不成对的代理字符
+    return ''
+  }
+}
+
+// 只在一个网页组件里提供的文件。可能含密钥，只给它所属扩展自己的页面
+export function hostedFile(url: ExtensionUrl, access: ResourceAccess, id: string | undefined,
+  files: Map<string, string> | undefined): string | undefined {
+  return access === 'extension' && id !== undefined && url.id === id ? files?.get(url.path) : undefined
+}
+
 // 应用要在网页组件的主页面打开扩展页面（后台、offscreen、弹窗、设置、引导页）时，先声明再加载：
 //   if (pages.expect(url)) { controller.loadUrl(url) }
 // url 要用 extensionUrl 生成，查询参数按网址规则编码，因为按整个地址（不含 # 部分）比较。
@@ -312,7 +341,7 @@ export class ExpectedPage {
 
   // 由资源服务调用；不管对不对得上，声明都用掉
   take(url: string): boolean {
-    const matched = this.address !== '' && withoutHash(url) === this.address
+    const matched = sameAddress(url, this.address)
     this.address = ''
     return matched
   }

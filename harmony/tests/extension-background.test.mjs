@@ -13,7 +13,8 @@ const WORKER = readFileSync(new URL('resources/rawfile/extension/worker.js', mai
 const A = 'a'.repeat(32)
 const B = 'bp'.repeat(16)
 const at = (path, id = A) => `starreach-extension://${id}/${path}`
-const item = (id = A, version = '1.0', enabled = true) => ({ id, info: { version }, enabled, incognito: false })
+const info = version => ({ version, name: 'x', permissions: [], hosts: [] })
+const item = (id = A, version = '1.0', enabled = true) => ({ id, info: info(version), enabled, incognito: false })
 const settle = () => new Promise(resolve => setImmediate(resolve))
 
 // 可以推进的时钟
@@ -48,13 +49,13 @@ async function fixture(work = {}) {
   const time = clock()
   const log = []
   const seen = new Map()
-  const state = { pages: [], alive: async () => {} }
+  const state = { pages: [], control: '', alive: async () => {} }
   let count = 0
   const page = (id, kind, address) => ({ webId: kind[0] + ++count, id, kind, address, preface: '', files: new Map() })
   const host = new PageHost({
     background: async id => page(id, 'background', at('_background.html', id)),
     offscreen: async (id, url) => page(id, 'offscreen', url),
-    show: pages => { state.pages = pages },
+    show: (pages, control) => { state.pages = pages; state.control = control },
     closeWeb: webId => { log.push('closeWeb ' + webId); state.onClose?.(webId) },
     closeExtension: id => log.push('closeExtension ' + id[0]),
     ended: id => log.push('ended ' + id[0]),
@@ -62,7 +63,7 @@ async function fixture(work = {}) {
     seen: id => seen.get(id) ?? '',
     remember: (id, version) => { log.push('remember ' + version); seen.set(id, version) },
     emit: (id, event, data) => log.push(event + ' ' + data),
-    changed: () => log.push('changed'),
+    changed: () => log.push('changed'), started: () => {},
     now: () => time.now, later: time.later,
     ...work
   })
@@ -253,14 +254,13 @@ test('an update stops the old version before its files are replaced and reports 
   const { host, state, log, started } = await fixture()
   const old = await started()
   log.length = 0
-  host.hold(A)
+  host.stop(A)
   assert.deepEqual(state.pages, [])
   assert.deepEqual(log, ['closeExtension a', 'closeWeb ' + old.webId, 'ended a'])
   // 替换期间其他变化不会把它启动起来
-  host.sync([item()])
+  host.sync([item()], [A])
   await settle()
   assert.deepEqual(state.pages, [])
-  host.release(A)
   host.sync([item(A, '1.1')])
   await settle()
   host.ready(state.pages[0].webId, 't')
@@ -269,7 +269,7 @@ test('an update stops the old version before its files are replaced and reports 
 
 test('data of an extension that is not running is ended before removal too', async () => {
   const { host, log } = await fixture()
-  host.hold(A)
+  host.stop(A)
   assert.deepEqual(log, ['closeExtension a', 'ended a'])
 })
 
@@ -289,7 +289,7 @@ test('coming to the foreground checks at once and rebuilds a dead background', a
   const { host, state, started } = await fixture()
   const page = await started()
   let asked = 0
-  state.alive = async () => { asked++; throw new Error('gone') }
+  state.alive = async webId => { if (webId === page.webId) { asked++; throw new Error('gone') } }
   host.check()
   await settle()
   assert.equal(asked, 2)
@@ -300,7 +300,7 @@ test('an answer to an earlier check does not count for a later one', async () =>
   const { host, state, time, started } = await fixture()
   const page = await started()
   const answers = []
-  state.alive = () => new Promise(resolve => answers.push(resolve))
+  state.alive = webId => webId === state.control ? Promise.resolve() : new Promise(resolve => answers.push(resolve))
   host.check()
   host.check()
   answers[0]()
@@ -310,13 +310,13 @@ test('an answer to an earlier check does not count for a later one', async () =>
 })
 
 test('losing the session of the background page rebuilds it, closing it on purpose does not', async () => {
-  const { host, state, started } = await fixture()
+  const { host, state, time, started } = await fixture()
   const page = await started()
   state.onClose = webId => host.sessionEnded('token-' + webId)
   host.sessionEnded('some page')
   assert.equal(state.pages[0].webId, page.webId)
   host.sessionEnded('token-' + page.webId)
-  await settle()
+  await time.advance(1000)
   assert.equal(state.pages.length, 1)
   assert.notEqual(state.pages[0].webId, page.webId)
   host.ready(state.pages[0].webId, 'token-' + state.pages[0].webId)
@@ -378,14 +378,371 @@ test('closing the window drops the pages without ending the session data', async
   assert.equal((await started()).kind, 'background')
 })
 
+// ---- 共用的渲染进程 ----
+test('one exit of the shared process is counted once however many backgrounds it ends', async () => {
+  const { host, state, time, started } = await fixture()
+  const both = [item(A), item(B)]
+  await started(both)
+  for (let i = 0; i < 2; i++) {
+    const before = state.pages.map(page => page.webId), control = state.control
+    before.forEach(webId => host.exited(webId, true))
+    host.exited(control, true)
+    await time.advance(1000)
+    assert.equal(state.pages.length, 2)
+    assert.notEqual(state.control, control)
+    assert.ok(state.pages.every(page => !before.includes(page.webId)))
+    for (const page of state.pages) host.ready(page.webId, 't' + page.webId)
+  }
+  // 几次之间不累加到某个扩展头上：一分钟后重新算
+  await time.advance(61_000)
+  for (const webId of [...state.pages.map(page => page.webId), state.control]) host.exited(webId, true)
+  await time.advance(1000)
+  assert.equal(host.isStopped(A) || host.isStopped(B), false)
+})
+
+test('an exit caused by the system is not counted, repeated ones are spaced out', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  for (let i = 0; i < 6; i++) {
+    const webId = state.pages[0].webId
+    host.exited(webId, false)
+    host.exited(state.control, false)
+    await time.advance(1000)
+    if (i > 0) {
+      assert.deepEqual(state.pages, [])
+      await time.advance(30_000)
+    }
+    assert.notEqual(state.pages[0].webId, webId)
+    host.ready(state.pages[0].webId, 't' + i)
+  }
+  assert.equal(host.isStopped(A), false)
+})
+
+test('a background with its own process is judged alone', async () => {
+  const { host, state, time, started } = await fixture()
+  await started([item(A), item(B)])
+  for (let i = 0; i < 3; i++) {
+    host.exited(state.pages.find(page => page.id === A).webId, true)
+    await time.advance(1000)
+    const again = state.pages.find(page => page.id === A)
+    if (again) host.ready(again.webId, 't' + i)
+  }
+  assert.equal(host.isStopped(A), true)
+  assert.equal(host.isStopped(B), false)
+})
+
+test('a session lost just before the process exit is reported counts as that exit', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  for (let i = 0; i < 4; i++) {
+    host.sessionEnded(i === 0 ? 'token-' + state.pages[0].webId : 't' + i)
+    host.exited(state.control, false)
+    await time.advance(32_000)
+    host.ready(state.pages[0].webId, 't' + (i + 1))
+  }
+  assert.equal(host.isStopped(A), false)
+})
+
+test('messages wait while a lost background is being rebuilt, stopping in between opens nothing', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  host.exited(state.pages[0].webId, true)
+  assert.deepEqual(state.pages, [])
+  let woken = false
+  host.wake(A).then(() => { woken = true })
+  await settle()
+  assert.equal(woken, false)
+  host.sync([])
+  await time.advance(60_000)
+  assert.equal(woken, true)
+  assert.deepEqual(state.pages, [])
+  assert.equal(state.control, '')
+  assert.equal(time.timers.size, 0)
+})
+
+test('while everything in the shared process is stuck nothing is rebuilt or counted', async () => {
+  const { host, state, time, started } = await fixture()
+  const before = (await started([item(A), item(B)]), state.pages.map(page => page.webId))
+  // 标签页的 alert() 一直没有关
+  state.alive = () => new Promise(() => {})
+  await time.advance(600_000)
+  assert.deepEqual(state.pages.map(page => page.webId), before)
+  state.alive = async () => {}
+  await time.advance(120_000)
+  assert.deepEqual(state.pages.map(page => page.webId), before)
+  assert.equal(host.isStopped(A), false)
+})
+
+test('a start that is held up by the shared process is not a failed start', async () => {
+  const { host, state, time } = await fixture()
+  state.alive = () => new Promise(() => {})
+  host.sync([item()])
+  await settle()
+  const webId = state.pages[0].webId
+  await time.advance(300_000)
+  assert.equal(state.pages[0].webId, webId)
+  host.ready(webId, 't')
+  await host.wake(A)
+  assert.equal(host.isStopped(A), false)
+})
+
+test('time spent suspended does not use up the time to start', async () => {
+  const { host, state, time, started } = await fixture()
+  host.sync([item()])
+  await settle()
+  const webId = state.pages[0].webId
+  for (let i = 0; i < 3; i++) {
+    // 挂起：时间过去了，到期的计时器在恢复时才触发一次
+    time.now += 3_600_000
+    await time.advance(100)
+  }
+  assert.equal(state.pages[0].webId, webId)
+  host.ready(webId, 't')
+  const creating = host.create(A, at('off.html'))
+  await settle()
+  time.now += 3_600_000
+  await time.advance(100)
+  host.ready(state.pages[1].webId, 'o')
+  await creating
+})
+
+test('a stopped background is tried again after a cool-down when the app returns', async () => {
+  const { host, state, log, time, started } = await fixture()
+  await started()
+  for (let i = 0; i < 3; i++) { host.failed(state.pages[0].webId); await settle() }
+  assert.equal(host.isStopped(A), true)
+  await time.advance(60_000)
+  host.check()
+  await settle()
+  assert.equal(host.isStopped(A), true)
+  await time.advance(300_000)
+  assert.deepEqual(state.pages, [])
+  log.length = 0
+  host.check()
+  await settle()
+  assert.equal(host.isStopped(A), false)
+  assert.equal(state.pages.length, 1)
+  assert.deepEqual(log, ['changed'])
+  host.failed(state.pages[0].webId)
+  await settle()
+  assert.equal(host.isStopped(A), false)
+})
+
+test('stopping a background also closes its offscreen document', async () => {
+  const { host, state, started } = await fixture()
+  await started()
+  const creating = host.create(A, at('off.html'))
+  await settle()
+  host.ready(state.pages[1].webId, 'o')
+  await creating
+  for (let i = 0; i < 3; i++) { host.failed(state.pages.find(page => page.kind === 'background').webId); await settle() }
+  assert.equal(host.isStopped(A), true)
+  assert.equal(host.has(A), false)
+  assert.deepEqual(state.pages, [])
+  await assert.rejects(host.create(A, at('off.html')))
+})
+
+test('the control view exists only while a background is shown', async () => {
+  const { host, state, started } = await fixture()
+  assert.equal(state.control, '')
+  await started()
+  assert.notEqual(state.control, '')
+  host.sync([])
+  assert.equal(state.control, '')
+  const none = await fixture({ background: async () => undefined })
+  none.host.sync([item()])
+  await none.host.wake(A)
+  assert.equal(none.state.control, '')
+})
+
+// ---- 平台部分，只有系统接口是假的 ----
+const cache = {}
+function platform(name, deps) {
+  const code = stripTypeScriptTypes(source('model/extensions/' + name))
+    .replace(/^import \{([^}]*)\} from '([^']+)';?$/gm, (all, names, from) => `const {${names}} = deps[${JSON.stringify(from)}];`)
+  const names = [...code.matchAll(/^export (?:async )?(?:class|function|const) (\w+)/gm)].map(found => found[1])
+  return new Function('deps', 'setTimeout', code.replace(/^export /gm, '') + `\nreturn { ${names.join(', ')} }`)(deps, (run, ms) => setTimeout(run, ms).unref())
+}
+
+async function app(list = [item()]) {
+  const pure = {}
+  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
+    'Registry', 'ShimData', 'InstallQueue']) pure['./' + name] = await (cache[name] ??= loadFile(name))
+  const state = { list, saved: new Map(), step: undefined, ended: [] }
+  const shared = platform('SharedQueuePlatform', {
+    ...pure, '@kit.AbilityKit': {},
+    './ExtensionInstaller': { ExtensionInstaller: class { cleanUp = async () => {}; remove = () => state.step() } },
+    './ExtensionStore': { ExtensionStore: class {
+      readable = () => state.list; read = () => state.list; has = id => state.list.some(one => one.id === id)
+      write = next => { state.list = next; return true }
+    } },
+    './InstallFlow': { finishInstall: () => state.step(), prepareInstall: async id => ({ id, stage: 'ready', folder: 'f', info: info('2.0'), problem: '' }) }
+  })
+  const kept = { getSync: (key, none) => state.saved.get(key) ?? none, putSync: (key, value) => state.saved.set(key, value),
+    deleteSync: key => state.saved.delete(key), flush: async () => {} }
+  let count = 0
+  const manifest = JSON.stringify({ manifest_version: 3, name: 'x', version: '1.0', background: { service_worker: 'bg.js' } })
+  const { ExtensionRuntime } = platform('ExtensionRuntimePlatform', {
+    ...pure, './SharedQueuePlatform': shared, '@kit.AbilityKit': {},
+    '@kit.ArkTS': { util: { generateRandomUUID: () => String(++count).padStart(32, '0'), TextDecoder: { create: () => ({ decodeToString: () => 'x' }) } } },
+    '@kit.ArkWeb': {}, '@kit.ArkData': { preferences: { getPreferencesSync: () => kept } },
+    '@kit.LocalizationKit': { i18n: { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } } },
+    './ExtensionStoragePlatform': { connectStorageEvents: () => {}, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
+    './PackagePlatform': { logFailure: () => {} },
+    './SchemePlatform': { createModuleUrls: () => ({}), serveExtension: () => {}, readManifestText: async () => manifest, readPackaged: async () => '' }
+  })
+  const context = { filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } }
+  const queue = shared.sharedExtensions(context).queue
+  const runtime = new ExtensionRuntime(context)
+  const view = () => { const made = { pages: [], show: pages => { made.pages = pages } }; return made }
+  return { runtime, queue, state, view }
+}
+const calm = async () => { for (let i = 0; i < 10; i++) await settle() }
+
+test('a new view that appears before the old one is gone shows the backgrounds, with new pages', async () => {
+  const { runtime, view } = await app()
+  const first = view(), second = view()
+  await runtime.begin(first.show)
+  await calm()
+  const old = first.pages[0]
+  assert.equal(old.kind, 'background')
+  await runtime.begin(second.show)
+  await calm()
+  assert.deepEqual(first.pages, [])
+  assert.equal(second.pages.length, 1)
+  assert.notEqual(second.pages[0].webId, old.webId)
+  runtime.end(first.show)
+  assert.equal(second.pages.length, 1)
+  runtime.end(second.show)
+  assert.deepEqual(second.pages, [])
+})
+
+test('a window that goes away and comes back during an update waits for it and then starts', async () => {
+  const { runtime, queue, state, view } = await app()
+  const first = view(), second = view()
+  await runtime.begin(first.show)
+  await calm()
+  let finish
+  state.step = () => new Promise(resolve => { finish = resolve })
+  const updating = queue.start(A)
+  await calm()
+  assert.deepEqual(first.pages, [])
+  runtime.end(first.show)
+  await runtime.begin(second.show)
+  await calm()
+  assert.deepEqual(second.pages, [])
+  state.list = [item(A, '2.0')]
+  finish(true)
+  await updating
+  await calm()
+  assert.equal(second.pages.length, 1)
+  runtime.end(second.show)
+})
+
+test('an update that ends without a window does not keep the extension stopped', async () => {
+  const { runtime, queue, state, view } = await app()
+  const first = view(), second = view()
+  await runtime.begin(first.show)
+  await calm()
+  let finish
+  state.step = () => new Promise(resolve => { finish = resolve })
+  const updating = queue.start(A)
+  await calm()
+  runtime.end(first.show)
+  finish(false)
+  await updating
+  await calm()
+  assert.deepEqual(first.pages, [])
+  await runtime.begin(second.show)
+  await calm()
+  assert.equal(second.pages.length, 1)
+  runtime.end(second.show)
+})
+
+test('an update without a window still ends the session data of the old version', async () => {
+  const { queue, state } = await app()
+  state.step = async () => true
+  await queue.start(A)
+  assert.deepEqual(state.ended, [A])
+})
+
+test('alarms are dropped by a deletion or a finished update, kept by switching off or a failed update', async () => {
+  const kept = JSON.stringify([{ id: A, name: 'x', scheduledTime: 9e12 }])
+  const run = async work => {
+    const made = await app(), one = made.view()
+    made.state.saved.set('alarms', kept)
+    const again = new made.runtime.constructor({ filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } })
+    await again.begin(one.show)
+    await calm()
+    await work(made)
+    await calm()
+    again.end(one.show)
+    return JSON.parse(made.state.saved.get('alarms')).length
+  }
+  assert.equal(await run(({ queue }) => queue.setSwitch(A, 'enabled', false)), 1)
+  assert.equal(await run(({ queue, state }) => { state.step = async () => false; return queue.start(A) }), 1)
+  assert.equal(await run(({ queue, state }) => { state.step = async () => { throw new Error('io') }; return queue.start(A) }), 1)
+  assert.equal(await run(({ queue, state }) => { state.step = async () => true; return queue.start(A) }), 0)
+  assert.equal(await run(({ queue, state }) => { state.step = async () => { state.list = []; return true }; return queue.remove(A) }), 0)
+})
+
+test('generated files are given only to the extension they were made for', async () => {
+  const { hostedFile } = await loadFile('Resources')
+  const files = new Map([['_starreach/shim.js', 'KEY']])
+  const url = id => ({ id, path: '_starreach/shim.js', token: '' })
+  assert.equal(hostedFile(url(A), 'extension', A, files), 'KEY')
+  assert.equal(hostedFile(url(B), 'extension', A, files), undefined)
+  assert.equal(hostedFile(url(A), 'page', A, files), undefined)
+  assert.equal(hostedFile({ ...url(A), path: 'a.js' }, 'extension', A, files), undefined)
+  assert.equal(hostedFile(url(A), 'extension', undefined, undefined), undefined)
+  assert.match(source('model/extensions/SchemePlatform'), /hostedFile\(url, access, serving\.id, serving\.files\)/)
+})
+
+test('page addresses are written the way the browser reports them and compared without the hash', async () => {
+  const { pageAddress, sameAddress } = await loadFile('Resources')
+  assert.equal(pageAddress(at('off.html')), at('off.html'))
+  assert.equal(pageAddress(at('a b/中.html?x=1 2&y=%20#p q')), at('a%20b/%E4%B8%AD.html?x=1%202&y=%20#p%20q'))
+  assert.equal(pageAddress(pageAddress(at("a.html?q='100%'#50%"))), pageAddress(at("a.html?q='100%'#50%")))
+  for (const bad of ['https://a.test/', at('../a.html'), at('a.html?\ud800')]) assert.equal(pageAddress(bad), '')
+  assert.equal(sameAddress(at('a.html#x'), at('a.html')), true)
+  assert.equal(sameAddress(at('a.html?b'), at('a.html')), false)
+  assert.equal(sameAddress('', ''), false)
+})
+
 // ---- 定时器 ----
-async function alarms(saved = '') {
+test('an alarm due while its background is down waits for it, others go on', async () => {
+  const running = new Set([B])
+  const { made, time, fired } = await alarms('', id => running.has(id))
+  const start = time.now
+  made.set(A, { name: 'once', scheduledTime: start + 30_000 })
+  made.set(B, { name: 'other', scheduledTime: start + 60_000 })
+  await time.advance(100_000)
+  assert.deepEqual(fired, [['b', 'other', start + 60_000]])
+  assert.equal(made.list(A).length, 1)
+  assert.equal(time.timers.size, 0)
+  running.add(A)
+  made.check()
+  assert.deepEqual(fired.at(-1), ['a', 'once', start + 30_000])
+  assert.deepEqual(made.list(A), [])
+})
+
+test('the host tells when a background can take events', async () => {
+  const calls = []
+  const { host, state, started } = await fixture({ started: () => calls.push(host.isReady(A)) })
+  assert.equal(host.isReady(A), false)
+  await started()
+  assert.deepEqual(calls, [true])
+  host.failed(state.pages[0].webId)
+  assert.equal(host.isReady(A), false)
+})
+
+async function alarms(saved = '', running = () => true) {
   const { AlarmClock } = await loadFile('Alarms')
   const time = clock()
   const fired = []
   const kept = { text: saved }
   const made = new AlarmClock({
-    now: () => time.now, later: time.later, save: text => { kept.text = text },
+    now: () => time.now, later: time.later, save: text => { kept.text = text }, isReady: running,
     fire: (id, alarm) => fired.push([id[0], alarm.name, alarm.scheduledTime])
   }, saved)
   return { made, time, fired, kept }

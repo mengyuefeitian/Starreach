@@ -20,7 +20,7 @@ import { defaultLocale } from './Manifest';
 import { Router } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers, NetworkWork } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
-import { contentType, ExpectedPage, extensionUrl, parseExtensionUrl } from './Resources';
+import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
 import { createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
 import { localeFolders, startData } from './ShimData';
@@ -32,6 +32,9 @@ const ALARMS_KEY = 'alarms';
 const MAX_LOCALE_BYTES = 1024 * 1024;
 const MAX_SCRIPT_BYTES = 32 * 1024 * 1024;
 const ON_ALARM = 'alarms.onAlarm';
+
+// 要建立的网页组件，以及对照网页的 webId（为空时不需要）
+export type ShowPages = (pages: HostedPage[], control: string) => void;
 
 interface WorkerOptions {
   script: string;
@@ -100,7 +103,10 @@ export class ExtensionRuntime implements ExtensionWatcher {
   // 每次启动后台时重新读取，握手时直接使用
   private readonly startTexts: Map<string, string> = new Map();
   private readonly builtIn: Map<string, string> = new Map();
-  private view: ((pages: HostedPage[]) => void) | undefined = undefined;
+  private view: ShowPages | undefined = undefined;
+  // 恢复检查已完成，view 可以显示后台
+  private isShowing: boolean = false;
+  private control: string = '';
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -122,12 +128,15 @@ export class ExtensionRuntime implements ExtensionWatcher {
       now: (): number => Date.now(),
       later: later,
       save: (text: string): void => this.save(ALARMS_KEY, text),
-      fire: (id: string, alarm: AlarmInfo): void => { void this.fireAlarm(id, alarm); }
+      isReady: (id: string): boolean => this.host.isReady(id),
+      fire: (id: string, alarm: AlarmInfo): void => {
+        this.router.emit(id, ON_ALARM, JSON.stringify([alarm]), false);
+      }
     }, this.saved(ALARMS_KEY));
     this.host = new PageHost({
       background: (id: string): Promise<HostedPage | undefined> => this.backgroundOf(id),
       offscreen: (id: string, url: string): Promise<HostedPage> => this.offscreenOf(id, url),
-      show: (pages: HostedPage[]): void => this.view?.(pages),
+      show: (pages: HostedPage[], control: string): void => this.show(pages, control),
       closeWeb: (webId: string): void => {
         this.controllers.delete(webId);
         this.sessions.closeWeb(webId);
@@ -135,13 +144,13 @@ export class ExtensionRuntime implements ExtensionWatcher {
       closeExtension: (id: string): void => this.sessions.closeExtension(id),
       ended: (id: string): void => {
         data.endSession(id);
-        this.alarms.forget(id);
         this.startTexts.delete(id);
       },
       alive: (webId: string): Promise<void> => this.isAlive(webId),
       seen: (id: string): string => this.saved(VERSION_KEY + id),
       remember: (id: string, version: string): void => this.save(VERSION_KEY + id, version),
       emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
+      started: (): void => this.alarms.check(),
       changed: (): void => this.shared.queue.changed(),
       now: (): number => Date.now(),
       later: later
@@ -174,57 +183,73 @@ export class ExtensionRuntime implements ExtensionWatcher {
     });
     connectStorageEvents((id: string, event: string, text: string, toPages: boolean): void =>
       this.router.emit(id, event, text, toPages));
+    this.shared.watcher = this;
   }
 
-  // 界面出现时调用。show 收到要建立的网页组件
-  async begin(show: (pages: HostedPage[]) => void): Promise<void> {
+  // 界面出现时调用。网页组件不能换界面，旧界面还在时先让它全部移除，再在新界面重新建立
+  async begin(show: ShowPages): Promise<void> {
+    this.leave();
     this.view = show;
     await this.shared.recovered();
     if (this.view === show) {
-      this.shared.watcher = this;
+      this.isShowing = true;
       this.changed();
       this.alarms.check();
     }
   }
 
   // 新界面可能先于旧界面销毁出现，只停自己
-  end(show: (pages: HostedPage[]) => void): void {
+  end(show: ShowPages): void {
     if (this.view === show) {
-      this.shared.watcher = undefined;
-      this.alarms.pause();
-      this.host.shutdown();
-      this.view = undefined;
+      this.leave();
     }
   }
 
+  private leave(): void {
+    this.isShowing = false;
+    this.alarms.pause();
+    this.host.shutdown();
+    this.view = undefined;
+  }
+
+  private show(pages: HostedPage[], control: string): void {
+    if (control !== this.control) {
+      this.controllers.delete(this.control);
+      this.control = control;
+    }
+    this.view?.(pages, control);
+  }
+
   foreground(): void {
-    if (this.shared.watcher === this) {
+    if (this.isShowing) {
       this.host.check();
       this.alarms.check();
     }
   }
 
   hold(id: string): void {
-    this.host.hold(id);
+    this.host.stop(id);
   }
 
-  release(id: string): void {
+  release(id: string, done: boolean): void {
+    if (done) {
+      this.alarms.forget(id);
+    }
     if (!this.shared.store.has(id)) {
       this.save(VERSION_KEY + id, '');
     }
-    this.host.release(id);
     this.changed();
   }
 
   changed(): void {
     const list = this.shared.store.readable();
     // 读不出来时保持现状，不能当作全部停用
-    if (list === undefined) {
+    if (!this.isShowing || list === undefined) {
       return;
     }
     list.filter((item: InstalledExtension): boolean => !item.incognito)
       .forEach((item: InstalledExtension): void => this.sessions.closeIncognito(item.id));
-    this.host.sync(list);
+    this.host.sync(list, this.shared.held);
   }
 
   isStopped(id: string): boolean {
@@ -238,7 +263,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
         ['open', 'moduleUrl', 'call']);
       const expected = new ExpectedPage();
       serveExtension(controller, {
-        context: this.context, pages: expected, modules: createModuleUrls(), files: page.files, preface: page.preface
+        context: this.context, pages: expected, modules: createModuleUrls(), id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);
       expected.expect(page.address);
@@ -249,8 +274,19 @@ export class ExtensionRuntime implements ExtensionWatcher {
     }
   }
 
+  // 对照网页是空白的，不注册桥
+  attachControl(webId: string, controller: webview.WebviewController): void {
+    if (webId === this.control) {
+      this.controllers.set(webId, controller);
+    }
+  }
+
   failed(webId: string): void {
     this.host.failed(webId);
+  }
+
+  exited(webId: string, isCrash: boolean): void {
+    this.host.exited(webId, isCrash);
   }
 
   // 离屏文档自己调用 window.close
@@ -287,13 +323,14 @@ export class ExtensionRuntime implements ExtensionWatcher {
   }
 
   private async offscreenOf(id: string, url: string): Promise<HostedPage> {
-    const parsed = parseExtensionUrl(url);
+    const address = pageAddress(url);
+    const parsed = parseExtensionUrl(address);
     // 文件不存在时系统也会显示一个空页面，会被当成加载成功，所以先检查
     if (parsed === undefined || parsed.id !== id || parsed.token !== '' || contentType(parsed.path) !== 'text/html' ||
       await readPackaged(this.folder(id), parsed.path, MAX_SCRIPT_BYTES) === undefined) {
       throw new Error('The offscreen document cannot be opened');
     }
-    return this.hosted(id, 'offscreen', url,
+    return this.hosted(id, 'offscreen', address,
       '<!DOCTYPE html><script src="' + extensionUrl(id, SHIM_FILE) + '"></script>', new Map());
   }
 
@@ -356,11 +393,6 @@ export class ExtensionRuntime implements ExtensionWatcher {
       };
       return context;
     });
-  }
-
-  private async fireAlarm(id: string, alarm: AlarmInfo): Promise<void> {
-    await this.host.wake(id);
-    this.router.emit(id, ON_ALARM, JSON.stringify([alarm]), false);
   }
 
   private async isAlive(webId: string): Promise<void> {
