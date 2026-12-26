@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { fileUri } from '@kit.CoreFileKit';
-import { riskLines } from '../../model/extensions/Manifest';
+import { incognitoLines, riskLines } from '../../model/extensions/Manifest';
 import { ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
@@ -156,6 +156,10 @@ export struct ExtensionCenter {
       this.switchRow('启用', item.enabled, item.info.name, (value: boolean) => this.setSwitch(item.id, 'enabled', value));
       this.switchRow('无痕标签中启用', item.incognito, item.info.name,
         (value: boolean) => this.setSwitch(item.id, 'incognito', value));
+      if (item.incognito && incognitoLines(item.info).length > 0) {
+        Text(incognitoLines(item.info).join('\n')).width('100%').fontSize(13).fontColor(this.dark ? '#FF8FA3' : '#D93055')
+          .padding({ left: 14, right: 14, bottom: 4 });
+      }
       Row({ space: 10 }) {
         Button(this.isBusy(item.id) ? '正在更新…' : '检查更新').height(34).fontSize(13).layoutWeight(1)
           .fontColor(this.palette.accent).backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF')

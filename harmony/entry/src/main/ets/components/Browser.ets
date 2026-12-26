@@ -49,7 +49,7 @@ import { ThreatMatch } from '../model/ThreatPolicy';
 import { sharedExtensions } from '../model/extensions/SharedQueuePlatform';
 import { ThreatWarningPage } from './ThreatWarningPage';
 import { UserBlockRule, UserBlocklistStore, normalizeBlockDomain } from '../model/UserBlocklist';
-import { AdBlockKind, AdBlockStatsSnapshot, AdBlockTotals, AdSiteCount, parseAdBlockStats, recordAdBlockEvent, serializeAdBlockStats, siteAdBlockTotal, totalAdBlocks } from '../model/AdBlockStats';
+import { adBlockSummary, AdBlockKind, AdBlockStatsSnapshot, AdBlockTotals, AdSiteCount, parseAdBlockStats, recordAdBlockEvent, serializeAdBlockStats, siteAdBlockTotal, totalAdBlocks } from '../model/AdBlockStats';
 
 let webEngineReady: boolean = false;
 let nativeUserAgent: string = '';
@@ -760,6 +760,7 @@ export struct Browser {
     if (!blank) {
       tab.address = address;
       tab.title = address === '' ? tab.title : address;
+      tab.aboveToolbar = address !== '';
       if (!canAddTab(this.tabs, tab)) {
         return -1;
       }
@@ -944,6 +945,12 @@ export struct Browser {
       return 0;
     }
     return this.wide ? 116 : 68;
+  }
+
+  // 高度不随工具栏的显示变化，网页不会来回跳
+  private toolbarInset(tab: BrowserTab): number {
+    return tab.aboveToolbar && this.floatingToolbar && !this.wide && !this.keyboardVisible && this.fullscreenTab === 0 ?
+      WEB_TOOLBAR_MARGIN + WEB_TOOLBAR_HEIGHT + 8 + this.navInset() : 0;
   }
 
   private restoreSession(): void {
@@ -1611,6 +1618,7 @@ export struct Browser {
     tab.lastUsedAt = nextTabActivation(this.tabs, Date.now());
     tab.connectionSignal = ConnectionSignal.Unconfirmed;
     tab.address = address;
+    tab.aboveToolbar = false;
     if (openingBlank) {
       tab.openedFromHome = true;
       this.webCanGoBack = true;
@@ -3511,7 +3519,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.91',
+              detail: '1.11.97',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3775,7 +3783,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.91',
+              detail: '1.11.97',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4758,7 +4766,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.91')
+            Text('版本 1.11.97')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5544,8 +5552,9 @@ export struct Browser {
         .fontColor($r('sys.color.font_secondary')).width('100%').lineHeight(19);
       Divider().opacity(0.25);
       Text(this.adBlocking && !this.allowSiteContent(this.selected().address, 'ads') ? (this.selected().adFilterActive ?
-        '拦截 ' + this.selected().adsBlocked + ' 条资源' : '请求拦截不可用') +
-        ' · 隐藏 ' + this.selected().adsHidden + ' 个广告位' : '广告拦截已关闭')
+        adBlockSummary(this.selected().adsBlocked, this.selected().adsHidden,
+          this.selected().adReportReady || this.selected().loadStopped || !!this.selected().error) :
+        '请求拦截不可用 · 隐藏 ' + this.selected().adsHidden + ' 个广告位') : '广告拦截已关闭')
         .fontSize(13).fontColor($r('sys.color.font_secondary')).width('100%');
       if (this.currentSiteHost()) {
         Divider().opacity(0.25);
@@ -5885,7 +5894,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.91',
+          detail: '1.11.97',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6165,7 +6174,8 @@ export struct Browser {
       if (BuildProfile.DEBUG) {
         ExtensionBackground({
           tabs: this.tabs, active: this.active,
-          openTab: (address: string, active: boolean): number => this.openExtensionTab(address, active)
+          openTab: (address: string, active: boolean): number => this.openExtensionTab(address, active),
+          onToast: (text: string): void => this.toast(text)
         });
       }
       SafeAreaBackdrop({ paint: this.edgeColor(), lightContent: this.lightStatusContent() });
@@ -6248,7 +6258,8 @@ export struct Browser {
                 onLocationAccess: (item, event) => { void this.handleLocationAccess(item, event); },
                 onDownloadBegin: (item, download) => this.startDownload(item, download),
                 onDownloadChange: (download, status) => this.updateDownload(download, status)
-              }).visibility(this.screen === 'web' && tab.id === this.active ? Visibility.Visible : Visibility.None);
+              }).padding({ bottom: this.toolbarInset(tab) })
+                .visibility(this.screen === 'web' && tab.id === this.active ? Visibility.Visible : Visibility.None);
             }, (tab: BrowserTab) => tab.id + ':' + tab.rendererVersion);
             if (this.screen !== 'web') {
               this.content();

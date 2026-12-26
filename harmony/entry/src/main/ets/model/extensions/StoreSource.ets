@@ -15,7 +15,7 @@ function entry(id: string, name: string, summary: string, support: string = NOT_
 
 export function catalog(): CatalogEntry[] {
   return [
-    entry('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译', '双语对照网页翻译', '可以翻译网页，暂不能修改设置'),
+    entry('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译', '双语对照网页翻译', '可翻译网页、修改常用设置'),
     entry('ifoakfbpdcdoeenechcleahebpibofpc', 'Dark Reader', '为网站启用暗色模式'),
     entry('cimighlppcgcoapaliogpjjdehbnofhn', 'uBlock Origin Lite', '拦截广告和跟踪器')
   ]

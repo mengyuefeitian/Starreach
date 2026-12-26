@@ -761,13 +761,24 @@
     add(runtime, 'onInstalled onStartup', name => remoteEvent('runtime.' + name))
     unsupported('runtime', runtime,
       'onSuspend onSuspendCanceled onUpdateAvailable onRestartRequired onConnectExternal onMessageExternal',
-      'openOptionsPage setUninstallURL sendNativeMessage')
+      'setUninstallURL sendNativeMessage')
     runtime.getPlatformInfo = method(() => ({ os: 'android', arch: 'arm64', nacl_arch: 'arm' }))
     runtime.getContexts = method(args => request('runtime.getContexts', {}, encode(args[0] ?? {})))
     runtime.requestUpdateCheck = method(() => ({ status: 'no_update' }))
     runtime.reload = () => {}
     if (kind === 'offscreen') return
 
+    const openTab = (url, active) => {
+      // 没有协议的是包内路径
+      const address = url === '' || /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : BASE + (url[0] === '/' ? slice(url, 1) : url)
+      return request('tabs.create', {}, stringify({ __proto__: null, url: address, active }))
+    }
+    runtime.openOptionsPage = method(() => {
+      const given = parse(manifestText)
+      const page = given.options_ui?.page ?? given.options_page
+      if (typeof page !== 'string' || page === '') throw new Error0('Could not create an options page.')
+      return openTab(page, true)
+    })
     chrome.tabs = {
       TAB_ID_NONE: -1,
       TabStatus: constants('unloaded loading complete'),
@@ -776,10 +787,7 @@
       getCurrent: method(() => undefined),
       create: method(args => {
         const given = args[0] ?? {}
-        const url = given.url === undefined ? '' : String0(given.url)
-        // 没有协议的是包内路径
-        const address = url === '' || /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : BASE + (url[0] === '/' ? slice(url, 1) : url)
-        return request('tabs.create', {}, stringify({ __proto__: null, url: address, active: given.active !== false }))
+        return openTab(given.url === undefined ? '' : String0(given.url), given.active !== false)
       }),
       sendMessage: method(args => send('tabs.sendMessage', target(args[0], args[2]), args[1])),
       connect: (tabId, info) => connect(nameOf(info), 'tabs.connect', target(tabId, info))

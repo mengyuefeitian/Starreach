@@ -1466,6 +1466,13 @@ test('tab queries and new tabs', async () => {
     await assert.rejects(tabs.create({ url }), /cannot be opened/, url)
   }
   assert.equal(await tabs.getCurrent(), undefined)
+  // 打开设置页和 tabs.create 走同一处，由界面告诉用户还不支持
+  for (const extra of [{ options_ui: { page: 'options.html' } }, { options_page: '/options.html' }]) {
+    const own = await world({ manifest: { ...MANIFEST, ...extra } })
+    await own.extension().page.chrome.runtime.openOptionsPage()
+    assert.deepEqual(own.opened, [[`starreach-extension://${A}/options.html`, true]])
+  }
+  await assert.rejects(native.extension().page.chrome.runtime.openOptionsPage(), /Could not create an options page/)
   // 界面不肯打开
   const full = (await world({ tabs: { list: () => [], create: async () => undefined, matches: () => false } })).extension().page.chrome
   await assert.rejects(full.tabs.create({ url: 'https://x.test/' }), /could not be opened/)
@@ -1558,7 +1565,7 @@ test('interfaces of later steps answer without throwing', async () => {
     declarativeNetRequest: ['getDynamicRules', 'getSessionRules', 'getEnabledRulesets'], webNavigation: ['getAllFrames'], cookies: ['getAll'], fontSettings: ['getFontList'] }
   for (const [space, names] of Object.entries(empty)) for (const name of names) assert.deepEqual(plain(await chrome[space][name]({})), [], space + name)
   const failing = { contextMenus: ['update', 'remove', 'removeAll'], action: ['setIcon', 'setBadgeText'], windows: ['create'], sidePanel: ['open', 'setOptions'],
-    scripting: ['executeScript'], permissions: ['remove'], declarativeNetRequest: ['updateDynamicRules'], tabs: ['update', 'reload', 'remove'], runtime: ['setUninstallURL', 'openOptionsPage'] }
+    scripting: ['executeScript'], permissions: ['remove'], declarativeNetRequest: ['updateDynamicRules'], tabs: ['update', 'reload', 'remove'], runtime: ['setUninstallURL'] }
   for (const [space, names] of Object.entries(failing)) for (const name of names) {
     let message
     assert.equal(chrome[space][name]({}, () => { message = chrome.runtime.lastError.message }), undefined)

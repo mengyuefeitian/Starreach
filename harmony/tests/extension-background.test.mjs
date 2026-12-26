@@ -1657,14 +1657,21 @@ test('extensions see, open and follow tabs within their permissions', async () =
   const states = [{ id: 7, active: true, incognito: false, loading: false, url: PAGE, title: 'P' },
     { id: 8, active: false, incognito: true, loading: false, url: 'https://secret.test/', title: 'S' }]
   const opened = []
-  const source = { states: () => states.slice(), open: (url, active) => { opened.push([url, active]); return 9 } }
+  let told = 0
+  const source = { states: () => states.slice(), open: (url, active) => { opened.push([url, active]); return 9 }, refused: () => { told++ } }
   assert.deepEqual(runtime.tabs.list(A), [])
   runtime.tabs.use(source)
   assert.deepEqual(runtime.tabs.list(A).map(one => [one.id, one.url]), [[7, PAGE]])
   assert.deepEqual(runtime.tabs.list(B), [])
   assert.deepEqual(await runtime.tabs.create(A, 'https://new.test/', true), { id: 9, active: true })
-  assert.equal(await runtime.tabs.create(A, at('options.html'), true), undefined)
+  assert.equal(await runtime.tabs.create(A, at('options.html#general'), true), undefined)
   assert.deepEqual(opened, [['https://new.test/', true]])
+  // 只有扩展自己的页面要告诉用户
+  assert.equal(told, 1)
+  assert.equal(await runtime.tabs.create(A, 'https://', true), undefined)
+  assert.equal(told, 1)
+  for (let i = 0; i < 20; i++) await runtime.tabs.create(A, at('options.html'), true)
+  assert.equal(told < 10, true)
   const events = []
   runtime.router.isHeard = () => true
   runtime.router.emit = (...given) => { events.push(given) }

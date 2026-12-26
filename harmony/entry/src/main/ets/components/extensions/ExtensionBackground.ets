@@ -101,6 +101,7 @@ export struct ExtensionBackground {
   @Link @Watch('tabsChanged') active: number;
   // 返回新标签页的编号，-1 表示没有打开
   openTab: (address: string, active: boolean) => number = () => -1;
+  onToast: (text: string) => void = () => {};
   @StorageProp('browserForegroundTick') @Watch('returned') private foregroundTick: number = 0;
   @State private pages: HostedPage[] = [];
   // 对照网页，没有或只有一个
@@ -119,7 +120,8 @@ export struct ExtensionBackground {
       };
       return state;
     }),
-    open: (url: string, active: boolean): number => this.openTab(url, active)
+    open: (url: string, active: boolean): number => this.openTab(url, active),
+    refused: (): void => this.onToast('暂不支持打开扩展的设置等页面')
   };
 
   aboutToAppear(): void {

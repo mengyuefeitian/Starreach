@@ -29,7 +29,9 @@ const LINE_TABS = '可以查看你打开的标签页'
 const LINE_STORAGE = '在本机保存设置和数据'
 const LINE_NETWORK = '可以拦截或修改网络请求'
 // 扩展脚本和网页脚本在同一个环境里，网页能冒充它发消息，见 Injection.ets
-const LINE_RISK = '恶意网页可能冒充此扩展向它发送请求'
+const LINE_RISK = '在此扩展运行的网站上，网页可能读取和修改它的设置，并让它代为访问公开网址'
+// 扩展的存储不分普通和无痕
+const LINE_INCOGNITO = '此扩展可能会保存无痕标签里打开的网址，网页也可能读到'
 const LINE_OTHER = '还申请了这些权限：'
 const ALL_URLS = '<all_urls>'
 // 名称、版本超长视为格式错误，说明超长则截断，避免把权限说明挤出确认框或在里面仿写
@@ -329,6 +331,11 @@ export function permissionLines(permissions: string[], hosts: string[]): string[
 // 运行之前要让用户知道的风险，没有时为空
 export function riskLines(info: ExtensionInfo): string[] {
   return info.hasPageScripts ? [LINE_RISK] : []
+}
+
+// 在无痕标签中启用后一直显示
+export function incognitoLines(info: ExtensionInfo): string[] {
+  return info.hasPageScripts ? [LINE_INCOGNITO] : []
 }
 
 // <all_urls> 和 http、https、* 这几种协议属于网页；file、ftp 等与网页互不覆盖

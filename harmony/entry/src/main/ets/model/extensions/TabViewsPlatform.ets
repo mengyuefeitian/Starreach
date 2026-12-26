@@ -17,7 +17,7 @@ import { moduleScriptsTask } from './PackageTasksPlatform';
 import { PagePackage, readPageManifest, readPagePackage } from './PagePackagePlatform';
 import { PreparedFiles } from './PreparedFiles';
 import { InstalledExtension } from './Registry';
-import { ExpectedPage, ModuleUrls } from './Resources';
+import { ExpectedPage, EXTENSION_SCHEME, ModuleUrls } from './Resources';
 import { Bells, createModuleUrls, createPreparedFiles, interceptExtension, serveExtension } from './SchemePlatform';
 import { OpenLimit, TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
 
@@ -31,6 +31,8 @@ export interface TabSource {
   states: () => TabState[];
   // 返回新标签页的编号，-1 表示没有打开。地址为 http、https，或为空
   open: (url: string, active: boolean) => number;
+  // 扩展要打开自己的页面，还不支持，要告诉用户
+  refused: () => void;
 }
 
 export interface TabViewsWork {
@@ -373,7 +375,12 @@ export class TabViews implements TabsWork {
 
   // 没有打开时返回 undefined。扩展自己的页面在第 3 步支持
   async create(id: string, url: string, active: boolean): Promise<TabInfo | undefined> {
-    if (this.source === undefined || (url !== '' && !isWebAddress(url)) || !this.opens.take(id)) {
+    const isOwnPage = url.startsWith(EXTENSION_SCHEME + ':');
+    if (this.source === undefined || (url !== '' && !isOwnPage && !isWebAddress(url)) || !this.opens.take(id)) {
+      return undefined;
+    }
+    if (isOwnPage) {
+      this.source.refused();
       return undefined;
     }
     const tabId = this.source.open(url, active);

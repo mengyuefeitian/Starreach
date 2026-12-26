@@ -462,6 +462,7 @@ export struct WebPane {
       .onPageBegin((event: OnPageBeginEvent): void => {
         this.clearPendingError();
         this.tab.navigationVersion++;
+        this.tab.adReportReady = false;
         this.tab.adsBlocked = 0;
         this.tab.adsHidden = 0;
         if (isWebAddress(event.url)) {
@@ -500,6 +501,7 @@ export struct WebPane {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
           this.clearPendingError();
+          this.tab.adReportReady = true;
           this.tab.progress = 100;
           this.tab.address = event.url;
           try {

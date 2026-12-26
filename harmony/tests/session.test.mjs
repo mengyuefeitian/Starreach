@@ -127,6 +127,17 @@ test('the browser asks before it opens a tab for an extension, and a blank one s
   assert.match(open, /if \(active\) \{\s*this\.activate\(tab\);/)
 })
 
+test('a page opened by an extension ends above the floating toolbar until the user goes elsewhere', () => {
+  const read = name => readFileSync(new URL('../entry/src/main/ets/' + name, import.meta.url), 'utf8')
+  const browser = read('components/Browser.ets')
+  assert.match(read('model/BrowserData.ets'), /aboveToolbar: boolean = false;/)
+  assert.match(browser.split('private openExtensionTab(')[1].split('\n  }\n')[0], /tab\.aboveToolbar = address !== '';/)
+  assert.match(browser, /tab\.address = address;\s*tab\.aboveToolbar = false;/)
+  const inset = browser.split('private toolbarInset(tab: BrowserTab): number {')[1].split('\n  }\n')[0]
+  assert.match(inset, /tab\.aboveToolbar && this\.floatingToolbar && !this\.wide && !this\.keyboardVisible && this\.fullscreenTab === 0/)
+  assert.match(browser, /\.padding\(\{ bottom: this\.toolbarInset\(tab\) \}\)/)
+})
+
 test('reopening an old tab moves it to the top and protects it during age-based eviction', async () => {
   const { newestFirst, retainRecentTabs, nextTabActivation } = await session()
   const pages = Array.from({ length: 51 }, (_, i) => ({

@@ -34,6 +34,10 @@ export class BrowserTab {
   adsBlocked: number = 0;
   adsHidden: number = 0;
   adFilterActive: boolean = false;
+  // 系统在网页加载结束时才报告拦截数
+  adReportReady: boolean = false;
+  // 扩展打开的网页（例如引导页）常把按钮放在最底部，要停在悬浮工具栏上面
+  aboveToolbar: boolean = false;
   canBack: boolean = false;
   canForward: boolean = false;
   openedFromHome: boolean = false;

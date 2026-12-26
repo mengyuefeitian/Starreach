@@ -59,10 +59,18 @@ test('the download address carries the id', async () => {
 test('the catalog lists the three verified extensions', async () => {
   const { catalog } = await load('StoreSource')
   assert.deepEqual(catalog(), [
-    { id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '可以翻译网页，暂不能修改设置' },
+    { id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '可翻译网页、修改常用设置' },
     { id: OTHER, name: 'Dark Reader', summary: '为网站启用暗色模式', support: '暂不可运行' },
     { id: 'cimighlppcgcoapaliogpjjdehbnofhn', name: 'uBlock Origin Lite', summary: '拦截广告和跟踪器', support: '暂不可运行' },
   ])
+})
+
+test('turning an extension on in incognito tabs shows what happens to their addresses, as long as it is on', async () => {
+  const { incognitoLines } = await load('Manifest')
+  assert.deepEqual(incognitoLines({ ...info('1.0'), hasPageScripts: true }), ['此扩展可能会保存无痕标签里打开的网址，网页也可能读到'])
+  assert.deepEqual(incognitoLines(info('1.0')), [])
+  const center = source('components/extensions/ExtensionCenter.ets')
+  assert.match(center, /if \(item\.incognito && incognitoLines\(item\.info\)\.length > 0\) \{\s*Text\(incognitoLines\(item\.info\)\.join/)
 })
 
 test('a new extension waits for the user before it is installed', async () => {

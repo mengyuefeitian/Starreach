@@ -108,6 +108,11 @@ export function totalAdBlocks(totals: AdBlockTotals): number {
     safeCount(totals.custom);
 }
 
+// 网站信息面板里的一行。isReady 为 false 时网页还在加载，系统还没有报告过拦截数
+export function adBlockSummary(blocked: number, hidden: number, isReady: boolean): string {
+  return (blocked === 0 && !isReady ? '正在统计拦截数' : '拦截 ' + blocked + ' 条资源') + ' · 隐藏 ' + hidden + ' 个广告位';
+}
+
 export function siteAdBlockTotal(site: AdSiteCount): number {
   return safeCount(site.requests) +
     safeCount(site.slots) +
