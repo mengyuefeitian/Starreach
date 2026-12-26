@@ -8,14 +8,14 @@ export interface CatalogEntry {
 
 const NOT_RUNNABLE = '暂不可运行'
 
-function entry(id: string, name: string, summary: string): CatalogEntry {
-  const item: CatalogEntry = { id: id, name: name, summary: summary, support: NOT_RUNNABLE }
+function entry(id: string, name: string, summary: string, support: string = NOT_RUNNABLE): CatalogEntry {
+  const item: CatalogEntry = { id: id, name: name, summary: summary, support: support }
   return item
 }
 
 export function catalog(): CatalogEntry[] {
   return [
-    entry('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译', '双语对照网页翻译'),
+    entry('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译', '双语对照网页翻译', '可以翻译网页，暂不能修改设置'),
     entry('ifoakfbpdcdoeenechcleahebpibofpc', 'Dark Reader', '为网站启用暗色模式'),
     entry('cimighlppcgcoapaliogpjjdehbnofhn', 'uBlock Origin Lite', '拦截广告和跟踪器')
   ]

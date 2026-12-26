@@ -11,9 +11,9 @@ const A = 'a'.repeat(32)
 const B = 'bp'.repeat(16)
 const info = extra => ({
   name: 'x', description: '', version: '1.0', icon: 'i/128.png',
-  permissions: ['tabs'], hosts: ['https://a.com/*'], minimumChrome: 0, ...extra
+  permissions: ['tabs'], hosts: ['https://a.com/*'], minimumChrome: 0, hasPageScripts: true, ...extra
 })
-const entry = extra => ({ id: A, info: info(), enabled: true, incognito: false, ...extra })
+const entry = extra => ({ id: A, info: info(), enabled: true, incognito: false, riskAccepted: false, ...extra })
 const freeze = value => {
   if (typeof value === 'object' && value !== null) {
     Object.values(value).forEach(freeze)
@@ -78,6 +78,10 @@ test('a list in the format of 1.11.17 still loads', async () => {
   assert.deepEqual(list[0].info.hosts, ['<all_urls>'])
   assert.equal(list[0].enabled, true)
   assert.equal(list[0].incognito, false)
+  // 没看过风险说明，不能当作已经同意
+  assert.equal(list[0].riskAccepted, false)
+  const { canRun, needsConsent } = await load()
+  assert.deepEqual([needsConsent(list[0]), canRun(list[0])], [true, false])
 })
 
 test('missing switches read as off', async () => {
@@ -173,4 +177,20 @@ test('an unreadable registry is not mistaken for an empty one', () => {
   assert.match(store, /return this\.readable\(\) \?\? \[\];/)
   const installer = readFileSync(new URL('./ExtensionInstaller.ets', source), 'utf8')
   assert.match(installer, /this\.store\.write\(without\(list, id\), id\)/)
+})
+
+test('an extension that runs in pages waits for the user to accept the risk', async () => {
+  const { canRun, needsConsent, withSwitch, upsert, parseRegistry } = await load()
+  const list = freeze([entry()])
+  assert.equal(canRun(list[0]), false)
+  const accepted = withSwitch(list, A, 'riskAccepted', true)
+  assert.equal(canRun(accepted[0]), true)
+  // 更新和保存都不会丢掉
+  assert.equal(upsert(accepted, A, info({ version: '2.0' }))[0].riskAccepted, true)
+  assert.deepEqual(parseRegistry(JSON.stringify(accepted)), accepted)
+  assert.equal(canRun(withSwitch(accepted, A, 'enabled', false)[0]), false)
+  // 没有网页脚本的不用问；更新后有了就要问
+  const quiet = [entry({ info: info({ hasPageScripts: false }) })]
+  assert.deepEqual([needsConsent(quiet[0]), canRun(quiet[0])], [false, true])
+  assert.equal(canRun(upsert(quiet, A, info())[0]), false)
 })

@@ -1,0 +1,368 @@
+// 标签页里的扩展：给每个网页组件准备注入脚本、桥和资源服务，并把标签页的变化告诉扩展。
+// 没有可以运行的扩展时，网页组件得到空的脚本列表，不注册桥，也不提供扩展地址。
+//
+// 注入内容、桥和资源服务的变化，对已经打开的网页都要刷新后才生效；会话在停用时立即结束。
+import { common } from '@kit.AbilityKit';
+import { taskpool, util } from '@kit.ArkTS';
+import { webview } from '@kit.ArkWeb';
+import { i18n } from '@kit.LocalizationKit';
+import { EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
+import { buildInjection, modulePrologue } from './Injection';
+import { matchesPattern } from './MatchPattern';
+import { TabInfo } from './Messaging';
+import { TabsWork } from './NativeHandlers';
+import { logFailure } from './PackagePlatform';
+import { moduleScriptsTask } from './PackageTasksPlatform';
+import { PagePackage, readPageManifest, readPagePackage } from './PagePackagePlatform';
+import { InstalledExtension } from './Registry';
+import { ExpectedPage, ModuleUrls } from './Resources';
+import { createModuleUrls, serveExtension } from './SchemePlatform';
+import { TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
+
+const MODULES_KEY = 'modules:';
+
+export type ShowScripts = (scripts: ScriptItem[]) => void;
+
+// 界面上的标签页
+export interface TabSource {
+  states: () => TabState[];
+  // 返回新标签页的编号。地址为 http、https，或为空
+  open: (url: string, active: boolean) => number;
+}
+
+export interface TabViewsWork {
+  context: common.UIAbilityContext;
+  sessions: Sessions;
+  // 垫片的内容
+  shim: () => string;
+  // 注册给网页的对象，方法见 Bridge.ets
+  bridge: (webId: string, controller: webview.WebviewController) => object;
+  // 可以运行、没有在更新的扩展
+  runnable: () => InstalledExtension[];
+  emit: (id: string, event: string, data: string) => void;
+  saved: (key: string) => string;
+  save: (key: string, value: string) => void;
+}
+
+interface Injected {
+  from: PagePackage;
+  item: ScriptItem;
+}
+
+interface TabView {
+  webId: string;
+  tabId: number;
+  incognito: boolean;
+  show: ShowScripts;
+  injected: Injected[];
+  modules: ModuleUrls;
+  controller: webview.WebviewController | undefined;
+  // 桥在网页组件上；资源服务装上后不再去掉，停用的扩展由它自己拒绝
+  hasBridge: boolean;
+  isServing: boolean;
+}
+
+interface SavedModules {
+  version: string;
+  paths: string[];
+}
+
+function newWebId(): string {
+  return 'tab:' + util.generateRandomUUID(false);
+}
+
+export class TabViews implements TabsWork {
+  readonly matches: (pattern: string, url: string) => boolean = matchesPattern;
+  private readonly work: TabViewsWork;
+  private views: TabView[] = [];
+  private packages: PagePackage[] = [];
+  // 正在检查模块，或读不出来的扩展。文件替换后重新开始
+  private skipped: Map<string, string> = new Map();
+  private source: TabSource | undefined = undefined;
+  private known: TabState[] | undefined = undefined;
+  private readonly accesses: Map<string, TabAccess> = new Map();
+
+  constructor(work: TabViewsWork) {
+    this.work = work;
+  }
+
+  // ---- 网页组件 ----
+  // 组件建立时调用。show 在返回之前就可能被调用，脚本从下一次加载网页开始生效
+  add(tabId: number, incognito: boolean, show: ShowScripts): TabView {
+    const view: TabView = {
+      webId: newWebId(), tabId: tabId, incognito: incognito, show: show, injected: [], modules: createModuleUrls(),
+      controller: undefined, hasBridge: false, isServing: false
+    };
+    this.work.sessions.addWeb(view.webId, tabId, incognito);
+    this.views = this.views.concat([view]);
+    this.refresh();
+    return view;
+  }
+
+  // 在 onControllerAttached 里、加载网页之前调用
+  attach(view: TabView, controller: webview.WebviewController): void {
+    if (view.controller !== controller) {
+      view.controller = controller;
+      view.hasBridge = false;
+      view.isServing = false;
+    }
+    this.serve(view);
+  }
+
+  // 渲染进程退出后，同一个组件也可能重新加载
+  restart(view: TabView): void {
+    if (this.views.indexOf(view) >= 0) {
+      this.work.sessions.addWeb(view.webId, view.tabId, view.incognito);
+      view.injected = [];
+      this.inject(view);
+    }
+  }
+
+  remove(view: TabView): void {
+    this.views = this.views.filter((item: TabView): boolean => item !== view);
+    this.work.sessions.closeWeb(view.webId);
+  }
+
+  // 登记表变了，或文件替换之前和之后
+  refresh(): void {
+    const runnable = this.work.runnable();
+    const isCurrent = (item: PagePackage): boolean => runnable.some((one: InstalledExtension): boolean =>
+      one.id === item.id && one.info.version === item.version);
+    this.packages.filter((item: PagePackage): boolean => !isCurrent(item))
+      .forEach((item: PagePackage): void => this.work.sessions.closeExtension(item.id));
+    this.packages = this.packages.filter(isCurrent);
+    this.skipped.forEach((version: string, id: string): void => {
+      if (!runnable.some((one: InstalledExtension): boolean => one.id === id && one.info.version === version)) {
+        this.skipped.delete(id);
+      }
+    });
+    this.accesses.clear();
+    if (this.views.length > 0) {
+      runnable.forEach((item: InstalledExtension): void => this.load(item));
+    }
+    this.views.forEach((view: TabView): void => this.inject(view));
+  }
+
+  // 握手时的内容，没有时返回 undefined
+  startText(id: string): string | undefined {
+    return this.packages.find((item: PagePackage): boolean => item.id === id)?.start;
+  }
+
+  // 只有 isModuleScript 认出的脚本才发，其余的返回空
+  moduleUrl(session: Session, path: string): string {
+    const view = this.views.find((item: TabView): boolean => item.webId === session.webId);
+    const known = this.packages.find((item: PagePackage): boolean => item.id === session.extensionId);
+    return view === undefined || known === undefined || known.modules.indexOf(path) < 0 ? '' :
+      view.modules.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword), session.url);
+  }
+
+  // 扩展已删除，或文件已替换
+  forget(id: string): void {
+    this.work.save(MODULES_KEY + id, '');
+  }
+
+  private load(item: InstalledExtension): void {
+    if (this.skipped.has(item.id) || this.packages.some((known: PagePackage): boolean => known.id === item.id)) {
+      return;
+    }
+    const modules = this.savedModules(item);
+    if (modules === undefined) {
+      this.skipped.set(item.id, item.info.version);
+      void this.findModules(item);
+      return;
+    }
+    try {
+      this.packages = this.packages.concat([readPagePackage(item.id, item.info.version, this.folder(item.id),
+        i18n.System.getPreferredLanguageList(), modules)]);
+    } catch (error) {
+      this.skipped.set(item.id, item.info.version);
+      logFailure('reading the page scripts of an extension', error as Error);
+    }
+  }
+
+  private async findModules(item: InstalledExtension): Promise<void> {
+    try {
+      const paths = await taskpool.execute(moduleScriptsTask, this.folder(item.id)) as string[];
+      // 期间更新、停用过的话，skipped 里已经不是这一次
+      if (this.skipped.get(item.id) === item.info.version) {
+        const saved: SavedModules = { version: item.info.version, paths: paths };
+        this.work.save(MODULES_KEY + item.id, JSON.stringify(saved));
+        this.skipped.delete(item.id);
+        this.refresh();
+      }
+    } catch (error) {
+      logFailure('checking the modules of an extension', error as Error);
+    }
+  }
+
+  private savedModules(item: InstalledExtension): string[] | undefined {
+    try {
+      const saved = JSON.parse(this.work.saved(MODULES_KEY + item.id)) as SavedModules;
+      return saved.version === item.info.version && Array.isArray(saved.paths) ? saved.paths : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private folder(id: string): string {
+    return this.work.context.filesDir + '/extensions/' + id;
+  }
+
+  // 没有变化的扩展保留原来的密钥和脚本，不重新登记
+  private inject(view: TabView): void {
+    const allowed = this.work.runnable().filter((item: InstalledExtension): boolean => !view.incognito || item.incognito);
+    const wanted = this.packages.filter((item: PagePackage): boolean => item.sources.length > 0 &&
+      allowed.some((one: InstalledExtension): boolean => one.id === item.id));
+    const next: Injected[] = [];
+    for (const item of wanted) {
+      const before = view.injected.find((one: Injected): boolean => one.from === item);
+      const made: Injected = before ?? { from: item, item: this.script(view, item) };
+      next.push(made);
+    }
+    const isSame = next.length === view.injected.length &&
+      next.every((one: Injected, at: number): boolean => one === view.injected[at]);
+    if (!isSame) {
+      view.injected = next;
+      view.show(next.map((one: Injected): ScriptItem => one.item));
+    }
+    this.serve(view);
+  }
+
+  private script(view: TabView, item: PagePackage): ScriptItem {
+    const made: ScriptItem = {
+      script: buildInjection(item.sources, this.work.shim(), this.work.sessions.grant(view.webId, item.id)),
+      scriptRules: ['*']
+    };
+    return made;
+  }
+
+  private serve(view: TabView): void {
+    const isNeeded = view.injected.length > 0;
+    if (view.controller === undefined) {
+      return;
+    }
+    try {
+      if (isNeeded && !view.hasBridge) {
+        view.controller.registerJavaScriptProxy(this.work.bridge(view.webId, view.controller), EXTENSION_BRIDGE,
+          ['open', 'moduleUrl', 'call']);
+        view.hasBridge = true;
+      } else if (!isNeeded && view.hasBridge) {
+        view.controller.deleteJavaScriptRegister(EXTENSION_BRIDGE);
+        view.hasBridge = false;
+      }
+      if (isNeeded && !view.isServing) {
+        // 标签页里不打开扩展自己的页面，所以不登记 id，也不会声明 pages
+        serveExtension(view.controller, { context: this.work.context, pages: new ExpectedPage(), modules: view.modules });
+        view.isServing = true;
+      }
+    } catch (error) {
+      logFailure('connecting a tab to the extensions', error as Error);
+    }
+  }
+
+  // ---- 标签页接口 ----
+  // 界面出现时调用
+  use(source: TabSource): void {
+    this.source = source;
+    this.known = undefined;
+  }
+
+  // 新界面可能先于旧界面销毁出现，只去掉自己
+  drop(source: TabSource): void {
+    if (this.source === source) {
+      this.source = undefined;
+      this.known = undefined;
+    }
+  }
+
+  // 标签页的任何变化。加载进度变化时也会调用，没有扩展时马上返回
+  tabsChanged(): void {
+    const runnable = this.work.runnable();
+    if (this.source === undefined || runnable.length === 0) {
+      this.known = undefined;
+      return;
+    }
+    const before = this.known;
+    const after = this.source.states();
+    this.known = after;
+    if (before === undefined) {
+      return;
+    }
+    for (const item of runnable) {
+      const access = this.access(item);
+      for (const event of tabEvents(visibleTabs(before, access, matchesPattern), visibleTabs(after, access, matchesPattern))) {
+        this.work.emit(item.id, event.name, event.data);
+      }
+    }
+  }
+
+  list(id: string): TabInfo[] {
+    const item = this.work.runnable().find((one: InstalledExtension): boolean => one.id === id);
+    return item === undefined || this.source === undefined ? [] :
+      visibleTabs(this.source.states(), this.access(item), matchesPattern);
+  }
+
+  tab(id: string, tabId: number): TabInfo | undefined {
+    return this.list(id).find((item: TabInfo): boolean => item.id === tabId);
+  }
+
+  async create(id: string, url: string, active: boolean): Promise<TabInfo> {
+    if (this.source === undefined || (url !== '' && !/^https?:\/\//i.test(url))) {
+      // 扩展自己的页面在第 3 步支持
+      throw new Error('This address cannot be opened.');
+    }
+    const tabId = this.source.open(url, active);
+    const found = this.tab(id, tabId);
+    const plain: TabInfo = { id: tabId, active: active };
+    return found ?? plain;
+  }
+
+  private access(item: InstalledExtension): TabAccess {
+    const known = this.accesses.get(item.id);
+    if (known !== undefined) {
+      return known;
+    }
+    let manifest = '';
+    try {
+      manifest = readPageManifest(this.folder(item.id));
+    } catch (error) {
+      logFailure('reading the manifest of an extension', error as Error);
+    }
+    const access = tabAccess(manifest, item.incognito);
+    this.accesses.set(item.id, access);
+    return access;
+  }
+}
+
+/** 一个标签页网页组件。只在调试版里建立。 */
+export class ExtensionTab {
+  private readonly views: TabViews;
+  private readonly sessions: Sessions;
+  private readonly view: TabView;
+
+  constructor(views: TabViews, sessions: Sessions, tabId: number, incognito: boolean, show: ShowScripts) {
+    this.views = views;
+    this.sessions = sessions;
+    this.view = views.add(tabId, incognito, show);
+  }
+
+  attached(controller: webview.WebviewController): void {
+    this.views.attach(this.view, controller);
+  }
+
+  starting(url: string): void {
+    this.sessions.starting(this.view.webId, url);
+  }
+
+  navigated(url: string): void {
+    this.sessions.navigated(this.view.webId, url, false);
+  }
+
+  rendererExited(): void {
+    this.views.restart(this.view);
+  }
+
+  closed(): void {
+    this.views.remove(this.view);
+  }
+}

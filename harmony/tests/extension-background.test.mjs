@@ -628,16 +628,36 @@ const cache = {}
 // 交给资源服务的设置
 const served = []
 function platform(name, deps) {
-  const code = stripTypeScriptTypes(source('model/extensions/' + name))
+  const code = stripTypeScriptTypes(source('model/extensions/' + name)).replace(/^@Concurrent$/gm, '')
     .replace(/^import \{([^}]*)\} from '([^']+)';?$/gm, (all, names, from) => `const {${names}} = deps[${JSON.stringify(from)}];`)
   const names = [...code.matchAll(/^export (?:async )?(?:class|function|const) (\w+)/gm)].map(found => found[1])
   return new Function('deps', 'setTimeout', code.replace(/^export /gm, '') + `\nreturn { ${names.join(', ')} }`)(deps, (run, ms) => setTimeout(run, ms).unref())
 }
 
-async function app(list = [item()]) {
+// 已安装扩展的文件：绝对路径 → 内容。目录由文件路径得出
+const diskOf = files => {
+  const isDirectory = path => Object.keys(files).some(name => name.startsWith(path + '/'))
+  return { fileIo: {
+    lstatSync: path => {
+      if (files[path] === undefined && !isDirectory(path)) throw new Error('missing ' + path)
+      return { isDirectory: () => files[path] === undefined, isFile: () => files[path] !== undefined, size: files[path]?.length ?? 0 }
+    },
+    readTextSync: path => files[path],
+    listFileSync: path => [...new Set(Object.keys(files).filter(name => name.startsWith(path + '/')).map(name => name.slice(path.length + 1).split('/')[0]))]
+  } }
+}
+const PAGE_MANIFEST = { manifest_version: 3, name: 'x', version: '1.0', background: { service_worker: 'bg.js' }, permissions: ['tabs'],
+  content_scripts: [{ matches: ['<all_urls>'], js: ['page.js'] }],
+  web_accessible_resources: [{ resources: ['m.js', 'plain.js'], matches: ['<all_urls>'] }] }
+const packaged = (id = A, manifest = PAGE_MANIFEST) => ({
+  [`/f/extensions/${id}/manifest.json`]: JSON.stringify(manifest), [`/f/extensions/${id}/page.js`]: 'PAGE ' + id,
+  [`/f/extensions/${id}/m.js`]: 'export const a = 1', [`/f/extensions/${id}/plain.js`]: 'var a = 1'
+})
+
+async function app(list = [item()], files = {}) {
   const pure = {}
   for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
-    'Registry', 'ShimData', 'InstallQueue']) pure['./' + name] = await (cache[name] ??= loadFile(name))
+    'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
     ...pure, '@kit.AbilityKit': {},
@@ -652,15 +672,26 @@ async function app(list = [item()]) {
     deleteSync: key => state.saved.delete(key), flush: async () => {} }
   let count = 0
   const manifest = JSON.stringify({ manifest_version: 3, name: 'x', version: '1.0', background: { service_worker: 'bg.js' } })
+  const util = { generateRandomUUID: () => String(++count).padStart(32, '0'), TextDecoder: { create: () => ({ decodeToString: () => '(key => 0)' }) } }
+  const i18n = { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } }
+  const schemes = { createModuleUrls: () => new pure['./Resources'].ModuleUrls(util.generateRandomUUID), serveExtension: (controller, given) => served.push(given),
+    readManifestText: async () => manifest, readPackaged: async () => '' }
+  const packages = platform('PagePackagePlatform', { ...pure, '@kit.CoreFileKit': diskOf(files) })
+  const views = platform('TabViewsPlatform', {
+    ...pure, '@kit.AbilityKit': {}, '@kit.ArkWeb': {}, '@kit.LocalizationKit': { i18n },
+    '@kit.ArkTS': { util, taskpool: { execute: async (run, folder) => { await state.scan; return run(folder) } } },
+    './PackagePlatform': { logFailure: () => {} }, './SchemePlatform': schemes, './PagePackagePlatform': packages,
+    './PackageTasksPlatform': { moduleScriptsTask: packages.moduleScripts }
+  })
   const { ExtensionRuntime } = platform('ExtensionRuntimePlatform', {
-    ...pure, './SharedQueuePlatform': shared, '@kit.AbilityKit': {},
-    '@kit.ArkTS': { util: { generateRandomUUID: () => String(++count).padStart(32, '0'), TextDecoder: { create: () => ({ decodeToString: () => 'x' }) } } },
+    ...pure, './TabViewsPlatform': views, './SharedQueuePlatform': shared, '@kit.AbilityKit': {},
+    '@kit.ArkTS': { util },
     '@kit.ArkWeb': {}, '@kit.ArkData': { preferences: { getPreferencesSync: () => kept } },
-    '@kit.LocalizationKit': { i18n: { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } } },
+    '@kit.LocalizationKit': { i18n },
     './ExtensionStoragePlatform': { connectStorageEvents: () => {}, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
     './PackagePlatform': { logFailure: () => {} },
     './FetchPlatform': { ExtensionNetwork: class { proxy = { closed: token => state.closed.push(token) }; forget = id => state.forgotten.push(id) } },
-    './SchemePlatform': { createModuleUrls: () => ({}), serveExtension: (controller, given) => served.push(given), readManifestText: async () => manifest, readPackaged: async () => '' }
+    './SchemePlatform': schemes
   })
   const context = { filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } }
   const queue = shared.sharedExtensions(context).queue
@@ -760,11 +791,13 @@ test('alarms are dropped by a deletion or a finished update, kept by switching o
 // 真正的 SchemePlatform，只有系统接口是假的。ask 发出一个请求，得到状态码和内容
 async function serving(id) {
   const pure = await loadFile('Resources')
+  const registry = await loadFile('Registry')
   let started
+  const state = { manifest: '{}' }
   const scheme = platform('SchemePlatform', {
-    './Resources': pure, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
+    './Resources': pure, './Registry': registry, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
     './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
-    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: () => '{}' }) },
+    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: () => state.manifest }) },
       TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
     '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
       WebSchemeHandler: class { onRequestStart(run) { started = run } },
@@ -776,8 +809,10 @@ async function serving(id) {
       open: async () => ({ fd: 1 }), stat: async () => ({ size: 2 }), read: async (fd, bytes) => bytes.byteLength === 2 ? 2 : 0, close: async () => {} } }
   })
   const pages = new pure.ExpectedPage()
+  let number = 0
+  served.scheme = { modules: new pure.ModuleUrls(() => String(++number).padStart(32, '0')) }
   scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
-    context: { filesDir: '/f' }, pages, modules: {}, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
+    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
   })
   const ask = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
     const got = { status: 0, text: '' }
@@ -789,7 +824,7 @@ async function serving(id) {
       didFinish: () => resolve(got), didFail: () => reject(new Error('failed'))
     })
   })
-  return { pages, ask, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+  return { state, pages, ask, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
 }
 
 test('a page gets its shim although its first requests arrive before the browser knows its address', async () => {
@@ -1069,7 +1104,7 @@ test('the platform side stops an extension before its files change and only runs
   assert.match(shared, /remove: [^\n]*this\.paused\(id/)
   const browser = source('components/Browser')
   assert.equal(browser.match(/ExtensionBackground\(/g).length, 1)
-  assert.match(browser, /if \(BuildProfile\.DEBUG\) \{\s*(\/\/[^\n]*\s*)*ExtensionBackground\(\)/)
+  assert.match(browser, /if \(BuildProfile\.DEBUG\) \{\s*(\/\/[^\n]*\s*)*ExtensionBackground\(\{/)
 })
 
 test('stopping an extension cancels its proxied requests and forgets its permissions', async () => {
@@ -1085,4 +1120,217 @@ test('stopping an extension cancels its proxied requests and forgets its permiss
   runtime.changed()
   assert.deepEqual([state.closed, state.forgotten], [[token], [A]])
   runtime.end(shown.show)
+})
+
+// ---- 标签页 ----
+const risky = (id = A, extra = {}) => ({ ...item(id), info: { ...info('1.0'), hasPageScripts: true }, riskAccepted: true, ...extra })
+const PAGE = 'https://page.test/'
+// 已经检查过模块的扩展，与重新打开应用时相同
+async function browsing(list, files, checked = [A, B]) {
+  const made = await app(list, files)
+  for (const id of checked) made.state.saved.set('modules:' + id, JSON.stringify({ version: '1.0', paths: ['m.js'] }))
+  made.tab = (tabId = 7, incognito = false) => {
+    const pane = { scripts: [], names: [] }
+    pane.view = made.runtime.openTab(tabId, incognito, scripts => { pane.scripts = scripts })
+    pane.controller = { registerJavaScriptProxy: (object, name) => { pane.names.push(name); pane.bridge = object },
+      deleteJavaScriptRegister: name => { pane.names = pane.names.filter(one => one !== name) },
+      getLastJavascriptProxyCallingFrameUrl: () => PAGE }
+    pane.key = (at = 0) => pane.scripts[at].script.match(/\}\)\("(\w+)",\[/)[1]
+    pane.open = key => {
+      pane.pushed = []
+      const text = pane.bridge.open(key ?? pane.key(), (head, data) => { pane.pushed.push([JSON.parse(head), data]) })
+      const cut = text.indexOf('\n')
+      return text === '' ? undefined : { ...JSON.parse(text.slice(0, cut)), start: JSON.parse(text.slice(cut + 1)) }
+    }
+    return pane
+  }
+  return made
+}
+
+test('a restored tab gets its scripts and its start data before any background has started', async () => {
+  const { tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  assert.equal(pane.scripts.length, 1)
+  assert.match(pane.scripts[0].script, new RegExp('PAGE ' + A))
+  pane.view.attached(pane.controller)
+  assert.deepEqual(pane.names, ['starreachExtension'])
+  pane.view.starting(PAGE)
+  const opened = pane.open()
+  pane.view.navigated(PAGE)
+  assert.deepEqual(opened.start.modules, ['m.js'])
+  // 握手早于跳转通知，会话仍然有效
+  const address = pane.bridge.moduleUrl(opened.token, 'm.js')
+  assert.match(address, new RegExp('^starreach-extension://' + A + '/m.js[?]starreach-module='))
+  assert.equal(pane.bridge.moduleUrl(opened.token, 'plain.js'), '')
+  assert.equal(served.at(-1).id, undefined)
+})
+
+test('a message sent before the backgrounds start waits for them', async () => {
+  const { runtime, tab, view } = await browsing([risky()], packaged())
+  const pane = tab(), shown = view()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  const { token } = pane.open()
+  let answer
+  pane.bridge.call(token, 'runtime.sendMessage', '{}', '1').then(text => { answer = text })
+  await calm()
+  assert.equal(answer, undefined)
+  await runtime.begin(shown.show)
+  await calm()
+  // 后台已经在启动，仍在等它的监听
+  assert.equal(answer, undefined)
+  const [page] = shown.pages
+  const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+  const session = runtime.sessions.open(key, page.webId, page.address)
+  const pushed = []
+  runtime.router.join(session, head => { pushed.push(JSON.parse(head)) })
+  runtime.router.listen(session, 'runtime.onMessage', true)
+  await runtime.bridge.call(page.webId, page.address, session.token, 'page.ready', '{}', '')
+  await calm()
+  assert.deepEqual(pushed.map(head => head.type), ['message'])
+  assert.deepEqual([pushed[0].sender.frameId, pushed[0].sender.tab.id], [0, 7])
+  runtime.end(shown.show)
+})
+
+test('nothing reaches a tab without an extension that may run', async () => {
+  for (const list of [[], [risky(A, { enabled: false })], [risky(A, { riskAccepted: false })]]) {
+    const { tab } = await browsing(list, packaged())
+    const pane = tab()
+    pane.view.attached(pane.controller)
+    assert.deepEqual([pane.scripts, pane.names], [[], []])
+  }
+  const { runtime, view } = await browsing([risky(A, { riskAccepted: false })], packaged())
+  const shown = view()
+  await runtime.begin(shown.show)
+  await calm()
+  assert.deepEqual(shown.pages, [])
+  runtime.end(shown.show)
+})
+
+test('switching reaches open tabs: accepted ones connect, disabled ones lose scripts, key and session', async () => {
+  const { queue, tab } = await browsing([risky(A, { riskAccepted: false })], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  queue.setSwitch(A, 'riskAccepted', true)
+  assert.deepEqual([pane.scripts.length, pane.names.length], [1, 1])
+  const key = pane.key()
+  const { token } = pane.open()
+  queue.setSwitch(A, 'enabled', false)
+  assert.deepEqual([pane.scripts, pane.names], [[], []])
+  assert.equal(pane.open(key), undefined)
+  assert.match(await pane.bridge.call(token, 'storage.get', '{}', ''), /"code":"session"/)
+  queue.setSwitch(A, 'enabled', true)
+  assert.notEqual(pane.key(), key)
+  assert.equal(pane.names.length, 1)
+})
+
+test('an unrelated change keeps the scripts and keys of an open tab', async () => {
+  const { queue, tab } = await browsing([risky(), risky(B)], { ...packaged(), ...packaged(B) })
+  const pane = tab()
+  const [first] = pane.scripts
+  queue.setSwitch(B, 'enabled', false)
+  assert.equal(pane.scripts.length, 1)
+  assert.equal(pane.scripts[0], first)
+})
+
+test('incognito tabs take only the extensions that are on there', async () => {
+  const { queue, tab } = await browsing([risky(), risky(B, { incognito: true })], { ...packaged(), ...packaged(B) })
+  const pane = tab(8, true)
+  assert.equal(pane.scripts.length, 1)
+  assert.match(pane.scripts[0].script, new RegExp('PAGE ' + B))
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  const { token } = pane.open()
+  queue.setSwitch(B, 'incognito', false)
+  assert.deepEqual(pane.scripts, [])
+  assert.match(await pane.bridge.call(token, 'storage.get', '{}', ''), /"code":"session"/)
+})
+
+test('an update withdraws the old scripts before its files change and checks the modules again', async () => {
+  const files = packaged()
+  const { queue, state, tab } = await browsing([risky()], files)
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  let during
+  state.step = async () => {
+    during = pane.scripts.length
+    files[`/f/extensions/${A}/page.js`] = 'NEW'
+    state.list = [{ ...risky(), info: { ...risky().info, version: '2.0' } }]
+    return true
+  }
+  await queue.start(A)
+  assert.equal(during, 0)
+  await calm()
+  assert.match(pane.scripts[0].script, /NEW/)
+  assert.deepEqual(JSON.parse(state.saved.get('modules:' + A)), { version: '2.0', paths: ['m.js'] })
+})
+
+test('a first check of the modules that ends after switching off injects nothing', async () => {
+  const { queue, state, tab } = await browsing([risky()], packaged(), [])
+  let done
+  state.scan = new Promise(resolve => { done = resolve })
+  const pane = tab()
+  assert.deepEqual(pane.scripts, [])
+  queue.setSwitch(A, 'enabled', false)
+  done()
+  await calm()
+  assert.deepEqual(pane.scripts, [])
+  assert.equal(state.saved.get('modules:' + A), undefined)
+})
+
+test('a crashed renderer gets new keys, a closed tab leaves no session', async () => {
+  const { runtime, tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  const key = pane.key()
+  pane.view.rendererExited()
+  assert.notEqual(pane.key(), key)
+  assert.equal(pane.open(key), undefined)
+  assert.notEqual(pane.open(), undefined)
+  pane.view.closed()
+  assert.equal(pane.open(), undefined)
+  assert.equal(runtime.tabs.views.length, 0)
+})
+
+test('extensions see, open and follow tabs within their permissions', async () => {
+  const { runtime, tab } = await browsing([risky()], packaged())
+  tab()
+  const states = [{ id: 7, active: true, incognito: false, loading: false, url: PAGE, title: 'P' },
+    { id: 8, active: false, incognito: true, loading: false, url: 'https://secret.test/', title: 'S' }]
+  const opened = []
+  const source = { states: () => states.slice(), open: (url, active) => { opened.push([url, active]); return 9 } }
+  assert.deepEqual(runtime.tabs.list(A), [])
+  runtime.tabs.use(source)
+  assert.deepEqual(runtime.tabs.list(A).map(one => [one.id, one.url]), [[7, PAGE]])
+  assert.deepEqual(runtime.tabs.list(B), [])
+  assert.deepEqual(await runtime.tabs.create(A, 'https://new.test/', true), { id: 9, active: true })
+  await assert.rejects(runtime.tabs.create(A, at('options.html'), true))
+  assert.deepEqual(opened, [['https://new.test/', true]])
+  const events = []
+  runtime.router.emit = (...given) => { events.push(given) }
+  runtime.tabs.tabsChanged()
+  states[0] = { ...states[0], title: 'Q' }
+  states[1] = { ...states[1], title: 'hidden' }
+  runtime.tabs.tabsChanged()
+  assert.deepEqual(events.map(([id, name, data]) => [id, name, JSON.parse(data)[1]]), [[A, 'tabs.onUpdated', { title: 'Q' }]])
+})
+
+test('a module asked for before the browser knows the page is judged by the page that got its address', async () => {
+  const { ask, state } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  const url = served.scheme.modules.issue(A, 'm.js', 'PROLOGUE', PAGE)
+  assert.equal((await ask(url, { type: 13 })).status, 403)
+  const got = await ask(url, { site: 'cross-site' })
+  assert.equal(got.status, 200)
+  assert.match(got.text, /^PROLOGUE/)
+  assert.equal((await ask(url, { site: 'cross-site' })).status, 403)
+  assert.equal((await ask(at('m.js'), { site: 'cross-site' })).status, 403)
+})
+
+test('the web component is only changed in debug builds', () => {
+  const pane = source('components/WebPane')
+  assert.match(pane, /if \(BuildProfile\.DEBUG\) \{[^}]*extensionRuntime\(/)
+  assert.equal(pane.match(/extensionRuntime\(/g).length, 1)
+  assert.match(pane, /if \(event\.isMainFrame && !event\.isSameDocument\) \{\s*this\.extensions\?\.navigated/)
 })

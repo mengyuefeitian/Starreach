@@ -8,10 +8,13 @@
 // 网页有敌意，而且握手之后随时会改写内置函数，所以：
 // - 只用开头保存的函数和语法本身，不调用原型上的方法，不用 for...of、数组解构和展开；内部的表都没有原型。
 // - 密钥和令牌只作为原生方法的直接参数，不放进任何对象、Promise 或错误信息。
+// - 所有 Promise 都经过 promised、after 建立，不会用到网页放在 Promise 原型上的 then 和 constructor。
 // - 推送的内容认不出时忽略，任何情况都不向原生侧抛错，否则会话会被结束。
 //
 // 已知限制：
 // - 网页给 Object、Array 的原型加了 toJSON 时（旧版 Prototype.js），消息和存储的内容会被它改变。
+// - 语言规定用一个对象完成 Promise 时要读取它的 then，网页在 Object.prototype 上装 getter 仍能看到这个对象。
+//   扩展自己再用 catch、async 等产生的 Promise 也不受这里保护。
 // - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 总是返回“无法识别”。
 // - 监听者返回 Promise 时，得到的值作为回复，undefined 按不回复处理；Chrome 144 不看返回的 Promise。
 //   有监听者返回 true 时只等 sendResponse，与 Chrome 相同。
@@ -23,7 +26,7 @@
   const openNative = bridge.open, moduleUrlNative = bridge.moduleUrl, callNative = bridge.call
   const apply = Reflect.apply, define = Reflect.defineProperty, describe = Reflect.getOwnPropertyDescriptor
   const parse = JSON.parse, stringify = JSON.stringify
-  const keysOf = Object.keys, isArray = Array.isArray, isInteger = Number.isSafeInteger
+  const keysOf = Object.keys, hasOwn = Object.hasOwn, isArray = Array.isArray, isInteger = Number.isSafeInteger
   const Promise0 = Promise, then = Promise.prototype.then, Error0 = Error, TypeError0 = TypeError, String0 = String
   const sliceText = String.prototype.slice, findText = String.prototype.indexOf
   const output = console, logError = console.error
@@ -48,6 +51,15 @@
     for (let i = 0; i < items.length; i++) if (items[i] !== item) append(rest, items[i])
     return rest
   }
+  // 接在 Promise 后面时，语言会读取它的 constructor，await 和 resolve 还会读取 then，都可能取到网页放的函数。
+  // 所以直接放在它自己上：constructor 为空时使用内置的 Promise。
+  const sealed = promise => {
+    define(promise, 'constructor', { __proto__: null, value: undefined, writable: true, configurable: true })
+    define(promise, 'then', { __proto__: null, value: then, writable: true, configurable: true })
+    return promise
+  }
+  const promised = run => sealed(new Promise0(run))
+  const after = (promise, done, failed) => sealed(apply(then, promise, [done, failed]))
   const isObject = value => typeof value === 'object' && value !== null
 
   // undefined 用空文本表示，JSON 文本不会是空的
@@ -88,9 +100,11 @@
   // 这个 then 由系统直接给在对象自己上，只从那里取：沿原型查找可能取到网页放的函数，回复就被它读走了。
   const whenReplied = (reply, done, failed) => {
     const own = describe(reply, 'then')
-    apply(own === undefined ? then : own.value, reply, [done, failed])
+    if (own === undefined) after(sealed(reply), done, failed)
+    else if (hasOwn(own, 'value') && typeof own.value === 'function') apply(own.value, reply, [done, failed])
+    else throw new TypeError0('Unexpected reply.')
   }
-  const ask = (method, args, data) => new Promise0((resolve, reject) => {
+  const ask = (method, args, data) => promised((resolve, reject) => {
     if (token === '') {
       resolve({ __proto__: null, ok: false, code: 'session', error: INVALIDATED, data: '' })
       return
@@ -100,12 +114,12 @@
     }, reject)
   })
   // 不关心结果的调用
-  const tell = (method, args, data = '') => { apply(then, ask(method, args, data), [undefined, () => {}]) }
+  const tell = (method, args, data = '') => { after(ask(method, args, data), undefined, () => {}) }
   const data = outcome => {
     if (!outcome.ok) throw new Error0(outcome.error)
     return outcome.data
   }
-  const request = (method, args, text) => apply(then, ask(method, args, text), [outcome => decode(data(outcome))])
+  const request = (method, args, text) => after(ask(method, args, text), outcome => decode(data(outcome)))
 
   // ---- 回调和 Promise 两种写法 ----
   let lastError
@@ -123,12 +137,12 @@
     const last = args.length - 1
     const callback = typeof args[last] === 'function' ? args[last] : undefined
     if (callback !== undefined) args.length = last
-    const result = new Promise0(resolve => resolve(run(args)))
-    if (callback === undefined) return apply(then, result, [value => value === NONE ? undefined : value])
-    apply(then, result, [
+    const result = promised(resolve => resolve(run(args)))
+    if (callback === undefined) return after(result, value => value === NONE ? undefined : value)
+    after(result,
       value => withError(value === NONE ? CLOSED : undefined, () => value === NONE || value === undefined ? callback() : callback(value)),
       error => withError(messageOf(error), () => callback())
-    ])
+    )
   }
 
   // ---- 事件 ----
@@ -209,9 +223,9 @@
     return state
   }
   const post = (state, text) => {
-    apply(then, ask('port.post', { __proto__: null, port: state.id }, text), [outcome => {
+    after(ask('port.post', { __proto__: null, port: state.id }, text), outcome => {
       if (!outcome.ok && outcome.code !== 'closed') report(outcome.error)
-    }, report])
+    }, report)
   }
   // 编号来自应答，或先一步到达的推送。得知之前的消息先排队
   const identify = (state, id) => {
@@ -236,10 +250,10 @@
     const state = makePort(name, undefined, ++lastRef)
     args.name = name
     args.ref = state.ref
-    apply(then, ask(how, args, ''), [outcome => {
+    after(ask(how, args, ''), outcome => {
       if (outcome.ok) identify(state, +outcome.data)
       else disconnected(state, outcome.error)
-    }, error => disconnected(state, messageOf(error))])
+    }, error => disconnected(state, messageOf(error)))
     return state.port
   }
   const nameOf = info => isObject(info) && info.name !== undefined ? String0(info.name) : ''
@@ -262,9 +276,9 @@
       return
     }
     // 没发出去时要说明不回复了，否则发送方一直等
-    apply(then, ask('message.reply', { __proto__: null, id }, text), [outcome => {
+    after(ask('message.reply', { __proto__: null, id }, text), outcome => {
       if (!outcome.ok && outcome.code !== 'closed') acknowledge(id, false)
-    }, () => acknowledge(id, false)])
+    }, () => acknowledge(id, false))
   }
   const received = (id, message, sender) => {
     let done = false, forever = false, promises = 0, started = false
@@ -288,13 +302,13 @@
       if (value === true) forever = true
       else if (isObject(value) && typeof value.then === 'function') {
         promises++
-        apply(then, new Promise0(resolve => resolve(value)), [result => {
+        after(promised(resolve => resolve(value)), result => {
           if (result !== undefined && !forever) respond(result)
           settle()
         }, error => {
           report(error)
           settle()
-        }])
+        })
       }
     })
     started = true
@@ -440,7 +454,7 @@
       const options = isObject(target) ? target : info
       if (!isObject(target) && !own(target)) {
         const state = makePort(nameOf(options), undefined, undefined)
-        apply(then, new Promise0(resolve => resolve()), [() => disconnected(state, NO_RECEIVER)])
+        after(promised(resolve => resolve()), () => disconnected(state, NO_RECEIVER))
         return state.port
       }
       return connect(nameOf(options), 'runtime.connect', { __proto__: null })
@@ -451,10 +465,10 @@
     OnInstalledReason: constants('install update chrome_update shared_module_update')
   }
   define(runtime, 'lastError', { __proto__: null, get: () => lastError, enumerable: true, configurable: true })
-  const send = (name, args, message) => apply(then, ask(name, args, encode(message)), [outcome => {
+  const send = (name, args, message) => after(ask(name, args, encode(message)), outcome => {
     const text = data(outcome)
     return outcome.code === 'none' ? NONE : decode(text)
-  }])
+  })
 
   // ---- storage ----
   // 内容是原生侧保存的 JSON 文本，可能是恶意网页写进去的，解析不了的键当作没有
@@ -493,7 +507,7 @@
       QUOTA_BYTES: quota,
       get: method(given => {
         const keys = everything(given[0]) ? '' : jsonList(requestedKeys(given[0]))
-        return apply(then, ask('storage.get', args, keys), [outcome => readItems(data(outcome), given[0])])
+        return after(ask('storage.get', args, keys), outcome => readItems(data(outcome), given[0]))
       }),
       set: method(given => {
         if (!isObject(given[0]) || isArray(given[0])) throw new TypeError0('Invalid items.')

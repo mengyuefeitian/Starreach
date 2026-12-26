@@ -2,14 +2,13 @@
 // 具体操作由参数注入，这里不写运行时 import。
 import type { Prepared } from './InstallFlow'
 import type { ExtensionInfo } from './Manifest'
-import type { InstalledExtension } from './Registry'
+import type { ExtensionSwitch, InstalledExtension } from './Registry'
 
 export interface QueueWork {
   // 读不出登记表时返回 undefined
   readable: () => InstalledExtension[] | undefined
   write: (list: InstalledExtension[]) => boolean
-  withSwitch: (list: InstalledExtension[], id: string, key: 'enabled' | 'incognito',
-    value: boolean) => InstalledExtension[]
+  withSwitch: (list: InstalledExtension[], id: string, key: ExtensionSwitch, value: boolean) => InstalledExtension[]
   // 启动时的恢复完成后才能安装
   ready: () => Promise<void>
   prepare: (id: string) => Promise<Prepared>
@@ -18,6 +17,7 @@ export interface QueueWork {
   remove: (id: string) => Promise<boolean>
   allAccess: (info: ExtensionInfo) => string[]
   addedAccess: (before: ExtensionInfo, after: ExtensionInfo) => string[]
+  riskLines: (info: ExtensionInfo) => string[]
 }
 
 export interface QueuePage {
@@ -30,6 +30,9 @@ export interface AccessQuestion {
   name: string
   version: string
   update: boolean
+  // 更新时：新版本要了更多权限
+  moreAccess: boolean
+  // 权限说明，后面接风险说明
   lines: string[]
 }
 
@@ -38,6 +41,7 @@ interface Waiting {
   question: AccessQuestion
 }
 
+const AFTER_RELOAD = '刷新网页后生效'
 const NOT_SAVED = '没有保存成功，请重试'
 const UNREADABLE = '无法读取扩展列表，请重试'
 
@@ -129,13 +133,15 @@ export class InstallQueue {
       await this.drop(prepared, '已是最新版本')
       return
     }
-    const lines = current === undefined ? this.work.allAccess(info) : this.work.addedAccess(current.info, info)
-    if (current !== undefined && lines.length === 0) {
+    const access = current === undefined ? this.work.allAccess(info) : this.work.addedAccess(current.info, info)
+    const risks = this.work.riskLines(info)
+    if (current !== undefined && access.length === 0 && (risks.length === 0 || current.riskAccepted)) {
       await this.finish(prepared, true)
       return
     }
     const question: AccessQuestion = {
-      id: id, name: info.name, version: info.version, update: current !== undefined, lines: lines
+      id: id, name: info.name, version: info.version, update: current !== undefined,
+      moreAccess: current !== undefined && access.length > 0, lines: access.concat(risks)
     }
     const waiting: Waiting = { prepared: prepared, question: question }
     this.waiting = this.waiting.concat([waiting])
@@ -145,7 +151,9 @@ export class InstallQueue {
   async confirm(id: string): Promise<void> {
     const waiting = this.take(id)
     if (waiting !== undefined) {
-      await this.finish(waiting.prepared, waiting.question.update)
+      const info = waiting.prepared.info
+      await this.finish(waiting.prepared, waiting.question.update,
+        info !== undefined && this.work.riskLines(info).length > 0)
     }
   }
 
@@ -168,24 +176,29 @@ export class InstallQueue {
     } catch (error) {
       removed = false
     }
-    this.notice(removed ? '已删除' : NOT_SAVED)
+    this.notice(removed ? '已删除，' + AFTER_RELOAD : NOT_SAVED)
     this.changed()
   }
 
   // 返回 false 表示没有存进去，界面要恢复原来的状态
-  setSwitch(id: string, key: 'enabled' | 'incognito', value: boolean): boolean {
+  setSwitch(id: string, key: ExtensionSwitch, value: boolean): boolean {
     const list = this.work.readable()
     if (list === undefined) {
       this.notice(UNREADABLE)
       return false
     }
     const item = list.find((known: InstalledExtension): boolean => known.id === id)
-    if (item !== undefined && (key === 'enabled' ? item.enabled : item.incognito) === value) {
+    if (item !== undefined && (key === 'enabled' ? item.enabled : key === 'incognito' ? item.incognito :
+      item.riskAccepted) === value) {
       return true
     }
     if (item === undefined || !this.work.write(this.work.withSwitch(list, id, key, value))) {
       this.notice(NOT_SAVED)
       return false
+    }
+    // 已经打开的网页里还是原来的样子
+    if (item.info.hasPageScripts) {
+      this.notice(AFTER_RELOAD)
     }
     this.changed()
     return true
@@ -198,12 +211,17 @@ export class InstallQueue {
     return found
   }
 
-  private async finish(prepared: Prepared, update: boolean): Promise<void> {
+  // accepted：用户刚看过风险说明并同意。没记下来时扩展先不运行，扩展页面会再问
+  private async finish(prepared: Prepared, update: boolean, accepted: boolean = false): Promise<void> {
     let done = false
     try {
       done = await this.work.finish(prepared)
     } catch (error) {
       done = false
+    }
+    const list = done && accepted ? this.work.readable() : undefined
+    if (list !== undefined) {
+      this.work.write(this.work.withSwitch(list, prepared.id, 'riskAccepted', true))
     }
     this.release(prepared.id, done ? (update ? '更新完成' : '安装完成') : NOT_SAVED)
   }

@@ -3,6 +3,9 @@ import { webview } from '@kit.ArkWeb';
 import { ExtensionRuntime, extensionRuntime, ShowPages } from '../../model/extensions/ExtensionRuntimePlatform';
 import { HostedPage } from '../../model/extensions/Lifecycle';
 import { sameAddress } from '../../model/extensions/Resources';
+import { TabState } from '../../model/extensions/TabEvents';
+import { TabSource } from '../../model/extensions/TabViewsPlatform';
+import { BrowserTab } from '../../model/BrowserData';
 
 const START_DELAY_MS = 600;
 // 真机验证过的放法：Visibility.None 不加载网页，离屏节点的计时器会变慢
@@ -91,6 +94,11 @@ struct HostedWeb {
 /** 扩展的后台和 offscreen 文档，放在界面最底层，不可见也不能点。没有启用的扩展时里面是空的。 */
 @Component
 export struct ExtensionBackground {
+  // 扩展能查看和打开标签页
+  @Link @Watch('tabsChanged') tabs: BrowserTab[];
+  @Link @Watch('tabsChanged') active: number;
+  // 返回新标签页的编号
+  openTab: (address: string, active: boolean) => number = () => -1;
   @StorageProp('browserForegroundTick') @Watch('returned') private foregroundTick: number = 0;
   @State private pages: HostedPage[] = [];
   // 对照网页，没有或只有一个
@@ -101,11 +109,23 @@ export struct ExtensionBackground {
     this.controls = control === '' ? [] : [control];
   };
 
+  private readonly source: TabSource = {
+    states: (): TabState[] => this.tabs.map((tab: BrowserTab): TabState => {
+      const state: TabState = {
+        id: tab.id, active: tab.id === this.active, incognito: tab.privateMode,
+        loading: tab.source !== '' && tab.progress < 100 && tab.error === '', url: tab.address, title: tab.title
+      };
+      return state;
+    }),
+    open: (url: string, active: boolean): number => this.openTab(url, active)
+  };
+
   aboutToAppear(): void {
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (context) {
       const runtime = extensionRuntime(context);
       this.runtime = runtime;
+      runtime.tabs.use(this.source);
       // 等首屏出来再启动
       setTimeout(() => {
         if (this.runtime) {
@@ -116,8 +136,13 @@ export struct ExtensionBackground {
   }
 
   aboutToDisappear(): void {
+    this.runtime?.tabs.drop(this.source);
     this.runtime?.end(this.show);
     this.runtime = undefined;
+  }
+
+  private tabsChanged(): void {
+    this.runtime?.tabs.tabsChanged();
   }
 
   private returned(): void {

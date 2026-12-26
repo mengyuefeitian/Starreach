@@ -241,3 +241,10 @@ test('a name made of invisible characters is refused', async () => {
   assert.equal(name('\u{1F469}\u200D\u{1F4BB}').info.name, '\u{1F469}\u{1F4BB}')
   assert.equal(name('\u2764\uFE0F').info.name, '\u2764\uFE0F')
 })
+
+test('an extension with scripts in pages carries the risk line, others do not', async () => {
+  const { readManifest, riskLines } = await load()
+  const lines = scripts => riskLines(readManifest(manifest({ content_scripts: scripts }), '', 144).info)
+  assert.deepEqual(lines([{ matches: ['<all_urls>'], js: ['a.js'] }]), ['恶意网页可能冒充此扩展向它发送请求'])
+  for (const none of [undefined, [], [{}], [{ matches: [] }]]) assert.deepEqual(lines(none), [])
+})

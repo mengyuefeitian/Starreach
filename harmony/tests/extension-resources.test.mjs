@@ -386,3 +386,21 @@ test('the scheme is registered for debug builds before any page is loaded', () =
   assert.match(ability, /onCreate\(want: Want\): void \{\s*if \(BuildProfile\.DEBUG\) \{\s*registerExtensionScheme\(\);\s*\}/)
   assert.equal(ability.match(/registerExtensionScheme\(/g).length, 1)
 })
+
+test('a one-time address remembers the page that asked for it, without being used up', async () => {
+  const { ModuleUrls, parseExtensionUrl } = await load()
+  const modules = new ModuleUrls(counter())
+  const url = parseExtensionUrl(modules.issue(A, 'm.js', 'p', 'https://page.test/'))
+  assert.equal(modules.pageOf(url), 'https://page.test/')
+  assert.equal(modules.pageOf({ ...url, path: 'other.js' }), '')
+  assert.equal(modules.pageOf({ ...url, token: '' }), '')
+  assert.equal(modules.consume(url), 'p')
+  assert.equal(modules.pageOf(url), '')
+})
+
+test('scripts that pages may load are found among the packaged files', async () => {
+  const { accessibleScripts } = await load()
+  const text = JSON.stringify({ web_accessible_resources: [{ resources: ['/a/*', 'b.js', 'c.css'], matches: ['<all_urls>'] }] })
+  assert.deepEqual(accessibleScripts(text, ['a/x.js', 'a/y.png', 'a/z/w.mjs', 'b.js', 'c.css', 'd.js']), ['a/x.js', 'a/z/w.mjs', 'b.js'])
+  assert.deepEqual(accessibleScripts('{}', ['b.js']), [])
+})

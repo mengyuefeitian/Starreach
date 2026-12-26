@@ -4,7 +4,7 @@ import { ExtensionInstaller } from './ExtensionInstaller';
 import { ExtensionStore } from './ExtensionStore';
 import { finishInstall, prepareInstall, Prepared } from './InstallFlow';
 import { InstallQueue, QueueWork } from './InstallQueue';
-import { addedAccess, ExtensionInfo, permissionLines } from './Manifest';
+import { addedAccess, ExtensionInfo, permissionLines, riskLines } from './Manifest';
 import { InstalledExtension, withSwitch } from './Registry';
 
 // 正在运行的扩展。窗口关了也一直在，这样期间的更新和删除照样通知到
@@ -48,7 +48,8 @@ export class SharedExtensions {
       discard: (prepared: Prepared): Promise<void> => installer.discard([prepared.folder]),
       remove: (id: string): Promise<boolean> => this.paused(id, (): Promise<boolean> => installer.remove(id)),
       allAccess: (info: ExtensionInfo): string[] => permissionLines(info.permissions, info.hosts),
-      addedAccess: addedAccess
+      addedAccess: addedAccess,
+      riskLines: riskLines
     };
     this.installer = installer;
     this.store = store;

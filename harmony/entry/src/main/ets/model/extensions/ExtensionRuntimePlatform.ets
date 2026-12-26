@@ -1,7 +1,5 @@
 // 扩展的运行层：整个应用唯一的会话、路由和桥，以及后台、offscreen 和定时器的原生部分。
-// 第一次显示 ExtensionBackground 时建立；没有启用的扩展时不建立任何网页组件。
-//
-// 标签页接入时（Task 8）用 sessions、bridge 登记自己的网页组件，并补上 tabs、moduleUrl 和页面脚本要用的 modules。
+// 第一次显示 ExtensionBackground 或网页时建立；没有启用的扩展时不建立任何网页组件。标签页部分见 TabViewsPlatform.ets。
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
@@ -17,14 +15,15 @@ import { ExtensionNetwork } from './FetchPlatform';
 import { buildPageShim } from './Injection';
 import { HostedPage, PageHost, PageKind } from './Lifecycle';
 import { defaultLocale } from './Manifest';
-import { Router } from './Messaging';
+import { Router, TabInfo } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
 import { createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
 import { localeFolders, startData } from './ShimData';
-import { InstalledExtension } from './Registry';
+import { canRun, InstalledExtension } from './Registry';
+import { ExtensionTab, ShowScripts, TabViews } from './TabViewsPlatform';
 
 const STORE_NAME = 'extension_runtime';
 const VERSION_KEY = 'version:';
@@ -93,6 +92,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   readonly sessions: Sessions;
   readonly router: Router;
   readonly bridge: Bridge;
+  readonly tabs: TabViews;
   private readonly context: common.UIAbilityContext;
   private readonly shared: SharedExtensions;
   private readonly host: PageHost;
@@ -108,6 +108,10 @@ export class ExtensionRuntime implements ExtensionWatcher {
   // 恢复检查已完成，view 可以显示后台
   private isShowing: boolean = false;
   private control: string = '';
+  // 可以运行、没有在更新的扩展
+  private runnable: InstalledExtension[] = [];
+  // 后台还没有开始启动时，等着给它发消息的标签页
+  private starting: (() => void)[] = [];
 
   constructor(context: common.UIAbilityContext) {
     this.context = context;
@@ -115,8 +119,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
     this.storage = this.openStorage();
     const data = extensionStorage(context);
     this.router = new Router({
-      wake: (id: string): Promise<void> => this.host.wake(id),
-      tab: () => undefined,
+      wake: (id: string): Promise<void> => this.wake(id),
+      tab: (id: string, tabId: number): TabInfo | undefined => this.tabs.tab(id, tabId),
       gone: (token: string): void => this.sessions.close(token),
       later: later
     });
@@ -142,6 +146,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       show: (pages: HostedPage[], control: string): void => this.show(pages, control),
       closeWeb: (webId: string): void => {
         this.controllers.delete(webId);
+        this.expected.get(webId)?.cancel();
         this.expected.delete(webId);
         this.sessions.closeWeb(webId);
       },
@@ -160,6 +165,15 @@ export class ExtensionRuntime implements ExtensionWatcher {
       now: (): number => Date.now(),
       later: later
     });
+    this.tabs = new TabViews({
+      context: context, sessions: this.sessions,
+      shim: (): string => this.rawFile('shim.js'),
+      bridge: (webId: string, controller: webview.WebviewController): object => new PageBridge(this.bridge, webId, controller),
+      runnable: (): InstalledExtension[] => this.runnable,
+      emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
+      saved: (key: string): string => this.saved(key),
+      save: (key: string, value: string): void => this.save(key, value)
+    });
     const others: Map<string, Handler> = new Map();
     others.set('page.ready', async (session: Session): Promise<Outcome> => {
       const done: Outcome = { ok: true, code: '', error: '', data: '' };
@@ -174,6 +188,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
         data.handle(session, method, args, text),
       contexts: (id: string): ContextInfo[] => this.contexts(id),
       offscreen: this.host,
+      tabs: this.tabs,
       alarms: this.alarms,
       network: this.network.proxy,
       others: others,
@@ -182,7 +197,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
     this.bridge = new Bridge(this.sessions, this.router, {
       startData: (id: string): string => this.startText(id),
       // 一次性地址只给网页里的页面脚本用
-      moduleUrl: (): string => '',
+      moduleUrl: (session: Session, path: string): string =>
+        session.caller === 'page' ? this.tabs.moduleUrl(session, path) : '',
       handle: (session: Session, method: string, args: Args, text: string): Promise<Outcome> =>
         handlers.handle(session, method, args, text)
     });
@@ -200,7 +216,28 @@ export class ExtensionRuntime implements ExtensionWatcher {
       this.isShowing = true;
       this.changed();
       this.alarms.check();
+      const waiting = this.starting;
+      this.starting = [];
+      waiting.forEach((resolve: () => void): void => resolve());
     }
+  }
+
+  // 恢复上次的标签页时，页面脚本可能先于后台发消息
+  private async wake(id: string): Promise<void> {
+    if (!this.isShowing) {
+      await new Promise<void>((resolve: () => void): void => { this.starting.push(resolve); });
+    }
+    await this.host.wake(id);
+  }
+
+  // 标签页的网页组件建立时调用，同步准备好注入脚本
+  openTab(tabId: number, incognito: boolean, show: ShowScripts): ExtensionTab {
+    if (this.shared.store.read().some(canRun)) {
+      // 上次中断的更新要先恢复，其中恢复文件的部分是同步做完的
+      void this.shared.recovered();
+    }
+    this.readRunnable();
+    return new ExtensionTab(this.tabs, this.sessions, tabId, incognito, show);
   }
 
   // 新界面可能先于旧界面销毁出现，只停自己
@@ -234,11 +271,14 @@ export class ExtensionRuntime implements ExtensionWatcher {
 
   hold(id: string): void {
     this.host.stop(id);
+    this.readRunnable();
+    this.tabs.refresh();
   }
 
   release(id: string, done: boolean): void {
     if (done) {
       this.alarms.forget(id);
+      this.tabs.forget(id);
     }
     if (!this.shared.store.has(id)) {
       this.save(VERSION_KEY + id, '');
@@ -247,14 +287,26 @@ export class ExtensionRuntime implements ExtensionWatcher {
   }
 
   changed(): void {
-    const list = this.shared.store.readable();
-    // 读不出来时保持现状，不能当作全部停用
-    if (!this.isShowing || list === undefined) {
+    const list = this.readRunnable();
+    if (list === undefined) {
       return;
     }
     list.filter((item: InstalledExtension): boolean => !item.incognito)
       .forEach((item: InstalledExtension): void => this.sessions.closeIncognito(item.id));
-    this.host.sync(list, this.shared.held);
+    if (this.isShowing) {
+      this.host.sync(this.runnable);
+    }
+    this.tabs.refresh();
+  }
+
+  // 返回整个登记表。读不出来时保持现状，不能当作全部停用
+  private readRunnable(): InstalledExtension[] | undefined {
+    const list = this.shared.store.readable();
+    if (list !== undefined) {
+      this.runnable = list.filter((item: InstalledExtension): boolean =>
+        canRun(item) && this.shared.held.indexOf(item.id) < 0);
+    }
+    return list;
   }
 
   isStopped(id: string): boolean {
@@ -366,7 +418,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
         locales.push(text);
       }
     }
-    // 页面脚本的 modules 由 Task 8 填写，扩展自己的页面用不到
+    // 扩展自己的页面用不到 modules，网页用的是 TabViews 准备的那一份
     this.startTexts.set(id, startData(id, manifest, locales, languages, []));
   }
 
@@ -386,7 +438,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   }
 
   private startText(id: string): string {
-    const text = this.startTexts.get(id);
+    const text = this.tabs.startText(id) ?? this.startTexts.get(id);
     if (text === undefined) {
       throw new Error('The extension is not running');
     }

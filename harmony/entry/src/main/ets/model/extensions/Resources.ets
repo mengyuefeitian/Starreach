@@ -38,6 +38,7 @@ interface ModuleGrant {
   path: string
   token: string
   prologue: string
+  pageUrl: string
 }
 
 export const EXTENSION_SCHEME = 'starreach-extension'
@@ -136,7 +137,7 @@ export function requestKind(resourceType: number): RequestKind {
   return resourceType === SCRIPT_TYPE ? 'script' : 'other'
 }
 
-// 已安装、已启用；无痕网页还要打开该扩展的无痕开关
+// list 只含可以运行的扩展（Registry.canRun）。无痕网页还要打开该扩展的无痕开关
 export function isServed(list: InstalledExtension[], id: string, incognito: boolean): boolean {
   return list.some((item: InstalledExtension): boolean =>
     item.id === id && item.enabled && (!incognito || item.incognito))
@@ -288,6 +289,21 @@ export function resourceAccess(url: ExtensionUrl, request: ResourceRequest, mani
   return webAccessible(manifestJson, url.path, request.frameUrl) ? 'page' : ''
 }
 
+// 可能被网页加载的包内脚本。不看是哪些网站，取用时再由 resourceAccess 判断
+export function accessibleScripts(manifestJson: string, paths: string[]): string[] {
+  const manifest = parseObject(manifestJson)
+  const entries: Object | undefined = manifest === undefined ? undefined : manifest['web_accessible_resources']
+  if (!Array.isArray(entries) || accessibleCount(entries as Object[]) > MAX_ACCESSIBLE) {
+    return []
+  }
+  const globs: string[] = []
+  for (const value of entries as Object[]) {
+    stringsIn(asObject(value)?.['resources']).forEach((glob: string): void => { globs.push(glob.replace(/^\//, '')) })
+  }
+  return paths.filter((path: string): boolean => contentType(path) === 'text/javascript' &&
+    globs.some((glob: string): boolean => matchesGlob(glob, path)))
+}
+
 export function contentType(path: string): string {
   const name = path.substring(path.lastIndexOf('/') + 1)
   const dot = name.lastIndexOf('.')
@@ -394,7 +410,8 @@ export class ModuleUrls {
     this.random = random
   }
 
-  issue(id: string, path: string, prologue: string): string {
+  // pageUrl：索取地址的框架，见 pageOf
+  issue(id: string, path: string, prologue: string, pageUrl: string = ''): string {
     if (!EXTENSION_ID.test(id) || !isPackagePath(path) || contentType(path) !== 'text/javascript') {
       return ''
     }
@@ -402,16 +419,26 @@ export class ModuleUrls {
     if (address === '') {
       return ''
     }
-    const grant: ModuleGrant = { id: id, path: path, token: this.random(), prologue: prologue }
+    const grant: ModuleGrant = { id: id, path: path, token: this.random(), prologue: prologue, pageUrl: pageUrl }
     // 只取地址不加载时会越积越多，丢掉最早的
     this.grants = this.grants.concat([grant]).slice(-MAX_UNUSED_MODULES)
     return address + '?' + MODULE_KEY + '=' + grant.token
   }
 
+  // 页面最早的请求可能没有框架地址（见 isOpeningPage），这时用索取一次性地址的框架代替。
+  // 随机数只有那个框架知道，对不上时返回空。不会用掉它
+  pageOf(url: ExtensionUrl): string {
+    return this.find(url)?.pageUrl ?? ''
+  }
+
   consume(url: ExtensionUrl): string | undefined {
-    const found = this.grants.find((grant: ModuleGrant): boolean =>
-      grant.token === url.token && grant.id === url.id && grant.path === url.path)
+    const found = this.find(url)
     this.grants = this.grants.filter((grant: ModuleGrant): boolean => grant !== found)
     return found?.prologue
+  }
+
+  private find(url: ExtensionUrl): ModuleGrant | undefined {
+    return url.token === '' ? undefined : this.grants.find((grant: ModuleGrant): boolean =>
+      grant.token === url.token && grant.id === url.id && grant.path === url.path)
   }
 }

@@ -13,6 +13,10 @@ import { Field, originOf, parseField } from '../model/PasswordPolicy';
 import { parseBridgeMessage, Submitted } from '../model/PasswordPrompt';
 import { detectionScript } from '../model/PasswordScripts';
 import { util } from '@kit.ArkTS';
+import { common } from '@kit.AbilityKit';
+import BuildProfile from 'BuildProfile';
+import { extensionRuntime } from '../model/extensions/ExtensionRuntimePlatform';
+import { ExtensionTab } from '../model/extensions/TabViewsPlatform';
 
 const PASSWORD_BRIDGE: string = 'starreachPasswordBridge';
 
@@ -60,7 +64,16 @@ export struct WebPane {
   private passwordTokens: Map<string, string> = new Map();
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
+  // 没有可以运行的扩展时为空
+  @State private extensionScripts: ScriptItem[] = [];
+  private extensions?: ExtensionTab;
+
   aboutToAppear(): void {
+    if (BuildProfile.DEBUG) {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+      this.extensions = context && extensionRuntime(context).openTab(this.tab.id, this.tab.privateMode,
+        (scripts: ScriptItem[]): void => { this.extensionScripts = scripts; });
+    }
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
       // 换页后旧页面的令牌仍在表里，来源要和当前地址一致
       if (this.passwordTokens.get(token) === originOf(this.tab.address)) {
@@ -90,6 +103,14 @@ export struct WebPane {
       this.passwordTokens.delete(this.passwordTokens.keys().next().value);
     }
     void this.tab.controller.runJavaScript(detectionScript(PASSWORD_BRIDGE, token, origin)).catch(() => {});
+  }
+
+  private startNavigation(request: WebResourceRequest): boolean {
+    const isBlocked = this.interceptNavigation(request);
+    if (!isBlocked && request.isMainFrame()) {
+      this.extensions?.starting(request.getRequestUrl());
+    }
+    return isBlocked;
   }
 
   private interceptNavigation(request: WebResourceRequest): boolean {
@@ -211,6 +232,7 @@ export struct WebPane {
   }
 
   aboutToDisappear(): void {
+    this.extensions?.closed();
     this.stopAdSlotScan();
     this.clearPendingError();
   }
@@ -387,6 +409,7 @@ export struct WebPane {
       .forceEnableZoom(true)
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
+      .runJavaScriptOnDocumentStart(this.extensionScripts)
       .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
       .domStorageAccess(true)
       .geolocationAccess(true)
@@ -402,8 +425,9 @@ export struct WebPane {
         this.applyContentProtection();
         this.updateAdSlotScan();
         this.registerDownloads();
+        this.extensions?.attached(this.tab.controller);
       })
-      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.interceptNavigation(event.data))
+      .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
       .onAreaChange((_, area) => {
         this.webX = Number(area.globalPosition.x);
         this.webY = Number(area.globalPosition.y);
@@ -477,6 +501,9 @@ export struct WebPane {
         this.updateNavigation();
       })
       .onNavigationEntryCommitted((event: LoadCommittedDetails): void => {
+        if (event.isMainFrame && !event.isSameDocument) {
+          this.extensions?.navigated(event.url);
+        }
         if (event.isMainFrame) {
           this.updateNavigation();
           this.clearPendingError();
@@ -531,6 +558,7 @@ export struct WebPane {
         }
       })
       .onRenderExited(() => {
+        this.extensions?.rendererExited();
         this.onPasswordField(this.tab.id, undefined);
         this.stopAdSlotScan();
         this.clearPendingError();

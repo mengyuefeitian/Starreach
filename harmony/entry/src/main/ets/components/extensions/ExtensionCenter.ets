@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { fileUri } from '@kit.CoreFileKit';
-import { InstalledExtension } from '../../model/extensions/Registry';
+import { riskLines } from '../../model/extensions/Manifest';
+import { ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
 import { Palette } from '../../model/Theme';
@@ -69,7 +70,7 @@ export struct ExtensionCenter {
     }
   }
 
-  private setSwitch(id: string, key: 'enabled' | 'incognito', value: boolean): void {
+  private setSwitch(id: string, key: ExtensionSwitch, value: boolean): void {
     if (!this.shared?.queue.setSwitch(id, key, value)) {
       this.refresh();
     }
@@ -83,6 +84,16 @@ export struct ExtensionCenter {
       secondaryButton: {
         value: '删除', fontColor: '#E5484D', action: () => { void this.shared?.queue.remove(item.id); }
       }
+    });
+  }
+
+  // 旧版本装的扩展没有看过这项说明
+  private confirmRisk(item: InstalledExtension): void {
+    this.getUIContext().showAlertDialog({
+      title: '运行“' + item.info.name + '”？',
+      message: riskLines(item.info).join('\n'),
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '同意并运行', action: () => this.setSwitch(item.id, 'riskAccepted', true) }
     });
   }
 
@@ -131,8 +142,16 @@ export struct ExtensionCenter {
         symbol: $r('sys.symbol.puzzle'), siteIcon: this.iconUri(item), tint: this.symbolTint()
       });
       if (this.shared?.watcher?.isStopped(item.id)) {
-        Text('后台多次出错，已暂停。过几分钟回到星域会再试，也可以关闭“启用”再打开').width('100%').fontSize(13)
+        Text('后台多次出错，已暂停。过一段时间（最长 1 小时）回到星域会再试，也可以关闭“启用”再打开').width('100%').fontSize(13)
           .fontColor(this.dark ? '#FF8FA3' : '#D93055').padding({ left: 14, right: 14, top: 2, bottom: 4 });
+      }
+      if (item.enabled && needsConsent(item)) {
+        Row({ space: 10 }) {
+          Text('还没有运行，需要先查看风险说明').layoutWeight(1).fontSize(13).fontColor(this.dark ? '#FF8FA3' : '#D93055');
+          Button('查看').height(34).fontSize(13).fontColor(this.palette.accent)
+            .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').accessibilityText('查看 ' + item.info.name + ' 的风险说明')
+            .onClick(() => this.confirmRisk(item));
+        }.width('100%').padding({ left: 14, right: 14, top: 2, bottom: 4 });
       }
       this.switchRow('启用', item.enabled, item.info.name, (value: boolean) => this.setSwitch(item.id, 'enabled', value));
       this.switchRow('无痕标签中启用', item.incognito, item.info.name,

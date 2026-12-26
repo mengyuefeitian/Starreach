@@ -693,3 +693,40 @@ test('a leaving page can have its session closed a moment later, once', async ()
   await again.call('session.close', { later: 'x' })
   assert.equal(open(), 0)
 })
+
+test('a new document that opens before its navigation is reported keeps its session as the main frame', async () => {
+  const { sessions, tabKey, closed } = await setup()
+  const NEXT = 'https://www.example.com/next'
+  const old = sessions.open(tabKey, 't1', SITE)
+  sessions.starting('t1', NEXT)
+  const lateChild = sessions.open(tabKey, 't1', 'https://ads.example.net/')
+  const early = sessions.open(tabKey, 't1', NEXT + '#part')
+  // 通知到达之前发出的消息也带着正确的编号
+  assert.equal(early.frameId, 0)
+  sessions.navigated('t1', NEXT, false)
+  assert.deepEqual(closed.sort(), [old.documentId, lateChild.documentId].sort())
+  assert.equal(sessions.check(early.token, 't1', NEXT), early)
+  assert.notEqual(sessions.open(tabKey, 't1', NEXT).frameId, 0)
+})
+
+test('reloading the same address ends the old session, only the one opened since then stays', async () => {
+  const { sessions, tabKey } = await setup()
+  const old = sessions.open(tabKey, 't1', SITE)
+  sessions.starting('t1', SITE)
+  const early = sessions.open(tabKey, 't1', SITE)
+  sessions.navigated('t1', SITE, false)
+  assert.equal(sessions.check(old.token, 't1', SITE), undefined)
+  assert.equal(sessions.check(early.token, 't1', SITE)?.frameId, 0)
+  // 没有报告过开始跳转时分不清新旧
+  sessions.navigated('t1', SITE, false)
+  assert.equal(sessions.check(early.token, 't1', SITE), undefined)
+  assert.equal(sessions.open(tabKey, 't1', SITE).frameId, 0)
+})
+
+test('a redirect that was not reported still leaves the new document as the main frame', async () => {
+  const { sessions, tabKey } = await setup()
+  sessions.starting('t1', 'https://short.example/')
+  const early = sessions.open(tabKey, 't1', 'https://long.example/')
+  sessions.navigated('t1', 'https://long.example/', false)
+  assert.equal(sessions.check(early.token, 't1', 'https://long.example/')?.frameId, 0)
+})

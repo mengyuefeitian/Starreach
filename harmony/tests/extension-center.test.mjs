@@ -37,6 +37,7 @@ const fixture = async (list = [], overrides = {}) => {
     }),
     discard: record('discard', async () => {}),
     remove: record('remove', async id => { state.list = state.list.filter(item => item.id !== id); return true }),
+    riskLines: next => next.hasPageScripts ? ['RISK'] : [],
     allAccess: next => ['all ' + next.permissions.join()],
     addedAccess: (before, after) => after.permissions.filter(name => !before.permissions.includes(name)),
   })
@@ -58,7 +59,7 @@ test('the download address carries the id', async () => {
 test('the catalog lists the three verified extensions', async () => {
   const { catalog } = await load('StoreSource')
   assert.deepEqual(catalog(), [
-    { id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '暂不可运行' },
+    { id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '可以翻译网页，暂不能修改设置' },
     { id: OTHER, name: 'Dark Reader', summary: '为网站启用暗色模式', support: '暂不可运行' },
     { id: 'cimighlppcgcoapaliogpjjdehbnofhn', name: 'uBlock Origin Lite', summary: '拦截广告和跟踪器', support: '暂不可运行' },
   ])
@@ -67,7 +68,7 @@ test('the catalog lists the three verified extensions', async () => {
 test('a new extension waits for the user before it is installed', async () => {
   const { queue, page, named, state } = await fixture()
   await queue.start(ID)
-  assert.deepEqual(queue.next(), { id: ID, name: 'x', version: '2.0', update: false, lines: ['all '] })
+  assert.deepEqual(queue.next(), { id: ID, name: 'x', version: '2.0', update: false, moreAccess: false, lines: ['all '] })
   assert.equal(queue.isBusy(ID), true)
   assert.deepEqual(named('finish'), [])
   await queue.confirm(ID)
@@ -163,7 +164,7 @@ test('an update asks again only when it wants more access', async () => {
   const more = await fixture([installed('1.0')], { prepare: async id => ready(id, '2.0', ['tabs']) })
   await more.queue.start(ID)
   assert.deepEqual(more.named('finish'), [])
-  assert.deepEqual(more.queue.next(), { id: ID, name: 'x', version: '2.0', update: true, lines: ['tabs'] })
+  assert.deepEqual(more.queue.next(), { id: ID, name: 'x', version: '2.0', update: true, moreAccess: true, lines: ['tabs'] })
 })
 
 test('an unreadable list stops the install without writing', async () => {
@@ -257,7 +258,7 @@ test('an extension is not removed while it is being updated', async () => {
   await queue.cancel(ID)
   await queue.remove(ID)
   assert.deepEqual(state.list, [])
-  assert.deepEqual(page.texts, ['正在更新，请稍后再试', '已删除'])
+  assert.deepEqual(page.texts, ['正在更新，请稍后再试', '已删除，刷新网页后生效'])
 })
 
 test('a removal that is not saved says so', async () => {
@@ -404,4 +405,44 @@ test('the paste field stays above the scrolling list, clear of the keyboard', ()
   assert.ok(body.indexOf('this.linkCard()') < body.indexOf('Scroll()'))
   assert.equal(body.match(/this\.linkCard\(\)/g).length, 1)
   assert.match(body, /\.layoutWeight\(1\)/)
+})
+
+const risky = (version, permissions) => ({ ...info(version, permissions), hasPageScripts: true })
+const riskyReady = (id, version = '2.0', permissions = []) => ({ ...ready(id), info: risky(version, permissions) })
+
+test('an extension that runs in pages is installed only with the risk shown, and then may run', async () => {
+  const { queue, state } = await fixture([], { prepare: async id => riskyReady(id) })
+  await queue.start(ID)
+  assert.deepEqual(queue.next().lines, ['all ', 'RISK'])
+  await queue.confirm(ID)
+  assert.equal(state.list[0].riskAccepted, true)
+  // 没有存进去时按没有同意处理
+  const failed = await fixture([], { prepare: async id => riskyReady(id), write: () => false })
+  await failed.queue.start(ID)
+  await failed.queue.confirm(ID)
+  assert.notEqual(failed.state.list[0].riskAccepted, true)
+})
+
+test('an update shows the risk to those who have not accepted it, even without new access', async () => {
+  const old = { ...installed('1.0'), info: risky('1.0'), riskAccepted: false }
+  const first = await fixture([old], { prepare: async id => riskyReady(id) })
+  await first.queue.start(ID)
+  assert.deepEqual(first.queue.next(), { id: ID, name: 'x', version: '2.0', update: true, moreAccess: false, lines: ['RISK'] })
+  await first.queue.cancel(ID)
+  assert.equal(first.state.list[0].riskAccepted, false)
+  const quiet = await fixture([{ ...old, riskAccepted: true }], { prepare: async id => riskyReady(id) })
+  await quiet.queue.start(ID)
+  assert.equal(quiet.queue.next(), undefined)
+  assert.equal(quiet.named('finish').length, 1)
+  const wider = await fixture([{ ...old, riskAccepted: true }], { prepare: async id => riskyReady(id, '2.0', ['tabs']) })
+  await wider.queue.start(ID)
+  assert.deepEqual(wider.queue.next().lines, ['tabs', 'RISK'])
+})
+
+test('switching an extension that runs in pages tells that open pages need a refresh', async () => {
+  const { queue, page, state } = await fixture([{ ...installed('1.0'), info: risky('1.0'), riskAccepted: false }])
+  queue.setSwitch(ID, 'riskAccepted', true)
+  queue.setSwitch(ID, 'enabled', false)
+  assert.deepEqual(page.texts, ['刷新网页后生效', '刷新网页后生效'])
+  assert.deepEqual([state.list[0].riskAccepted, state.list[0].enabled], [true, false])
 })

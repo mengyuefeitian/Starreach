@@ -13,8 +13,10 @@
 // 平台侧还要通知 Sessions：
 //   addWeb(webId, tabId, incognito)    组件建立时；不是标签页的（后台、offscreen）tabId 为 -1
 //   grant(webId, id)                   返回密钥，写进该扩展在本组件的注入脚本，跳转后仍有效
-//   navigated(webId, url, declared)    主页面换了文档时。必须早于新文档调用 open，否则新会话会被一起作废；
-//                                      pushState 和 # 变化不能调用。declared：应用自己用 ExpectedPage 声明并打开的扩展页面
+//   starting(webId, url)               主页面开始跳转（onLoadIntercept，重定向时再调用一次）
+//   navigated(webId, url, declared)    主页面换了文档时（onNavigationEntryCommitted）；pushState 和 # 变化不能调用。
+//                                      declared：应用自己用 ExpectedPage 声明并打开的扩展页面。
+//                                      模拟器上约十分之一的跳转里，新文档的 open 比这个通知早到，靠 starting 认出它们
 //   closeWeb(webId)                    组件销毁或渲染进程退出时。退出后重建要重新 addWeb、grant
 //   closeExtension(id)                 扩展停用、删除或更新时
 //   closeIncognito(id)                 关闭扩展的无痕开关时，只结束无痕网页里的会话
@@ -130,6 +132,10 @@ interface WebView {
   // 应用在主页面打开的是哪个扩展的页面，否则为空
   owner: string
   grants: Grant[]
+  // 正在跳转去的地址，没有时为空
+  nextUrl: string
+  // 开始跳转时已有的会话，它们属于旧文档
+  old: string[]
 }
 
 interface OpenedHead {
@@ -304,7 +310,7 @@ export class Sessions {
   addWeb(webId: string, tabId: number, incognito: boolean): void {
     this.closeWeb(webId)
     const web: WebView = {
-      webId: webId, tabId: tabId, incognito: incognito, mainUrl: '', owner: '', grants: []
+      webId: webId, tabId: tabId, incognito: incognito, mainUrl: '', owner: '', grants: [], nextUrl: '', old: []
     }
     this.webs = this.webs.concat([web])
   }
@@ -321,14 +327,38 @@ export class Sessions {
     return grant.key
   }
 
-  navigated(webId: string, url: string, declared: boolean): void {
-    this.end((session: Session): boolean => session.webId === webId)
+  starting(webId: string, url: string): void {
     const web = this.web(webId)
     if (web !== undefined) {
-      web.mainUrl = url
-      web.owner = declared ? extensionOf(url) : ''
-      web.grants.forEach((grant: Grant): void => { grant.mainOpened = false })
+      web.nextUrl = url
+      web.old = this.sessions.filter((session: Session): boolean => session.webId === webId)
+        .map((session: Session): string => session.token)
     }
+  }
+
+  navigated(webId: string, url: string, declared: boolean): void {
+    const web = this.web(webId)
+    const early = declared || web === undefined ? [] : this.openedEarly(web, url)
+    this.end((session: Session): boolean => session.webId === webId && early.indexOf(session) < 0)
+    if (web !== undefined) {
+      web.mainUrl = url
+      web.nextUrl = ''
+      web.old = []
+      web.owner = declared ? extensionOf(url) : ''
+      web.grants.forEach((grant: Grant): void => {
+        grant.mainOpened = early.some((session: Session): boolean => session.extensionId === grant.extensionId)
+      })
+      early.forEach((session: Session): void => { session.frameId = 0 })
+    }
+  }
+
+  // 新文档已经握手的主页面会话，每个扩展最多一个。没有报告过开始跳转时分不清新旧，一个都不算
+  private openedEarly(web: WebView, url: string): Session[] {
+    const found = web.nextUrl === '' ? [] : this.sessions.filter((session: Session): boolean =>
+      session.webId === web.webId && web.old.indexOf(session.token) < 0 && session.caller === 'page' &&
+        withoutHash(session.url) === withoutHash(url))
+    return found.filter((session: Session, at: number): boolean =>
+      found.findIndex((other: Session): boolean => other.extensionId === session.extensionId) === at)
   }
 
   // 密钥、组件或框架地址不对时返回 undefined
@@ -399,6 +429,11 @@ export class Sessions {
   private frameNumber(web: WebView, grant: Grant, frameUrl: string): number {
     if (!grant.mainOpened && withoutHash(frameUrl) === withoutHash(web.mainUrl)) {
       grant.mainOpened = true
+      return 0
+    }
+    if (web.nextUrl !== '' && withoutHash(frameUrl) === withoutHash(web.nextUrl) &&
+      !this.sessions.some((item: Session): boolean => item.webId === web.webId && item.frameId === 0 &&
+        item.extensionId === grant.extensionId && web.old.indexOf(item.token) < 0)) {
       return 0
     }
     this.lastFrame++

@@ -753,6 +753,24 @@ export struct Browser {
     }
   }
 
+  // 扩展要求打开网页。返回新标签页的编号
+  private openExtensionTab(address: string, active: boolean): number {
+    if (address === '') {
+      this.createTab(false);
+      return this.active;
+    }
+    const tab = new BrowserTab(this.nextId++, false);
+    tab.address = address;
+    tab.title = address;
+    this.addTab(tab);
+    if (active || !this.tabs.some(item => item.id === this.active)) {
+      this.activate(tab);
+    } else {
+      this.persistSession();
+    }
+    return tab.id;
+  }
+
   private recentCrossSitePopups(sourceKey: string, now: number): number {
     const list = (this.popupBurstTimestamps.get(sourceKey) ?? []).filter(time => now - time < 20_000);
     if (list.length) {
@@ -3491,7 +3509,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.59',
+              detail: '1.11.60',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3755,7 +3773,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.59',
+              detail: '1.11.60',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4738,7 +4756,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.59')
+            Text('版本 1.11.60')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5865,7 +5883,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.59',
+          detail: '1.11.60',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6143,7 +6161,10 @@ export struct Browser {
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       if (BuildProfile.DEBUG) {
-        ExtensionBackground();
+        ExtensionBackground({
+          tabs: this.tabs, active: this.active,
+          openTab: (address: string, active: boolean): number => this.openExtensionTab(address, active)
+        });
       }
       SafeAreaBackdrop({ paint: this.edgeColor(), lightContent: this.lightStatusContent() });
       Column() {

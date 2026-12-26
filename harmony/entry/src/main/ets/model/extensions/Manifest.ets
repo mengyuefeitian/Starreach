@@ -11,6 +11,8 @@ export interface ExtensionInfo {
   hosts: string[]
   // minimum_chrome_version 的主版本号，未声明时为 0
   minimumChrome: number
+  // 有在网页里运行的脚本（content_scripts）
+  hasPageScripts: boolean
 }
 
 export interface ManifestResult {
@@ -26,6 +28,8 @@ const SITE_SEPARATOR = '、'
 const LINE_TABS = '可以查看你打开的标签页'
 const LINE_STORAGE = '在本机保存设置和数据'
 const LINE_NETWORK = '可以拦截或修改网络请求'
+// 扩展脚本和网页脚本在同一个环境里，网页能冒充它发消息，见 Injection.ets
+const LINE_RISK = '恶意网页可能冒充此扩展向它发送请求'
 const LINE_OTHER = '还申请了这些权限：'
 const ALL_URLS = '<all_urls>'
 // 名称、版本超长视为格式错误，说明超长则截断，避免把权限说明挤出确认框或在里面仿写
@@ -142,6 +146,11 @@ function collectContentMatches(value: Object | undefined, into: string[]): boole
   return true
 }
 
+function runsOnPages(value: Object | undefined): boolean {
+  return Array.isArray(value) &&
+    (value as Object[]).some((item: Object): boolean => lengthOf(asObject(item)?.['matches']) > 0)
+}
+
 function largestIcon(value: Object | undefined): string {
   const icons = asObject(value)
   if (icons === undefined) {
@@ -222,7 +231,8 @@ export function readManifest(text: string, messages: string, kernel: number): Ma
     icon: largestIcon(manifest['icons']),
     permissions: permissions,
     hosts: hosts,
-    minimumChrome: minimumChrome
+    minimumChrome: minimumChrome,
+    hasPageScripts: runsOnPages(manifest['content_scripts'])
   }
   const result: ManifestResult = { info: info, problem: '' }
   return result
@@ -314,6 +324,11 @@ function siteLines(permissions: string[], hosts: string[]): string[] {
 
 export function permissionLines(permissions: string[], hosts: string[]): string[] {
   return siteLines(permissions, hosts).concat(featureLines(permissions), otherLines(otherPermissions(permissions)))
+}
+
+// 运行之前要让用户知道的风险，没有时为空
+export function riskLines(info: ExtensionInfo): string[] {
+  return info.hasPageScripts ? [LINE_RISK] : []
 }
 
 // <all_urls> 和 http、https、* 这几种协议属于网页；file、ftp 等与网页互不覆盖

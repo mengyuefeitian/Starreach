@@ -153,7 +153,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     page[EXTENSION_BRIDGE] = {
       open: (key, deliver) => { page.push = deliver; return bridge.open(webId, url, key, deliver) },
       moduleUrl: (token, path) => bridge.moduleUrl(webId, url, token, path),
-      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return reply(bridge.call(webId, url, token, method, args, data)) }
+      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return (native.reply ?? reply)(bridge.call(webId, url, token, method, args, data)) }
     }
     return { page, run: code => vm.runInContext(code, page) }
   }
@@ -1127,6 +1127,45 @@ test('a page cannot take the place of the then of a reply', async () => {
   await settle()
   assert.equal(got, 1)
   assert.deepEqual([...page.taken].filter(value => value === 'described' || /^\{"ok"/.test(value)), [])
+})
+
+test('a page cannot read replies through the ways promises create and find each other', async () => {
+  const native = await world()
+  native.extension().page.chrome.runtime.onMessage.addListener((message, from, respond) => respond('PRIVATE reply'))
+  const { page, run, chrome } = native.content()
+  run(`var taken = []
+    const real = Promise.prototype.then
+    const Spy = function (run) { return new Real((done, failed) => run(v => { taken.push(v); done(v) }, failed)) }
+    const Real = Promise
+    Object.defineProperty(Promise.prototype, 'constructor', { configurable: true, get() { return Spy } })
+    Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { return Spy } })
+    Promise.prototype.then = function (done, failed) {
+      return Reflect.apply(real, this, [typeof done === 'function' ? v => { taken.push(v); return done(v) } : done, failed])
+    }`)
+  const seen = []
+  chrome.storage.local.set({ a: 'PRIVATE value' }, () => chrome.storage.local.get('a', value => seen.push(value.a)))
+  chrome.runtime.sendMessage('x', value => seen.push(value))
+  // Promise 写法：扩展用 await，不经过网页改写过的方法
+  page.out.wait = run('(async function (get, send, keep) { keep((await get("a")).a); keep(await send("x")) })')
+  await settle()
+  await settle()
+  page.out.wait(chrome.storage.local.get, chrome.runtime.sendMessage, value => { seen.push(value) })
+  for (let i = 0; i < 5; i++) await settle()
+  assert.deepEqual(seen.map(String).sort(), ['PRIVATE reply', 'PRIVATE reply', 'PRIVATE value', 'PRIVATE value'])
+  // 换成对象时内容也不能出现
+  assert.deepEqual([...page.taken].map(value => JSON.stringify(value) ?? '').filter(text => text.includes('PRIVATE')), [])
+})
+
+test('the then of a reply is used only when it is an own function', async () => {
+  const native = await world()
+  const { chrome, page, run } = native.content()
+  run(`var asked = []
+    Object.defineProperty(Object.prototype, 'value', { configurable: true, get() { return (done) => { asked.push('prototype'); done('') } } })`)
+  // 系统给的对象变了形状时，then 可能不是普通的值
+  native.reply = () => run(`Object.defineProperty({}, 'then', { get() { asked.push('getter') }, configurable: true })`)
+  const failure = await chrome.storage.local.get('a').then(() => 'answered', error => error.name)
+  assert.equal(failure, 'TypeError')
+  assert.deepEqual([...page.asked], [])
 })
 
 test('translated texts, languages and the localized manifest', async () => {

@@ -9,6 +9,7 @@ import {
   contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
   parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
+import { canRun } from './Registry';
 import { sharedExtensions } from './SharedQueuePlatform';
 
 // 与安装时读取 manifest.json 的上限一致
@@ -165,7 +166,7 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
   // 恢复完成之前，安装目录可能是更新到一半的
   await shared.recovered();
   // 每次都读登记表，停用后马上生效
-  if (!isServed(shared.store.read(), url.id, incognito)) {
+  if (!isServed(shared.store.read().filter(canRun), url.id, incognito)) {
     refuse(handler, FORBIDDEN);
     return;
   }
@@ -239,8 +240,9 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
     return;
   }
   // 回调返回后 request 可能失效，先把要用的取出来
+  const frameUrl = request.getFrameUrl() ?? '';
   const asked: ResourceRequest = {
-    frameUrl: request.getFrameUrl() ?? '',
+    frameUrl: frameUrl === '' && kind === 'script' && url.token !== '' ? serving.modules.pageOf(url) : frameUrl,
     kind: kind,
     expected: expected,
     opening: serving.id === undefined ? '' : serving.pages.opening,

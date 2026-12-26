@@ -6,26 +6,42 @@ export interface InstalledExtension {
   info: ExtensionInfo
   enabled: boolean
   incognito: boolean
+  // 用户已看过 Manifest.ets 的 riskLines 并同意
+  riskAccepted: boolean
 }
+
+export type ExtensionSwitch = 'enabled' | 'incognito' | 'riskAccepted'
 
 // 扩展 ID 之后会用作目录名，其他内容一律不放行
 const EXTENSION_ID = /^[a-p]{32}$/
 
+// 在网页里运行脚本的扩展，要先同意风险说明
+export function needsConsent(item: InstalledExtension): boolean {
+  return item.info.hasPageScripts && !item.riskAccepted
+}
+
+// 能不能运行只看这里：后台、注入网页、提供包内文件都用它。无痕标签页另外还要看 incognito
+export function canRun(item: InstalledExtension): boolean {
+  return item.enabled && !needsConsent(item)
+}
+
 export function upsert(list: InstalledExtension[], id: string, info: ExtensionInfo): InstalledExtension[] {
   if (!list.some((item: InstalledExtension): boolean => item.id === id)) {
-    const added: InstalledExtension = { id: id, info: info, enabled: true, incognito: false }
+    const added: InstalledExtension = { id: id, info: info, enabled: true, incognito: false, riskAccepted: false }
     return list.concat([added])
   }
   return list.map((item: InstalledExtension): InstalledExtension => {
     if (item.id !== id) {
       return item
     }
-    const updated: InstalledExtension = { id: id, info: info, enabled: item.enabled, incognito: item.incognito }
+    const updated: InstalledExtension = {
+      id: id, info: info, enabled: item.enabled, incognito: item.incognito, riskAccepted: item.riskAccepted
+    }
     return updated
   })
 }
 
-export function withSwitch(list: InstalledExtension[], id: string, key: 'enabled' | 'incognito',
+export function withSwitch(list: InstalledExtension[], id: string, key: ExtensionSwitch,
   value: boolean): InstalledExtension[] {
   return list.map((item: InstalledExtension): InstalledExtension => {
     if (item.id !== id) {
@@ -35,7 +51,8 @@ export function withSwitch(list: InstalledExtension[], id: string, key: 'enabled
       id: item.id,
       info: item.info,
       enabled: key === 'enabled' ? value : item.enabled,
-      incognito: key === 'incognito' ? value : item.incognito
+      incognito: key === 'incognito' ? value : item.incognito,
+      riskAccepted: key === 'riskAccepted' ? value : item.riskAccepted
     }
     return changed
   })
@@ -78,7 +95,9 @@ function readInfo(value: Object | undefined): ExtensionInfo | undefined {
     icon: icon,
     permissions: info['permissions'] as string[],
     hosts: info['hosts'] as string[],
-    minimumChrome: info['minimumChrome'] as number
+    minimumChrome: info['minimumChrome'] as number,
+    // 旧条目没有记录，按有处理，要用户先同意
+    hasPageScripts: info['hasPageScripts'] !== false
   }
   return result
 }
@@ -110,7 +129,8 @@ function readEntry(value: Object): InstalledExtension | undefined {
     id: item['id'] as string,
     info: info,
     enabled: item['enabled'] === true,
-    incognito: item['incognito'] === true
+    incognito: item['incognito'] === true,
+    riskAccepted: item['riskAccepted'] === true
   }
   return installed
 }

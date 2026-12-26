@@ -55,7 +55,7 @@ export struct InstallPrompt {
     Column({ space: 14 }) {
       if (this.asking) {
         Text(this.asking.name).width('100%').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette.text);
-        Text('版本 ' + this.asking.version + (this.asking.update ? ' · 新版本需要更多权限' : ''))
+        Text('版本 ' + this.asking.version + (this.asking.moreAccess ? ' · 新版本需要更多权限' : ''))
           .width('100%').fontSize(13).fontColor(this.palette.secondary);
         Scroll() {
           Column({ space: 10 }) {
