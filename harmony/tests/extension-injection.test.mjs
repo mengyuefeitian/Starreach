@@ -9,6 +9,7 @@ const loadFile = async name => import('data:text/javascript,' + encodeURICompone
 
 const KEY = 'k3yK3yk3yK3yk3yK3y99'
 const MARK = 'm4rkM4rkm4rkM4rkm4rk'
+const PASS = 'p4ssP4ssp4ssP4ssp4ss'
 const ID = 'abcdefghijklmnop'.repeat(2)
 const NAME = 'starreach_' + ID
 const SHIM = `(function (key) {
@@ -51,12 +52,12 @@ const ALL = { matches: ['<all_urls>'], run_at: 'document_start' }
 const parsed = async (...entries) => (await loadFile('MatchPattern')).contentScripts(manifest(...entries))
 
 // entries 里的 js、css 直接写内容
-const build = async (entries, shim = SHIM, key = KEY, mark = MARK) => {
+const build = async (entries, shim = SHIM, key = KEY, mark = MARK, pass = PASS) => {
   const { buildInjection } = await loadFile('Injection')
   const names = (list, end) => list?.map((_, i) => `f${i}.${end}`)
   const scripts = await parsed(...entries.map(e => ({ ...e, js: names(e.js, 'js'), css: names(e.css, 'css') })))
   assert.equal(scripts.length, entries.length)
-  return buildInjection(scripts.map((script, i) => ({ script, js: entries[i].js ?? [], css: entries[i].css ?? [] })), shim, key, mark)
+  return buildInjection(scripts.map((script, i) => ({ script, js: entries[i].js ?? [], css: entries[i].css ?? [] })), shim, key, mark, pass)
 }
 const inject = async (entries, page = open(), shim) => {
   page.run(await build(entries, shim))
@@ -183,11 +184,12 @@ test('the page never sees the key or the whole script, even when it replaced the
   page.run(code)
   assert.deepEqual(list(page.run('order')), ['ext'])
   assert.ok(page.run('seen.length') > 0)
-  assert.equal(page.run(`seen.some(text => text.includes('${KEY}') || text.includes('${MARK}'))`), false)
+  assert.equal(page.run(`seen.some(text => text.includes('${KEY}') || text.includes('${MARK}') || text.includes('${PASS}'))`), false)
   // 密钥只作为参数出现一次
   assert.equal(code.split(KEY).length, 2)
   assert.equal(await build([isolated('1')], SHIM, KEY, 'short'), '')
   assert.equal(await build([isolated('1')], SHIM, KEY, KEY), '')
+  for (const pass of ['short', KEY, MARK]) assert.equal(await build([isolated('1')], SHIM, KEY, MARK, pass), '')
 })
 
 test('content scripts are read with their defaults', async () => {
@@ -358,8 +360,8 @@ test('modules get the extension objects only when the shim allows it', async () 
 // 内容每次不同时，V8 的编译缓存会留下每个网页的整份脚本
 test('the line added to a module is the same for every page', async () => {
   const { modulePrologue } = await loadFile('Injection')
-  assert.equal(modulePrologue(ID, 1, 4943344), `const {chrome,globalThis,window,self}=${NAME}("take",4943344);`)
-  assert.equal(modulePrologue(ID, 2, 5), `const {chrome,globalThis,window,self}=${NAME}_2("take",5);`)
+  assert.equal(modulePrologue(ID, 1, 4943344), `const {chrome,globalThis,window,self,fetch}=${NAME}("take",4943344);`)
+  assert.equal(modulePrologue(ID, 2, 5), `const {chrome,globalThis,window,self,fetch}=${NAME}_2("take",5);`)
 })
 
 // 用真正的模块执行一遍：先开门，再执行正文，最后关门，导出原样转出
@@ -367,7 +369,7 @@ test('the one-time module opens the way for the file right before it runs', asyn
   const { modulePrologue, moduleOpening, moduleWrapper } = await loadFile('Injection')
   const steps = []
   globalThis.log = text => steps.push(text)
-  globalThis[NAME] = (step, value) => { steps.push([step, value]); return step === 'take' ? { chrome: 'mine', globalThis: 1, window: 1, self: 1 } : undefined }
+  globalThis[NAME] = (step, value) => { steps.push([step, value]); return step === 'take' ? { chrome: 'mine', globalThis: 1, window: 1, self: 1, fetch: 1 } : undefined }
   const module = text => 'data:text/javascript,' + encodeURIComponent(text)
   const opening = module(moduleOpening(ID, 1))
   const load = async body => ({ ...await import(module(moduleWrapper(ID, 1, opening, module(modulePrologue(ID, 1, 7) + body)))) })

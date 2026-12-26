@@ -21,7 +21,7 @@
 // - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 总是返回“无法识别”。
 // - 监听者返回 Promise 时，得到的值作为回复，undefined 按不回复处理；Chrome 144 不看返回的 Promise。
 //   有监听者返回 true 时只等 sendResponse，与 Chrome 相同。
-(function (key, kind) {
+(function (key, kind, pass) {
   'use strict'
   const W = window
   const bridge = W.starreachExtension
@@ -43,8 +43,12 @@
   const STABLE_MS = 5000
   // 有调用在等，这么久没有动静就自己去取一次
   const WATCH_MS = 25000
-  const now = Date.now, fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
+  const now = Date.now, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
   const readerOf = W.ReadableStream.prototype.getReader, readNext = W.ReadableStreamDefaultReader.prototype.read
+
+  // 网页脚本运行之前的 fetch。门铃用它，也交给扩展的页面脚本：扩展常在网页里改写 window.fetch，
+  // 页面脚本自己的请求再经过改写的版本会不停地触发自己。再次注入时换成第一份保存的，见“一次性模块”
+  let fetch0 = W.fetch
 
   const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
   const CLOSED = 'The message port closed before a response was received.'
@@ -531,7 +535,12 @@
   let run = 1
   const accessorName = () => 'starreach_' + ID + (run === 1 ? '' : '_' + run)
   if (isPage) while (run <= MAX_RUNS && accessorName() in W) run++
-  if (run > MAX_RUNS) { tell('session.close', { __proto__: null }); return undefined }
+  // 此时 window.fetch 可能已经改写过，要用第一份保存的。口令只用在这里：取用函数可能是网页放的，不能把密钥交给它
+  if (run > 1) {
+    fetch0 = undefined
+    try { fetch0 = W['starreach_' + ID]('fetch', pass) } catch {}
+  }
+  if (run > MAX_RUNS || typeof fetch0 !== 'function') { tell('session.close', { __proto__: null }); return undefined }
   // 已经发出、还没有用过的地址
   const issued = { __proto__: null }
   const remember = address => {
@@ -561,6 +570,7 @@
   // 三个步骤见 Injection.ets 的 moduleWrapper，只有 take 能得到 chrome
   let isOpen = false
   const useModule = (step, value) => {
+    if (step === 'fetch') return typeof pass === 'string' && value === pass ? fetch0 : false
     // 模块导入的其他文件，和 document.open() 之后新的一份。都不影响放行
     if (step === 'count') { countScript(value); return false }
     if (step === 'replaced') { giveWay(value); return false }
@@ -1066,5 +1076,5 @@
 
   // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
   const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }
-  return { chrome, moduleName: accessorName(), useModule, network }
+  return { chrome, moduleName: accessorName(), useModule, network, fetch: fetch0 }
 })

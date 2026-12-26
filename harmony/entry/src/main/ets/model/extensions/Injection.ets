@@ -4,16 +4,23 @@
 // 因为系统的规则不支持路径和排除，而且一条写错就全部失效。
 //
 // 垫片（shim.js）的约定：
-// - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, useModule }。
+// - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key, kind, pass) => { chrome, moduleName, useModule, fetch }。
 // - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
 //   网页改写内置函数后调用 document.open()，仍可能拿到它，所以原生侧还要核对地址，见 Bridge.ets。
 // - 第二个参数 kind 只有 buildPageShim 使用。
+// - pass 只有 buildInjection 使用：document.open() 之后，新的一份凭它向旧的一份要最早的 fetch，useModule('fetch', pass) 返回它。
+//   同一个网页组件里每次都要相同。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
 // - moduleName 是网页全局里取用函数的名字，规则与 moduleAccessor 相同。useModule(step, value) 只在可以交出 chrome 时返回 true，
 //   三个步骤见本文件末尾的 modulePrologue。
 //
+// 页面脚本得到的 fetch 是网页脚本运行之前的，不会经过扩展或网页改写的 window.fetch；网页自己的 window.fetch 照样可以改写。
+//
 // 已知限制：
+// - XMLHttpRequest、history、JSON、canvas 等的改写在原型或共用的对象上，页面脚本与网页分不开。
+// - import() 的模块在顶层自己声明了 fetch（或 chrome、window、self）时是语法错误，不能运行。
+// - 扩展在网页打开之后才启用，网页又调用 document.open() 时，得到的可能是已经改写过的 fetch。
 // - 某个文件有语法错误时，本扩展的页面脚本全部不运行，不影响其他扩展。网页 CSP 禁止 eval，无法逐个文件隔离。
 // - 同一条目的文件共享 var 和普通 function，但不共享 let、const、class、async function 和生成器函数；不同条目之间只共享写到 window 上的内容。
 // - 多个文件的条目里，文件开头的 'use strict' 不生效。
@@ -51,7 +58,7 @@ const EXTENSION_ID = /^[a-p]{32}$/
 
 // 网页脚本开始运行之后才执行的代码（代理、延后的脚本）只能用这里先保存的函数和语法本身，
 // 不能调用 Array、Map、Function 原型上的方法，网页可能已经改写它们。
-const CORE = `(key, rules, shim) => {
+const CORE = `(key, pass, rules, shim) => {
 'use strict';
 const W = window, D = W.document, L = W.location, isTop = W === W.top;
 const apply = Reflect.apply, getValue = Reflect.get, setValue = Reflect.set, define = Reflect.defineProperty;
@@ -90,7 +97,7 @@ for (const k of ['Object', 'Array', 'String', 'Number', 'Boolean', 'Symbol', 'Bi
 
 // G 是扩展看到的 window：读取穿透到网页，写入留在 own。S 只用于 with，让没声明的名字也归扩展
 let G, S;
-const createScope = chrome => {
+const createScope = (chrome, fetch0) => {
   const own = { __proto__: null, chrome, browser: undefined };
   const wrap = f => {
     let p = apply(getWrapped, wrapped, [f]);
@@ -130,6 +137,7 @@ const createScope = chrome => {
     getPrototypeOf: () => protoOf(W), setPrototypeOf: () => false, preventExtensions: () => false
   });
   own.window = own.self = own.globalThis = own.frames = G;
+  if (typeof fetch0 === 'function') own.fetch = wrap(fetch0);
   if (isTop) own.top = own.parent = G;
   S = new Proxy0({ __proto__: null }, {
     __proto__: null,
@@ -143,13 +151,17 @@ const createScope = chrome => {
 let ready = false;
 if (rules.some((r, i) => active[i] && r.scripted && !r.main)) {
   try {
-    const made = shim(key), chrome = made && made.chrome;
+    const made = shim(key, '', pass), chrome = made && made.chrome;
     if (typeof chrome === 'object' && chrome !== null) {
-      createScope(chrome);
+      createScope(chrome, made.fetch);
       const name = made.moduleName, useModule = made.useModule;
       if (name && useModule) {
-        const pack = Object.freeze({ __proto__: null, chrome, globalThis: G, window: G, self: G });
-        if (name in W || !define(W, name, { __proto__: null, value: (step, value) => useModule(step, value) === true ? pack : undefined }))
+        const pack = Object.freeze({ __proto__: null, chrome, globalThis: G, window: G, self: G, fetch: G.fetch });
+        const use = (step, value) => {
+          const given = useModule(step, value);
+          return given === true ? pack : typeof given === 'function' ? given : undefined;
+        };
+        if (name in W || !define(W, name, { __proto__: null, value: use }))
           throw new Error('module accessor is taken');
       }
       ready = true;
@@ -232,16 +244,19 @@ function gated(source: InjectionSource, index: number, mark: string): string {
     label + ';}\n'
 }
 
-// key 和 mark 由原生侧为每个扩展、每个网页组件随机生成，16 到 64 个字母和数字；格式不对或两者相同时返回空，不注入。
+// key 和 mark 由原生侧为每个扩展、每个网页组件随机生成，pass 为每个网页组件生成一次，16 到 64 个字母和数字；
+// 格式不对或有相同的时返回空，不注入。
 // key 只作为参数出现一次；mark 用在代码块的标签里，网页可能读到。
 // 扩展代码要非严格模式，而核心是严格模式，所以分开写；外层函数里没有任何变量，扩展代码不会碰到。
-export function buildInjection(scripts: InjectionSource[], shim: string, key: string, mark: string): string {
-  if (scripts.length === 0 || !SECRET.test(key) || !SECRET.test(mark) || key === mark) {
+export function buildInjection(scripts: InjectionSource[], shim: string, key: string, mark: string,
+  pass: string): string {
+  if (scripts.length === 0 || !SECRET.test(key) || !SECRET.test(mark) || !SECRET.test(pass) || key === mark ||
+    pass === key || pass === mark) {
     return ''
   }
   const files = scripts.map((source: InjectionSource, index: number): string => gated(source, index, mark)).join('')
   const rules = JSON.stringify(scripts.map((source: InjectionSource): Rule => toRule(source)))
-  return '(' + CORE + ')(' + JSON.stringify(key) + ',' + rules + ',(' + shim + '\n))(function(){\n' + files + 'this.start();});'
+  return '(' + CORE + ')(' + JSON.stringify(key) + ',' + JSON.stringify(pass) + ',' + rules + ',(' + shim + '\n))(function(){\n' + files + 'this.start();});'
 }
 
 // 扩展自己的页面和后台用的脚本，要在扩展的任何脚本之前运行一次。内容自带密钥，两种装法任选：
@@ -288,5 +303,5 @@ export function moduleCount(id: string, bytes: number): string {
 // bytes 是文件大小
 export function modulePrologue(id: string, run: number, bytes: number): string {
   return EXTENSION_ID.test(id) && Number.isSafeInteger(bytes) && bytes >= 0 ?
-    'const {chrome,globalThis,window,self}=' + moduleAccessor(id, run) + '("take",' + bytes + ');' : ''
+    'const {chrome,globalThis,window,self,fetch}=' + moduleAccessor(id, run) + '("take",' + bytes + ');' : ''
 }

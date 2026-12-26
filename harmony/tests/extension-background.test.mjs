@@ -1348,7 +1348,7 @@ async function browsing(list, files, checked = [A, B]) {
     pane.controller = { registerJavaScriptProxy: (object, name, methods) => { pane.names.push(name); pane.bridge = object; pane.methods = methods },
       deleteJavaScriptRegister: name => { pane.names = pane.names.filter(one => one !== name) },
       getLastJavascriptProxyCallingFrameUrl: () => pane.frame }
-    pane.key = (at = 0) => pane.scripts[at].script.match(/\}\)\("(\w+)",\[/)[1]
+    pane.key = (at = 0) => pane.scripts[at].script.match(/\}\)\("(\w+)","\w+",\[/)[1]
     pane.open = key => {
       const text = pane.bridge.open(key ?? pane.key())
       const cut = text.indexOf('\n')
@@ -1696,7 +1696,7 @@ test('a module asked for before the browser knows the page is judged by the page
   assert.equal((await ask(opening, { site: 'cross-site' })).text, `starreach_${A}("open",import.meta.url);`)
   const moved = await first(body, { site: 'cross-site' })
   const file = `FILE /f/extensions/${A}/m.js`
-  assert.equal(second(moved.headers.location).text, `const {chrome,globalThis,window,self}=starreach_${A}("take",${file.length});${file}`)
+  assert.equal(second(moved.headers.location).text, `const {chrome,globalThis,window,self,fetch}=starreach_${A}("take",${file.length});${file}`)
   for (const used of [opening, body]) assert.equal((await ask(used, { site: 'cross-site' })).status, 403)
   // 同一个 window 里再运行一次的脚本，用另一个取用函数
   const again = await ask(served.scheme.modules.issue(A, 'm.js', PAGE) + '&starreach-run=2', { site: 'cross-site' })

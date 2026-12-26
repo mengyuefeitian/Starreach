@@ -59,6 +59,8 @@ interface Injected {
 
 interface TabView {
   webId: string;
+  // 见 Injection.ets 的 pass
+  pass: string;
   tabId: number;
   incognito: boolean;
   show: ShowScripts;
@@ -106,7 +108,7 @@ export class TabViews implements TabsWork {
   // 组件建立时调用。show 在返回之前就可能被调用，脚本从下一次加载网页开始生效
   add(tabId: number, incognito: boolean, show: ShowScripts): TabView {
     const view: TabView = {
-      webId: newWebId(), tabId: tabId, incognito: incognito, show: show, injected: [], modules: createModuleUrls(),
+      webId: newWebId(), pass: newMark(), tabId: tabId, incognito: incognito, show: show, injected: [], modules: createModuleUrls(),
       prepared: createPreparedFiles(), controller: undefined, hasBridge: false, isServing: false
     };
     this.work.sessions.addWeb(view.webId, tabId, incognito);
@@ -292,7 +294,8 @@ export class TabViews implements TabsWork {
 
   private script(view: TabView, item: PagePackage): ScriptItem {
     const made: ScriptItem = {
-      script: buildInjection(item.sources, this.work.shim(), this.work.sessions.grant(view.webId, item.id), newMark()),
+      script: buildInjection(item.sources, this.work.shim(), this.work.sessions.grant(view.webId, item.id), newMark(),
+        view.pass),
       scriptRules: ['*']
     };
     return made;

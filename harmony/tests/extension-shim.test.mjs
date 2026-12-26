@@ -19,6 +19,7 @@ const NO_RECEIVER = 'Could not establish connection. Receiving end does not exis
 const CLOSED = 'The message port closed before a response was received.'
 const MB = 1024 * 1024
 const MARK = 'M'.repeat(32)
+const PASS = 'SECRETpass' + 'P'.repeat(22)
 // 有调用在等时，隔这么久没有动静就自己去取一次
 const WATCH = 25000
 const PERMISSIONS = ['storage', 'tabs', 'alarms', 'offscreen', 'contextMenus', 'scripting', 'userScripts', 'sidePanel', 'webRequest',
@@ -255,11 +256,11 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     const [script] = contentScripts(JSON.stringify({ content_scripts: [{ matches, js: ['a.js'], run_at: 'document_start' }] }))
     declared.set(id, [script])
     const key = sessions.grant(webId, id)
-    made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK))
+    made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK, PASS))
     made.chrome = made.page.out.chrome
     // document.open() 之后系统在同一个 window 里再注入一次
     made.again = () => {
-      made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK))
+      made.run(buildInjection([{ script, js: [js], css: [] }], SHIM, key, MARK, PASS))
       return made.page.out.chrome
     }
     return made
@@ -1685,7 +1686,7 @@ test('extension pages get the way to proxy requests, content scripts never do', 
   content.page.push('{"type":"fetch.data","id":"1"}', 'AA==')
   await settle()
   assert.deepEqual(plain(content.page.errors), [])
-  content.run(`var made = (${SHIM})(${JSON.stringify(native.sessions.grant('t1', A))}, '')`)
+  content.run(`var made = (${SHIM})(${JSON.stringify(native.sessions.grant('t1', A))}, '', '${PASS}')`)
   assert.equal(typeof content.page.made.chrome, 'object')
   assert.equal(content.page.made.network, undefined)
 })
@@ -2032,4 +2033,82 @@ test('a call whose notice was lost is collected after a while, and nothing is as
   chrome.storage.local.set({ a: 3 }).catch(() => {})
   for (let i = 0; i < 5; i++) await quiet()
   assert.equal(takes, 2)
+})
+
+// ---- 网页里的 fetch ----
+// 与浏览器相同，不在 window 上调用时抛错；放在网页最开始，算原生的
+const NETWORK = `var sent = []
+  { const bell = fetch; window.fetch = function fetch(address, options) {
+    if (this !== undefined && this !== window) throw new TypeError('Illegal invocation')
+    if (/^starreach-extension:/.test(address)) return bell(address, options)
+    sent.push(address)
+    return Promise.resolve('native ' + address)
+  } }`
+// 视频字幕：扩展在网页里改写 fetch，看到字幕请求就通知页面脚本，页面脚本自己再下载一次
+const PATCH = `var noticed = 0
+  { const before = window.fetch; window.fetch = (address, options) => {
+    if (/[.]vtt/.test(address) && ++noticed < 50) onSubtitle(address)
+    return before(address, options)
+  } }`
+
+test('a request of a content script does not run into the patch the extension made in the page', async () => {
+  const { modulePrologue } = await loadFile('Injection')
+  const native = await world({ modules: ['main.js'] })
+  // 脚本里的 fetch、window.fetch 和 import() 的模块里的 fetch
+  const made = native.content('t1', { before: NETWORK, js: `out.chrome = chrome
+    out.ways = [a => fetch(a), a => window.fetch(a), a => globalThis.fetch(a), a => self.fetch(a), a => fetch.call(window, a)]` })
+  const { page, run } = made
+  page['starreach_' + A]('open', made.chrome.runtime.getURL('main.js'))
+  run(`out.ways.push(...(() => { ${modulePrologue(A, 1, 1)} return [a => fetch(a), a => window.fetch(a), a => globalThis.fetch(a), a => (0, fetch)(a, {})] })())`)
+  run(PATCH)
+  assert.equal(page.out.ways.length, 9)
+  for (let i = 0; i < page.out.ways.length; i++) {
+    run(`noticed = 0; sent.length = 0; window.onSubtitle = address => out.ways[${i}](address)`)
+    assert.equal(await run(`fetch('https://v.test/a.vtt')`), 'native https://v.test/a.vtt')
+    // 网页自己的一次，加上扩展下载的一次
+    assert.deepEqual([page.noticed, page.sent.length], [1, 2], 'way ' + i)
+  }
+  assert.deepEqual(plain(page.errors), [])
+})
+
+test('after document.open() the content script still gets the fetch from before the patches', async () => {
+  const { modulePrologue } = await loadFile('Injection')
+  const native = await world({ modules: ['main.js'] })
+  const made = native.content('t1', { before: NETWORK, js: 'out.chrome = chrome; out.get = a => fetch(a)' })
+  const { page, run } = made
+  run(PATCH)
+  for (const time of [2, 3]) {
+    const chrome = made.again()
+    page[`starreach_${A}_${time}`]('open', chrome.runtime.getURL('main.js'))
+    run(`out.fromModule = (() => { ${modulePrologue(A, time, 1)} return a => fetch(a) })()`)
+    for (const way of ['get', 'fromModule']) {
+      run(`noticed = 0; sent.length = 0; window.onSubtitle = address => out.${way}(address)`)
+      await run(`fetch('https://v.test/a.vtt')`)
+      assert.deepEqual([page.noticed, page.sent.length], [1, 2], way + time)
+    }
+  }
+  // 门铃也不经过网页的函数
+  await settle()
+  run(`var caught = []; { const before = window.fetch; window.fetch = (a, o) => { caught.push(a); return before(a, o) } }`)
+  made.again()
+  await settle()
+  assert.deepEqual(plain(page.caught), [])
+  assert.equal(page.doors.size, 1)
+})
+
+test('a page cannot ask the accessor for the saved fetch, and a forged accessor stops the extension', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const { page, run } = native.content('t1', { before: NETWORK })
+  const use = page['starreach_' + A]
+  for (const value of [undefined, '', 'x', true, MARK]) assert.equal(use('fetch', value), undefined)
+  assert.deepEqual(plain(run(`Object.getOwnPropertyNames(window).filter(name => typeof window[name] === 'function' && window[name] !== fetch &&
+    String(window[name]) === String(fetch))`)), [])
+  for (const forged of ['() => {}', '() => { throw 1 }', '5', '(...given) => { asked.push(given); return () => new Promise(() => {}) }']) {
+    const other = native.content('t2', { before: `var asked = []; window['starreach_${A}'] = ${forged};` })
+    const isFake = forged.includes('Promise')
+    assert.equal(other.chrome === undefined, !isFake, forged)
+    // 假的取用函数只得到专用的口令，得不到握手密钥
+    assert.deepEqual(plain(other.page.asked).filter(([step]) => step === 'fetch'), isFake ? [['fetch', PASS]] : [])
+    assert.equal(native.sessions.ofWeb('t2').length, isFake ? 1 : 0)
+  }
 })
