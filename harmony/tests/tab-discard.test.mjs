@@ -300,23 +300,51 @@ test('drawing on a canvas is input, moving over it or scrolling elsewhere is not
   }
 })
 
-test('a page that asks to be warned before it closes is kept, other listeners change nothing', async () => {
+// TED、必应等在每个网页都登记，只为统计。与浏览器自己的规则相同：用户没有操作过的网页不算
+const unloading = async hasBeenActive => {
   const { INPUT_BRIDGE, UNLOAD_WATCH } = await load()
-  const page = vm.createContext({ calls: [], added: [] })
+  const page = vm.createContext({ calls: [], added: [], navigator: hasBeenActive === undefined ? {} : { userActivation: { hasBeenActive } } })
   vm.runInContext(`var window = globalThis; window.${INPUT_BRIDGE} = { edited() { calls.push(1) } };
     class EventTarget { addEventListener(...given) { added.push([this, ...given]); return 'made' } }
     globalThis.EventTarget = EventTarget; var target = new EventTarget(); var native = EventTarget.prototype.addEventListener;
-    ${UNLOAD_WATCH}`, page)
+    window.addEventListener = native; ${UNLOAD_WATCH}`, page)
   const run = text => vm.runInContext(text, page)
+  return { page, run, warn: () => run("target.addEventListener('beforeunload', 1)"),
+    fire: (type, isTrusted = true) => page.added.filter(([, name]) => name === type).forEach(([, , listen]) => listen({ type, isTrusted })) }
+}
+
+test('a page that asks to be warned before it closes is kept once the user has used it', async () => {
+  for (const type of ['click', 'keydown']) {
+    const { page, warn, fire } = await unloading(false)
+    fire(type)
+    assert.equal(page.calls.length, 0)
+    page.navigator.userActivation.hasBeenActive = false
+    warn()
+    assert.equal(page.calls.length, 0, 'nobody has touched it')
+    fire(type, false)
+    assert.equal(page.calls.length, 0)
+    fire(type)
+    fire(type)
+    assert.equal(page.calls.length, 1)
+  }
+  // 操作之后才登记；不知道有没有操作过
+  for (const active of [true, undefined]) {
+    const { page, warn } = await unloading(active)
+    warn()
+    warn()
+    assert.equal(page.calls.length, 1)
+  }
+})
+
+test('watching for the warning does not change how listeners are added', async () => {
+  const { page, run } = await unloading(true)
+  const before = page.added.length
   assert.equal(run("target.addEventListener('scroll', 1, true)"), 'made')
-  assert.equal(run('added[0][0] === target && added[0][1] === "scroll" && added[0][2] === 1 && added[0][3] === true'), true)
-  assert.equal(page.calls.length, 0)
-  run("target.addEventListener('beforeunload', 1); target.addEventListener('beforeunload', 2)")
-  assert.deepEqual([page.calls.length, page.added.length], [1, 3])
+  assert.deepEqual([page.added.length, page.calls.length], [before + 1, 0])
+  assert.equal(run('(([self, ...rest]) => self === target && rest.join() === "scroll,1,true")(added.at(-1))'), true)
   assert.equal(run('EventTarget.prototype.addEventListener.name === native.name && EventTarget.prototype.addEventListener.length === native.length'), true)
-  // 没有登记监听时不去改网页
   const plain = vm.createContext({})
-  vm.runInContext('var window = globalThis; class T { addEventListener() {} } globalThis.EventTarget = T; var native = T.prototype.addEventListener;' + UNLOAD_WATCH, plain)
+  vm.runInContext('var window = globalThis; class T { addEventListener() {} } globalThis.EventTarget = T; var native = T.prototype.addEventListener;' + (await load()).UNLOAD_WATCH, plain)
   assert.equal(vm.runInContext('T.prototype.addEventListener === native', plain), true)
 })
 
@@ -327,6 +355,8 @@ test('a page is asked before it goes, and so are its frames', async () => {
   const main = (extra, frames = []) => { const made = frame(extra, frames); made.window = made; return made }
   assert.equal(ask(main()), 1)
   assert.equal(ask(main({ onbeforeunload: () => {} })), 0)
+  const used = hasBeenActive => ({ onbeforeunload: () => {}, navigator: { userActivation: { hasBeenActive } } })
+  assert.deepEqual([ask(main(used(true))), ask(main(used(false)))], [0, 1])
   assert.equal(ask(main({}, [frame(), frame({}, [frame({ onbeforeunload: () => {} })])])), 0)
   // 空白框架里不运行监听输入的脚本，里面有能编辑的内容就当作改过
   const doc = (designMode, found) => ({ designMode, querySelector: () => found ? {} : null })

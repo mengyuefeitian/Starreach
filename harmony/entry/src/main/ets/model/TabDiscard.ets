@@ -197,14 +197,14 @@ export class PageWork {
 
 // 丢弃之前问网页。返回 1 才能丢弃；弹出了对话框或没有反应时没有回答。
 // 这里还要查两种别处看不到的：
-// - 用 onbeforeunload 属性或标签写的。
+// - 用 onbeforeunload 属性或标签写的，用户操作过网页才算，见 UNLOAD_WATCH。
 // - 空白框架（about:blank）里的编辑器。系统不在那里运行 INPUT_WATCH（模拟器上确认过），有能编辑的内容就当作改过。
 const WATCHED = 'starreachWatched';
 export const IDLE_CHECK = `(() => {
   const editable = 'textarea,select,input:not([type=hidden]),[contenteditable]:not([contenteditable=false])';
   const asks = view => {
     try {
-      if (typeof view.onbeforeunload === 'function') return true;
+      if (typeof view.onbeforeunload === 'function' && view.navigator?.userActivation?.hasBeenActive !== false) return true;
       if (view !== window && !view.${WATCHED} && view.document &&
         (view.document.designMode === 'on' || view.document.querySelector(editable))) return true;
       for (let i = 0; i < view.length; i++) if (asks(view[i])) return true;
@@ -239,19 +239,28 @@ export const INPUT_WATCH = `(() => {
     window.addEventListener(name, seen, true);
 })()`;
 
-// 网页登记了 beforeunload，表示离开时可能丢失内容。放在扩展的脚本之后：扩展用的是改写之前的 addEventListener，
-// 否则沉浸式翻译在每个网页登记的都会算上，一个网页也丢弃不了
+// 网页登记了 beforeunload，表示离开时可能丢失内容。
+// - 用户点过或按过键才算，与浏览器自己的规则相同。很多网站（TED、必应）在每个网页都登记，只为统计，都算上就丢弃不了。
+// - 放在扩展的脚本之后：扩展用的是改写之前的 addEventListener，沉浸式翻译在每个网页登记的不算。
 export const UNLOAD_WATCH = `(() => {
   const bridge = window.${INPUT_BRIDGE};
   if (!bridge) return;
-  let isDone = false;
+  let isAsked = false, isDone = false;
   const target = EventTarget.prototype, apply = Reflect.apply;
+  const report = () => {
+    if (isDone) return;
+    isDone = true;
+    bridge.edited();
+  };
+  const used = event => { if (isAsked && event.isTrusted) report(); };
+  window.addEventListener('click', used, true);
+  window.addEventListener('keydown', used, true);
   target.addEventListener = new Proxy(target.addEventListener, {
     __proto__: null,
     apply: (add, self, given) => {
-      if (!isDone && given[0] === 'beforeunload') {
-        isDone = true;
-        bridge.edited();
+      if (given[0] === 'beforeunload') {
+        isAsked = true;
+        if (navigator.userActivation?.hasBeenActive !== false) report();
       }
       return apply(add, self, given);
     }
