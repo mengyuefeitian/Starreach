@@ -209,7 +209,7 @@ export class PreparedFiles {
   private use(entry: Entry, origin: string, isUnsure: boolean): void {
     if (entry.origins.indexOf(origin) >= 0) {
       entry.origins = without(entry.origins, origin)
-      entry.spent = isUnsure ? entry.spent.concat([origin]) : entry.spent
+      entry.spent = isUnsure ? entry.spent.concat([origin]).slice(-MAX_FILES) : entry.spent
     } else {
       entry.spent = without(entry.spent, origin)
     }

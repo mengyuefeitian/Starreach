@@ -163,6 +163,18 @@ test('requests without an origin do not use up what the checked page is waiting 
   assert.equal(files.size, 0)
 })
 
+test('a page that keeps loading the same script does not make the list of taken files grow', async () => {
+  const { files } = await setup()
+  let shared
+  for (let i = 0; i < 400; i++) {
+    shared = await share(files, BODY, async () => body(1))
+    assert.notEqual(take(files, shared, { origin: '' }), undefined)
+  }
+  let left = 0
+  while (take(files, shared) !== undefined) left++
+  assert.equal(left, 128)
+})
+
 test('files of an extension that was switched off or replaced are gone, also those still being read', async () => {
   const { files, timers } = await setup()
   const B = 'b'.repeat(32)
