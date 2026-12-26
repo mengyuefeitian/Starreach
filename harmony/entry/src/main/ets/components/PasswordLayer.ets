@@ -78,6 +78,8 @@ export struct PasswordLayer {
   // 填入指定标签；返回脚本结果
   fill: (tabId: number, script: string) => Promise<string> = async () => 'no_field';
 
+  // 正在等用户决定的标签页，0 表示没有
+  onPending: (tabId: number) => void = () => {};
   @State private prompt: Prompt | undefined = undefined;
   @State private items: CredentialMeta[] = [];
   @State private never: string[] = [];
@@ -147,6 +149,7 @@ export struct PasswordLayer {
   private dismiss(): void {
     clearTimeout(this.promptTimer);
     this.prompt = undefined;
+    this.onPending(0);
   }
 
   private show(tabId: number, origin: string, submitted: Submitted, update: boolean, usernames: string[]): void {
@@ -159,6 +162,7 @@ export struct PasswordLayer {
     next.update = update;
     next.usernames = usernames;
     this.prompt = next;
+    this.onPending(tabId);
     this.promptTimer = setTimeout(() => this.dismiss(), PROMPT_TIMEOUT_MS);
   }
 

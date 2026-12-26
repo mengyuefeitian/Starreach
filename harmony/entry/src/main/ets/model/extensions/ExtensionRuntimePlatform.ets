@@ -334,6 +334,11 @@ export class ExtensionRuntime implements ExtensionWatcher {
     return list;
   }
 
+  // 有可以运行的扩展
+  isOn(): boolean {
+    return this.runnable.length > 0;
+  }
+
   isStopped(id: string): boolean {
     return this.host.isStopped(id);
   }

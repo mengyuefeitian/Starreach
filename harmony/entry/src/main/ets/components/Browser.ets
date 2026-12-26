@@ -34,6 +34,8 @@ import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
 import { canAddTab, expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
+import { LIVE_TAB_LIMIT, LiveTab, TabKeeper } from '../model/TabDiscard';
+import { ExtensionRuntime, extensionRuntime } from '../model/extensions/ExtensionRuntimePlatform';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
@@ -219,6 +221,25 @@ export struct Browser {
   @State private askSensors: boolean = true;
   @State private allowUploads: boolean = true;
   private sitePermissionPending: boolean = false;
+  // 正在询问权限、询问是否保存密码的标签页，0 表示没有
+  private askingTab: number = 0;
+  private passwordTab: number = 0;
+  // 下载的编号 -> 标签页
+  private readonly downloadTabs: Map<string, number> = new Map();
+  private extensionRuntime?: ExtensionRuntime;
+  // 只在扩展启用时生效，见 TabDiscard.ets
+  private readonly keeper: TabKeeper = new TabKeeper({
+    limit: LIVE_TAB_LIMIT,
+    isOn: (): boolean => this.extensionRuntime?.isOn() === true,
+    tabs: (): LiveTab[] => this.tabs.map((tab: BrowserTab): LiveTab => this.liveTab(tab)),
+    active: (): number => this.active,
+    isIdle: (id: number): Promise<boolean> => this.isIdle(id),
+    discard: (id: number): void => this.discard(id),
+    later: (run: () => void, ms: number): (() => void) => {
+      const timer = setTimeout(run, ms);
+      return (): void => clearTimeout(timer);
+    }
+  });
   @State private sitePermissions: SitePermission[] = [];
   @State private visiblePermissionRules: SitePermission[] = [];
   @State private permissionKind: string = 'camera';
@@ -270,6 +291,7 @@ export struct Browser {
     if (BuildProfile.DEBUG) {
       // 等首屏出来再恢复上次中断的扩展安装；在此之前点安装会先触发它
       setTimeout(() => { void sharedExtensions(context as common.UIAbilityContext).recovered(); }, 500);
+      this.extensionRuntime = extensionRuntime(context as common.UIAbilityContext);
     }
     try {
       this.data = new BrowserData(context);
@@ -383,6 +405,7 @@ export struct Browser {
   }
 
   aboutToDisappear(): void {
+    this.keeper.stop();
     this.exitWebFullscreen();
     this.registerBack();
     clearInterval(this.expiryTimer);
@@ -524,7 +547,12 @@ export struct Browser {
 
   private async fillPassword(tabId: number, script: string): Promise<string> {
     const tab = this.tabs.find(item => item.id === tabId);
-    return tab?.attached ? tab.controller.runJavaScript(script) : 'no_field';
+    if (!tab?.attached) {
+      return 'no_field';
+    }
+    // 填进去的内容还没有提交
+    tab.hasUnsaved = true;
+    return tab.controller.runJavaScript(script);
   }
 
   private save(key: string, value: string): void {
@@ -866,6 +894,7 @@ export struct Browser {
     tab.title = target;
     tab.source = target;
     tab.pendingWindow = true;
+    tab.openerId = source.id;
     try {
       event.handler.setWebController(tab.controller);
     } catch {
@@ -1103,10 +1132,12 @@ export struct Browser {
     try {
       fileIo.mkdirSync(directory, true);
       this.downloads = [record, ...this.downloads];
+      this.downloadTabs.set(record.id, tab.id);
       item.start(record.path);
       this.toast('已开始下载');
     } catch {
       record.status = 'failed';
+      this.downloadTabs.delete(record.id);
       this.downloads = [record, ...this.downloads.filter(download => download.id !== record.id)];
       item.cancel();
       this.toast('无法开始下载');
@@ -1129,6 +1160,9 @@ export struct Browser {
     record.status = status === 'done' && !this.downloadExists(record.path) ? 'failed' : status;
     record.percent = Math.max(0, Math.min(100, item.getPercentComplete()));
     this.downloads = this.downloads.slice();
+    if (record.status !== 'active') {
+      this.downloadTabs.delete(record.id);
+    }
     if (record.status === 'done') {
       this.save('downloads', JSON.stringify(this.downloads.filter(download => download.status === 'done')));
       this.toast('下载完成，可在下载管理中保存到文件');
@@ -1268,6 +1302,7 @@ export struct Browser {
       return [];
     }
     this.sitePermissionPending = true;
+    this.askingTab = tab.id;
     try {
       const asking = candidate.filter(kind => tab.privateMode || this.siteDecision(requestedOrigin, kind) !== 'allow');
       let selected = candidate;
@@ -1336,6 +1371,7 @@ export struct Browser {
       return [];
     } finally {
       this.sitePermissionPending = false;
+      this.askingTab = 0;
     }
   }
 
@@ -1359,6 +1395,8 @@ export struct Browser {
     try {
       if (allowed.length) {
         request.grant(allowed);
+        // 可能正在录音录像或通话
+        tab.hasUnsaved = tab.hasUnsaved || permitted.includes('camera') || permitted.includes('microphone');
       } else {
         request.deny();
       }
@@ -1487,6 +1525,84 @@ export struct Browser {
       this.lastOrdinaryTab = tab.id;
     }
     this.persistSession();
+    this.keeper.soon();
+  }
+
+  private liveTab(tab: BrowserTab): LiveTab {
+    let isPlaying = tab.isAudible;
+    try {
+      isPlaying = isPlaying || (tab.attached && tab.controller.getMediaPlaybackState() === webview.MediaPlaybackState.PLAYING);
+    } catch {
+      // 没有网页，也就没有媒体
+    }
+    const live: LiveTab = {
+      id: tab.id, lastUsedAt: tab.lastUsedAt, isLive: tab.source !== '',
+      version: tab.rendererVersion + ':' + tab.navigationVersion, openerId: tab.openerId, hasUnsaved: tab.hasUnsaved,
+      isPosted: tab.isPosted, isPlaying: isPlaying,
+      isDownloading: Array.from(this.downloadTabs.values()).includes(tab.id),
+      hasPrompt: this.askingTab === tab.id || this.passwordTab === tab.id || this.externalLink?.tabId === tab.id ||
+        tab.blockedThreatUrl !== ''
+    };
+    return live;
+  }
+
+  private async isIdle(id: number): Promise<boolean> {
+    const tab = this.tabs.find(item => item.id === id);
+    if (!tab) {
+      return false;
+    }
+    // 渲染进程已经退出的网页没有内容可丢
+    return tab.rendererExited || (tab.attached && await tab.controller.runJavaScript('1') === '1');
+  }
+
+  // 去掉网页组件，标签页的编号、地址、标题和预览图都不变。切回去时由 activate 恢复
+  private discard(id: number): void {
+    const tab = this.tabs.find(item => item.id === id);
+    if (!tab) {
+      return;
+    }
+    tab.savedState = undefined;
+    try {
+      // 正在打开别的网页，或没有打开成功时，历史里的当前一项可能不是显示的地址
+      if (!tab.rendererExited && tab.controller.getUrl() === tab.address) {
+        tab.savedState = tab.controller.serializeWebState();
+      }
+    } catch {
+      // 按地址重新打开
+    }
+    tab.isRestoring = tab.savedState !== undefined && tab.savedState.length > 0;
+    if (!tab.isRestoring) {
+      tab.canBack = false;
+      tab.canForward = false;
+    }
+    this.setPasswordField(id, undefined);
+    tab.source = '';
+    tab.attached = false;
+    tab.pendingWindow = false;
+    tab.openerId = 0;
+    tab.isAudible = false;
+    tab.hasUnsaved = false;
+    tab.isPosted = false;
+    tab.error = '';
+    tab.networkError = 0;
+    tab.rendererExited = false;
+    tab.progress = 100;
+    tab.controller = new webview.WebviewController();
+    tab.rendererVersion++;
+    this.changed();
+  }
+
+  // 普通链接用 _blank 打开的网页与原来的网页没有联系，两边都可以丢弃
+  private checkOpener(tab: BrowserTab): void {
+    if (tab.openerId === 0 || !tab.attached) {
+      return;
+    }
+    const controller = tab.controller;
+    void controller.runJavaScript('!!window.opener').then(result => {
+      if (tab.controller === controller && result === 'false') {
+        tab.openerId = 0;
+      }
+    }).catch(() => {});
   }
 
   private createTab(privateMode: boolean): void {
@@ -1636,6 +1752,8 @@ export struct Browser {
       tab.canForward = false;
     }
     if (!tab.attached) {
+      tab.savedState = undefined;
+      tab.isRestoring = false;
       tab.source = address;
     } else {
       try {
@@ -1649,6 +1767,7 @@ export struct Browser {
     this.panel = '';
     this.changed();
     this.persistSession();
+    this.keeper.soon();
   }
 
   private changed(): void {
@@ -1659,6 +1778,7 @@ export struct Browser {
     if (!this.tabs.some(item => item.id === tab.id)) {
       return;
     }
+    this.checkOpener(tab);
     if (!this.clearingData || !this.clearHistory) {
       const items = tab.privateMode ? this.privateHistory : this.history;
       const updated = [new PageRecord(tab.address, tab.title), ...items.filter(item => item.address !== tab.address)]
@@ -1772,6 +1892,12 @@ export struct Browser {
     tab.openedFromHome = false;
     tab.attached = false;
     tab.pendingWindow = false;
+    tab.savedState = undefined;
+    tab.isRestoring = false;
+    tab.openerId = 0;
+    tab.hasUnsaved = false;
+    tab.isPosted = false;
+    tab.isAudible = false;
     tab.connectionSignal = ConnectionSignal.Unconfirmed;
     this.clearThreatBlock(tab);
     tab.controller = new webview.WebviewController();
@@ -3519,7 +3645,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.99',
+              detail: '1.11.100',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3783,7 +3909,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.99',
+              detail: '1.11.100',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4766,7 +4892,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.99')
+            Text('版本 1.11.100')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5894,7 +6020,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.99',
+          detail: '1.11.100',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6343,6 +6469,7 @@ export struct Browser {
         neverList: () => this.passwordNeverList(),
         saveNeverList: origins => this.save('password_never', JSON.stringify(origins)),
         onModeChange: mode => this.setPasswordMode(mode),
+        onPending: tabId => { this.passwordTab = tabId; },
         page: () => this.passwordPage(),
         fill: (tabId, script) => this.fillPassword(tabId, script)
       });

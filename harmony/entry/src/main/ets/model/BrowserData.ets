@@ -41,6 +41,14 @@ export class BrowserTab {
   canBack: boolean = false;
   canForward: boolean = false;
   openedFromHome: boolean = false;
+  // 太多网页时丢弃用，见 TabDiscard.ets。网页的历史只留在内存里，savedState 为空时按地址打开
+  savedState: Uint8Array | undefined = undefined;
+  isRestoring: boolean = false;
+  // 打开它的标签页；网页没有 window.opener 时改为 0
+  openerId: number = 0;
+  hasUnsaved: boolean = false;
+  isPosted: boolean = false;
+  isAudible: boolean = false;
   blockedThreatUrl: string = '';
   blockedThreatDomain: string = '';
   blockedThreatSource: string = '';

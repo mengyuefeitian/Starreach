@@ -7,6 +7,7 @@ import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
 import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
+import { INPUT_BRIDGE, INPUT_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { Field, originOf, parseField } from '../model/PasswordPolicy';
@@ -40,6 +41,21 @@ class PasswordBridge {
   }
 }
 
+// 只报告用户改过网页里的内容，没有参数和返回值
+class InputBridge {
+  private readonly onEdited: () => void;
+
+  constructor(onEdited: () => void) {
+    this.onEdited = onEdited;
+  }
+
+  edited(): void {
+    this.onEdited();
+  }
+}
+
+const INPUT_SCRIPTS: ScriptItem[] = [{ script: INPUT_WATCH, scriptRules: ['*'] }];
+
 @Component
 export struct WebPane {
   @ObjectLink tab: BrowserTab;
@@ -65,14 +81,16 @@ export struct WebPane {
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
   // 没有可以运行的扩展时为空
-  @State private extensionScripts: ScriptItem[] = [];
+  @State private extensionScripts: ScriptItem[] = BuildProfile.DEBUG ? INPUT_SCRIPTS : [];
   private extensions?: ExtensionTab;
+  // 正在进行的跳转是 POST 请求
+  private isPosting: boolean = false;
 
   aboutToAppear(): void {
     if (BuildProfile.DEBUG) {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       this.extensions = context && extensionRuntime(context).openTab(this.tab.id, this.tab.privateMode,
-        (scripts: ScriptItem[]): void => { this.extensionScripts = scripts; });
+        (scripts: ScriptItem[]): void => { this.extensionScripts = INPUT_SCRIPTS.concat(scripts); });
     }
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
       // 换页后旧页面的令牌仍在表里，来源要和当前地址一致
@@ -114,6 +132,7 @@ export struct WebPane {
         this.extensions?.abandoned('');
       }
       this.extensions?.starting(request.getRequestUrl());
+      this.isPosting = request.getRequestMethod() === 'POST';
     }
     return isBlocked;
   }
@@ -319,6 +338,34 @@ export struct WebPane {
     }
   }
 
+  // 没有启用扩展时也要知道有没有输入：扩展可能在网页打开之后才启用
+  private watchInput(): void {
+    try {
+      this.tab.controller.registerJavaScriptProxy(new InputBridge((): void => { this.tab.hasUnsaved = true; }), INPUT_BRIDGE,
+        ['edited']);
+    } catch {
+      // 不知道有没有输入，就当作有
+      this.tab.hasUnsaved = true;
+    }
+  }
+
+  // 恢复被丢弃的网页，网页会重新加载
+  private restore(): void {
+    const state = this.tab.savedState;
+    this.tab.savedState = undefined;
+    if (!this.tab.isRestoring) {
+      return;
+    }
+    try {
+      if (!state) {
+        throw new Error('No saved state');
+      }
+      this.tab.controller.restoreWebState(state);
+    } catch {
+      this.tab.controller.loadUrl(this.tab.address);
+    }
+  }
+
   private registerDownloads(): void {
     this.downloadDelegate.onBeforeDownload(item => {
       this.extensions?.abandoned(item.getUrl());
@@ -404,7 +451,7 @@ export struct WebPane {
   }
 
   build() {
-    Web({ src: this.tab.pendingWindow ? '' : this.tab.source, controller: this.tab.controller, incognitoMode: this.tab.privateMode, renderMode: RenderMode.ASYNC_RENDER })
+    Web({ src: this.tab.pendingWindow || this.tab.isRestoring ? '' : this.tab.source, controller: this.tab.controller, incognitoMode: this.tab.privateMode, renderMode: RenderMode.ASYNC_RENDER })
       // 自动填充按钮按这个控件的位置换算
       .id('web_' + this.tab.id)
       .width('100%')
@@ -434,7 +481,12 @@ export struct WebPane {
         this.updateAdSlotScan();
         this.registerDownloads();
         this.extensions?.attached(this.tab.controller);
+        if (BuildProfile.DEBUG) {
+          this.watchInput();
+        }
+        this.restore();
       })
+      .onAudioStateChanged((event: OnAudioStateChangedEvent): void => { this.tab.isAudible = event.playing; })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
       // 网页的每个请求都会调用，没有扩展时马上返回。不能只在需要时用 attributeModifier 装上：
       // 那样装的回调能收到请求，但应答的响应头会丢失（模拟器上确认过）
@@ -521,6 +573,9 @@ export struct WebPane {
       .onNavigationEntryCommitted((event: LoadCommittedDetails): void => {
         if (event.isMainFrame && !event.isSameDocument) {
           this.extensions?.navigated(event.url);
+          this.tab.isPosted = this.isPosting;
+          // 网页脚本关闭时看不到有没有输入
+          this.tab.hasUnsaved = !this.javaScriptEnabled || !this.navigationJavaScript;
         }
         if (event.isMainFrame) {
           this.updateNavigation();
