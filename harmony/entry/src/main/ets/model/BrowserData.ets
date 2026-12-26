@@ -1,3 +1,4 @@
+import { PageWork } from './TabDiscard';
 import { preferences } from '@kit.ArkData';
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
@@ -46,9 +47,7 @@ export class BrowserTab {
   isRestoring: boolean = false;
   // 打开它的标签页；网页没有 window.opener 时改为 0
   openerId: number = 0;
-  hasUnsaved: boolean = false;
-  isPosted: boolean = false;
-  isAudible: boolean = false;
+  work: PageWork = new PageWork();
   blockedThreatUrl: string = '';
   blockedThreatDomain: string = '';
   blockedThreatSource: string = '';

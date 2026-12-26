@@ -34,7 +34,7 @@ import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
 import { canAddTab, expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
-import { LIVE_TAB_LIMIT, LiveTab, TabKeeper } from '../model/TabDiscard';
+import { IDLE_CHECK, LIVE_TAB_LIMIT, LiveTab, MAX_STATE_BYTES, PageWork, TabKeeper } from '../model/TabDiscard';
 import { ExtensionRuntime, extensionRuntime } from '../model/extensions/ExtensionRuntimePlatform';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
@@ -292,6 +292,7 @@ export struct Browser {
       // 等首屏出来再恢复上次中断的扩展安装；在此之前点安装会先触发它
       setTimeout(() => { void sharedExtensions(context as common.UIAbilityContext).recovered(); }, 500);
       this.extensionRuntime = extensionRuntime(context as common.UIAbilityContext);
+      this.extensionRuntime.onRunnable = (): void => this.keeper.soon();
     }
     try {
       this.data = new BrowserData(context);
@@ -405,6 +406,9 @@ export struct Browser {
   }
 
   aboutToDisappear(): void {
+    if (this.extensionRuntime) {
+      this.extensionRuntime.onRunnable = (): void => {};
+    }
     this.keeper.stop();
     this.exitWebFullscreen();
     this.registerBack();
@@ -551,7 +555,7 @@ export struct Browser {
       return 'no_field';
     }
     // 填进去的内容还没有提交
-    tab.hasUnsaved = true;
+    tab.work.edited();
     return tab.controller.runJavaScript(script);
   }
 
@@ -1396,7 +1400,9 @@ export struct Browser {
       if (allowed.length) {
         request.grant(allowed);
         // 可能正在录音录像或通话
-        tab.hasUnsaved = tab.hasUnsaved || permitted.includes('camera') || permitted.includes('microphone');
+        if (permitted.includes('camera') || permitted.includes('microphone')) {
+          tab.work.edited();
+        }
       } else {
         request.deny();
       }
@@ -1433,6 +1439,8 @@ export struct Browser {
       event.result.handleFileList([]);
       return true;
     }
+    // 很多网站的选择框没有放进网页，网页里收不到选好文件的事件
+    tab.work.edited();
     return false; // ArkWeb opens its native picker and the user chooses the files.
   }
 
@@ -1529,19 +1537,20 @@ export struct Browser {
   }
 
   private liveTab(tab: BrowserTab): LiveTab {
-    let isPlaying = tab.isAudible;
+    let hasMedia = false;
     try {
-      isPlaying = isPlaying || (tab.attached && tab.controller.getMediaPlaybackState() === webview.MediaPlaybackState.PLAYING);
+      hasMedia = tab.attached && tab.controller.getMediaPlaybackState() === webview.MediaPlaybackState.PLAYING;
     } catch {
       // 没有网页，也就没有媒体
     }
     const live: LiveTab = {
       id: tab.id, lastUsedAt: tab.lastUsedAt, isLive: tab.source !== '',
-      version: tab.rendererVersion + ':' + tab.navigationVersion, openerId: tab.openerId, hasUnsaved: tab.hasUnsaved,
-      isPosted: tab.isPosted, isPlaying: isPlaying,
+      version: tab.rendererVersion + ':' + tab.navigationVersion, openerId: tab.openerId, hasUnsaved: tab.work.hasUnsaved,
+      isPosted: tab.work.isPosted, isPlaying: tab.work.isPlaying(hasMedia),
       isDownloading: Array.from(this.downloadTabs.values()).includes(tab.id),
       hasPrompt: this.askingTab === tab.id || this.passwordTab === tab.id || this.externalLink?.tabId === tab.id ||
-        tab.blockedThreatUrl !== ''
+        tab.blockedThreatUrl !== '',
+      isBusy: tab.work.isBusy(tab.progress), canReload: isWebAddress(tab.address)
     };
     return live;
   }
@@ -1552,7 +1561,11 @@ export struct Browser {
       return false;
     }
     // 渲染进程已经退出的网页没有内容可丢
-    return tab.rendererExited || (tab.attached && await tab.controller.runJavaScript('1') === '1');
+    if (tab.rendererExited) {
+      return true;
+    }
+    // 显示的不是标签页的地址：正在打开别的网页，或没有打开成功
+    return tab.attached && tab.controller.getUrl() === tab.address && await tab.controller.runJavaScript(IDLE_CHECK) === '1';
   }
 
   // 去掉网页组件，标签页的编号、地址、标题和预览图都不变。切回去时由 activate 恢复
@@ -1563,14 +1576,12 @@ export struct Browser {
     }
     tab.savedState = undefined;
     try {
-      // 正在打开别的网页，或没有打开成功时，历史里的当前一项可能不是显示的地址
-      if (!tab.rendererExited && tab.controller.getUrl() === tab.address) {
-        tab.savedState = tab.controller.serializeWebState();
-      }
+      const state = tab.rendererExited ? undefined : tab.controller.serializeWebState();
+      tab.savedState = state && state.length > 0 && state.length <= MAX_STATE_BYTES ? state : undefined;
     } catch {
       // 按地址重新打开
     }
-    tab.isRestoring = tab.savedState !== undefined && tab.savedState.length > 0;
+    tab.isRestoring = tab.savedState !== undefined;
     if (!tab.isRestoring) {
       tab.canBack = false;
       tab.canForward = false;
@@ -1580,9 +1591,7 @@ export struct Browser {
     tab.attached = false;
     tab.pendingWindow = false;
     tab.openerId = 0;
-    tab.isAudible = false;
-    tab.hasUnsaved = false;
-    tab.isPosted = false;
+    tab.work = new PageWork();
     tab.error = '';
     tab.networkError = 0;
     tab.rendererExited = false;
@@ -1745,6 +1754,7 @@ export struct Browser {
     tab.progress = 0;
     if (tab.rendererExited) {
       tab.controller = new webview.WebviewController();
+      tab.work = new PageWork();
       tab.pendingWindow = false;
       tab.rendererVersion++;
       tab.rendererExited = false;
@@ -1895,9 +1905,7 @@ export struct Browser {
     tab.savedState = undefined;
     tab.isRestoring = false;
     tab.openerId = 0;
-    tab.hasUnsaved = false;
-    tab.isPosted = false;
-    tab.isAudible = false;
+    tab.work = new PageWork();
     tab.connectionSignal = ConnectionSignal.Unconfirmed;
     this.clearThreatBlock(tab);
     tab.controller = new webview.WebviewController();
@@ -3645,7 +3653,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.103',
+              detail: '1.11.115',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3909,7 +3917,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.103',
+              detail: '1.11.115',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4892,7 +4900,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.103')
+            Text('版本 1.11.115')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6020,7 +6028,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.103',
+          detail: '1.11.115',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

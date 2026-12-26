@@ -10,16 +10,23 @@ const load = async () => import('data:text/javascript,' + encodeURIComponent(str
 
 // 编号越小越久没用
 const page = (id, extra = {}) => ({ id, lastUsedAt: id * 10, isLive: true, version: 'v' + id, openerId: 0, hasUnsaved: false, isPosted: false,
-  isPlaying: false, isDownloading: false, hasPrompt: false, ...extra })
+  isPlaying: false, isDownloading: false, hasPrompt: false, isBusy: false, canReload: true, ...extra })
 const pages = (count, extra = {}) => Array.from({ length: count }, (_, i) => page(i + 1, extra[i + 1]))
 const order = async (tabs, active, limit = 2) => (await load()).discardable(tabs, active, limit)
 
 test('nothing is discarded within the limit, and the least recently used pages go first beyond it', async () => {
   assert.deepEqual(await order(pages(10), 10, 10), [])
   assert.deepEqual(await order(pages(4), 4, 4), [])
-  assert.deepEqual(await order(pages(4), 4, 3), [1, 2, 3])
-  const mixed = [page(1, { lastUsedAt: 50 }), page(2, { lastUsedAt: 30 }), page(3, { lastUsedAt: 40 }), page(4, { lastUsedAt: 60 })]
-  assert.deepEqual(await order(mixed, 4), [2, 3, 1])
+  assert.deepEqual(await order(pages(6), 6, 5), [1, 2, 3])
+  const mixed = [50, 30, 40, 60, 70, 80].map((lastUsedAt, i) => page(i + 1, { lastUsedAt }))
+  assert.deepEqual(await order(mixed, 6), [2, 3, 1])
+})
+
+test('the three most recently used pages stay, however many others cannot go', async () => {
+  assert.deepEqual(await order(pages(4), 4, 2), [1])
+  const kept = Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(id => [id, { hasUnsaved: true }]))
+  assert.deepEqual(await order(pages(13, kept), 13, 10), [])
+  assert.deepEqual(await order(pages(14, kept), 14, 10), [11])
 })
 
 test('tabs without a page of their own do not count', async () => {
@@ -27,7 +34,7 @@ test('tabs without a page of their own do not count', async () => {
 })
 
 test('the current tab stays, even when it was used before the others', async () => {
-  assert.deepEqual(await order(pages(3), 1), [2, 3])
+  assert.deepEqual(await order(pages(6), 1), [2, 3])
 })
 
 for (const [name, extra] of [
@@ -35,20 +42,23 @@ for (const [name, extra] of [
   ['a page that is downloading', { isDownloading: true }],
   ['a page with input that was not sent, or with a chosen file', { hasUnsaved: true }],
   ['a page that came from a POST request', { isPosted: true }],
-  ['a page with a pending prompt', { hasPrompt: true }]
+  ['a page with a pending prompt', { hasPrompt: true }],
+  ['a page that is still loading or sending a form', { isBusy: true }],
+  ['a page whose address cannot be opened again', { canReload: false }]
 ]) {
   test(name + ' stays', async () => {
-    assert.deepEqual(await order(pages(4, { 1: extra }), 4), [2, 3])
+    assert.deepEqual(await order(pages(6, { 1: extra }), 6), [2, 3])
   })
 }
 
 test('a page opened by window.open and the page that opened it both stay, until one of them is closed', async () => {
   const opened = page(2, { openerId: 1 })
-  assert.deepEqual(await order([page(1), opened, page(3), page(4)], 4), [3])
+  const rest = [page(3), page(4), page(5), page(6)]
+  assert.deepEqual(await order([page(1), opened, ...rest], 6), [3])
   // 打开它的标签页已经关闭
-  assert.deepEqual(await order([opened, page(3), page(4)], 4), [2, 3])
+  assert.deepEqual(await order([opened, ...rest], 6), [2, 3])
   // 打开它的标签页还没有恢复，网页之间已经没有联系
-  assert.deepEqual(await order([page(1, { isLive: false }), opened, page(3), page(4)], 4), [2, 3])
+  assert.deepEqual(await order([page(1, { isLive: false }), opened, ...rest], 6), [2, 3])
 })
 
 test('the limit is exceeded when no page may go', async () => {
@@ -69,7 +79,7 @@ const keeper = async (tabs, { active = tabs.length, limit = 2, ask = async () =>
 }
 
 test('only as many pages go as needed', async () => {
-  const made = await keeper(pages(5))
+  const made = await keeper(pages(6), { limit: 3 })
   await made.keeper.check()
   assert.deepEqual([made.asked, made.gone], [[1, 2, 3], [1, 2, 3]])
   await made.keeper.check()
@@ -77,13 +87,13 @@ test('only as many pages go as needed', async () => {
 })
 
 test('nothing happens while no extension is on', async () => {
-  const made = await keeper(pages(5), { isOn: () => false })
+  const made = await keeper(pages(8), { isOn: () => false })
   await made.keeper.check()
   assert.deepEqual([made.asked, made.gone], [[], []])
 })
 
 test('a page that says no, fails or does not answer stays and the next one goes', async () => {
-  const made = await keeper(pages(6), { limit: 5, ask: id => id === 1 ? Promise.resolve(false) : id === 2 ? Promise.reject(new Error()) :
+  const made = await keeper(pages(8), { limit: 7, ask: id => id === 1 ? Promise.resolve(false) : id === 2 ? Promise.reject(new Error()) :
     id === 3 ? new Promise(() => {}) : Promise.resolve(true) })
   await made.keeper.check()
   assert.deepEqual([made.asked, made.gone], [[1, 2, 3, 4], [4]])
@@ -98,7 +108,7 @@ test('what happens while a page is asked counts', async () => {
     made => { made.tabs = made.tabs.map(tab => tab.id === 1 ? { ...tab, version: 'other' } : tab) }
   ]
   for (const change of changes) {
-    const made = await keeper(pages(4), { limit: 3, ask: async (id, state) => { if (id === 1) change(state); return true } })
+    const made = await keeper(pages(5), { limit: 4, ask: async (id, state) => { if (id === 1) change(state); return true } })
     await made.keeper.check()
     assert.equal(made.gone.includes(1), false, String(change))
   }
@@ -106,10 +116,10 @@ test('what happens while a page is asked counts', async () => {
 
 test('checks do not run side by side, and one asked for meanwhile runs afterwards', async () => {
   let release
-  const made = await keeper(pages(3), { ask: () => new Promise(resolve => { release = resolve }) })
+  const made = await keeper(pages(4), { limit: 3, ask: () => new Promise(resolve => { release = resolve }) })
   const first = made.keeper.check()
-  made.tabs = [...made.tabs, page(4)]
-  made.active = 4
+  made.tabs = [...made.tabs, page(5)]
+  made.active = 5
   const second = made.keeper.check()
   assert.deepEqual(made.asked, [1])
   release(true)
@@ -120,13 +130,119 @@ test('checks do not run side by side, and one asked for meanwhile runs afterward
 })
 
 test('switching quickly asks for one check after a pause', async () => {
-  const made = await keeper(pages(4))
+  const made = await keeper(pages(5), { limit: 3 })
   made.keeper.soon()
   made.keeper.soon()
   made.keeper.soon()
   await new Promise(resolve => setTimeout(resolve, 80))
   assert.deepEqual(made.gone, [1, 2])
   assert.deepEqual(made.asked, [1, 2])
+})
+
+// ---- 网页里有什么会丢失 ----
+const work = async () => {
+  const { PageWork } = await load()
+  const clock = { now: 1e12 }
+  return { clock, page: new PageWork(() => clock.now) }
+}
+const NEW = false, OLD = true
+
+test('input marks a page until another page is opened', async () => {
+  const { page } = await work()
+  assert.equal(page.hasUnsaved, false)
+  page.edited()
+  assert.equal(page.hasUnsaved, true)
+  page.committed(NEW, true)
+  assert.equal(page.hasUnsaved, false)
+})
+
+test('going back to pages after input marks them again, for as long as the web view lives', async () => {
+  const { page } = await work()
+  page.edited()
+  page.committed(NEW, true)
+  page.committed(NEW, true)
+  page.committed(OLD, true)
+  assert.equal(page.hasUnsaved, true)
+  page.committed(OLD, true)
+  assert.equal(page.hasUnsaved, true)
+  page.committed(NEW, true)
+  assert.equal(page.hasUnsaved, false)
+  const clean = (await work()).page
+  clean.committed(NEW, true)
+  clean.committed(OLD, true)
+  assert.equal(clean.hasUnsaved, false)
+})
+
+test('the result of a POST request is known, also after going back to it', async () => {
+  const { page } = await work()
+  page.starting(true)
+  page.committed(NEW, true)
+  assert.equal(page.isPosted, true)
+  page.starting(false)
+  page.committed(NEW, true)
+  assert.equal(page.isPosted, false)
+  // 系统不一定报告后退的请求
+  page.committed(OLD, true)
+  assert.equal(page.isPosted, true)
+  // POST 之后跳转到普通网页
+  const other = (await work()).page
+  other.starting(true)
+  other.starting(false)
+  other.committed(NEW, true)
+  assert.equal(other.isPosted, false)
+  // 上一次跳转的方式不能算到没有报告的下一次
+  other.starting(true)
+  other.committed(NEW, true)
+  other.committed(NEW, true)
+  assert.equal(other.isPosted, false)
+})
+
+test('a page that cannot be watched counts as changed, on every page after that too', async () => {
+  const { page } = await work()
+  page.unwatched()
+  assert.equal(page.hasUnsaved, true)
+  page.committed(NEW, true)
+  assert.equal(page.hasUnsaved, true)
+  // 网页脚本关闭
+  const other = (await work()).page
+  other.committed(NEW, false)
+  assert.equal(other.hasUnsaved, true)
+})
+
+test('a page that loads or sends a form is busy, but not for ever', async () => {
+  const { page, clock } = await work()
+  assert.equal(page.isBusy(100), false)
+  page.starting(false)
+  assert.equal(page.isBusy(30), true)
+  assert.equal(page.isBusy(100), false)
+  clock.now += 61000
+  assert.equal(page.isBusy(30), false)
+  page.starting(true)
+  assert.equal(page.isBusy(100), true)
+  clock.now += 61000
+  assert.equal(page.isBusy(100), true)
+  clock.now += 300000
+  assert.equal(page.isBusy(100), false)
+  page.starting(true)
+  page.committed(NEW, true)
+  assert.equal(page.isBusy(100), false)
+})
+
+test('a page still counts as playing for a minute after its last sound', async () => {
+  const { page, clock } = await work()
+  assert.equal(page.isPlaying(false), false)
+  page.sound(true)
+  clock.now += 600000
+  assert.equal(page.isPlaying(false), true)
+  page.sound(false)
+  clock.now += 59000
+  assert.equal(page.isPlaying(false), true)
+  clock.now += 2000
+  assert.equal(page.isPlaying(false), false)
+  // 没有声音，但媒体在播放
+  assert.equal(page.isPlaying(true), true)
+  clock.now += 59000
+  assert.equal(page.isPlaying(false), true)
 })
 
 // ---- 网页里的脚本 ----
@@ -136,11 +252,11 @@ const watched = async () => {
   vm.runInContext(`var window = globalThis; window.${INPUT_BRIDGE} = { edited(...given) { calls.push(given) } }
     window.addEventListener = (name, run, capture) => listeners.push({ name, run, capture });
     ${INPUT_WATCH}`, page)
-  return { page, fire: (name, isTrusted = true) => page.listeners.filter(item => item.name === name).forEach(item => item.run({ isTrusted })) }
+  return { page, fire: (name, isTrusted = true, extra = {}) => page.listeners.filter(item => item.name === name).forEach(item => item.run({ type: name, isTrusted, composedPath: () => [], ...extra })) }
 }
 
 test('the first thing the user types, picks, pastes or drops is reported, once', async () => {
-  for (const name of ['input', 'change', 'paste', 'drop']) {
+  for (const name of ['input', 'change', 'paste', 'drop', 'beforeinput', 'compositionstart']) {
     const { page, fire } = await watched()
     fire(name)
     fire(name)
@@ -158,6 +274,76 @@ test('changes made by the page itself are not input', async () => {
   assert.equal(page.calls.length, 1)
 })
 
+test('a key that types a character is input, a shortcut or a movement key is not', async () => {
+  for (const [event, expected] of [
+    [{ key: 'a' }, 1], [{ key: '字' }, 1], [{ key: 'A', shiftKey: true }, 1], [{ key: '@', ctrlKey: true, altKey: true }, 1],
+    [{ key: 'Unidentified' }, 1], [{ key: 'Process' }, 1], [{ key: 'Backspace' }, 1], [{ key: 'Enter' }, 1],
+    [{ key: 'c', ctrlKey: true }, 0], [{ key: 'r', metaKey: true }, 0], [{ key: 'ArrowDown' }, 0], [{ key: 'Shift' }, 0], [{ key: 'Escape' }, 0]
+  ]) {
+    const { page, fire } = await watched()
+    fire('keydown', true, event)
+    assert.equal(page.calls.length, expected, JSON.stringify(event))
+    fire('keydown', false, { key: 'a' })
+    assert.equal(page.calls.length, expected)
+  }
+})
+
+test('drawing on a canvas is input, moving over it or scrolling elsewhere is not', async () => {
+  const on = tagName => ({ composedPath: () => [{ tagName }] })
+  for (const [isTrusted, event, expected] of [
+    [true, { buttons: 1, ...on('CANVAS') }, 1], [true, { buttons: 1, ...on('canvas') }, 1],
+    [true, { buttons: 0, ...on('CANVAS') }, 0], [true, { buttons: 1, ...on('DIV') }, 0], [false, { buttons: 1, ...on('CANVAS') }, 0]
+  ]) {
+    const { page, fire } = await watched()
+    fire('pointermove', isTrusted, event)
+    assert.equal(page.calls.length, expected, JSON.stringify([isTrusted, event]))
+  }
+})
+
+test('a page that asks to be warned before it closes is kept, other listeners change nothing', async () => {
+  const { INPUT_BRIDGE, UNLOAD_WATCH } = await load()
+  const page = vm.createContext({ calls: [], added: [] })
+  vm.runInContext(`var window = globalThis; window.${INPUT_BRIDGE} = { edited() { calls.push(1) } };
+    class EventTarget { addEventListener(...given) { added.push([this, ...given]); return 'made' } }
+    globalThis.EventTarget = EventTarget; var target = new EventTarget(); var native = EventTarget.prototype.addEventListener;
+    ${UNLOAD_WATCH}`, page)
+  const run = text => vm.runInContext(text, page)
+  assert.equal(run("target.addEventListener('scroll', 1, true)"), 'made')
+  assert.equal(run('added[0][0] === target && added[0][1] === "scroll" && added[0][2] === 1 && added[0][3] === true'), true)
+  assert.equal(page.calls.length, 0)
+  run("target.addEventListener('beforeunload', 1); target.addEventListener('beforeunload', 2)")
+  assert.deepEqual([page.calls.length, page.added.length], [1, 3])
+  assert.equal(run('EventTarget.prototype.addEventListener.name === native.name && EventTarget.prototype.addEventListener.length === native.length'), true)
+  // 没有登记监听时不去改网页
+  const plain = vm.createContext({})
+  vm.runInContext('var window = globalThis; class T { addEventListener() {} } globalThis.EventTarget = T; var native = T.prototype.addEventListener;' + UNLOAD_WATCH, plain)
+  assert.equal(vm.runInContext('T.prototype.addEventListener === native', plain), true)
+})
+
+test('a page is asked before it goes, and so are its frames', async () => {
+  const { IDLE_CHECK } = await load()
+  const ask = setup => vm.runInContext(IDLE_CHECK, vm.createContext(Object.assign(vm.createContext({}), setup)))
+  const frame = (extra = {}, frames = []) => ({ onbeforeunload: null, length: frames.length, ...frames, ...extra })
+  const main = (extra, frames = []) => { const made = frame(extra, frames); made.window = made; return made }
+  assert.equal(ask(main()), 1)
+  assert.equal(ask(main({ onbeforeunload: () => {} })), 0)
+  assert.equal(ask(main({}, [frame(), frame({}, [frame({ onbeforeunload: () => {} })])])), 0)
+  // 空白框架里不运行监听输入的脚本，里面有能编辑的内容就当作改过
+  const doc = (designMode, found) => ({ designMode, querySelector: () => found ? {} : null })
+  assert.equal(ask(main({}, [frame({ document: doc('on', false) })])), 0)
+  assert.equal(ask(main({}, [frame({}, [frame({ document: doc('off', true) })])])), 0)
+  assert.equal(ask(main({}, [frame({ document: doc('off', false) })])), 1)
+  assert.equal(ask(main({}, [frame({ document: doc('on', true), starreachWatched: true })])), 1)
+  // 别的网站的框架读不到，由框架自己的脚本报告
+  const foreign = new Proxy({}, { get: () => { throw new Error('cross-origin') } })
+  assert.equal(ask(main({}, [foreign, frame()])), 1)
+})
+
+test('a frame that is watched says so, without showing up in lists', async () => {
+  const { page } = await watched()
+  assert.equal(vm.runInContext('window.starreachWatched === true && !Object.keys(window).includes("starreachWatched")', page), true)
+})
+
 test('the script does nothing without its bridge', async () => {
   const { INPUT_WATCH } = await load()
   const page = vm.createContext({})
@@ -166,22 +352,184 @@ test('the script does nothing without its bridge', async () => {
 
 // ---- 接到界面上 ----
 const flat = name => source(name).replace(/\s+/g, ' ')
+const cut = (text, start) => {
+  const open = text.indexOf('{', start)
+  let depth = 0
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === '{') depth++
+    if (text[i] === '}' && --depth === 0) return text.slice(0, i + 1)
+  }
+}
+// 取出组件里的一个方法或事件处理，用假的组件运行
+const method = (file, name, globals = {}) => {
+  const text = source(file)
+  const at = text.search(new RegExp('^  private (async )?' + name + '\\(', 'm'))
+  assert.ok(at >= 0, name)
+  const body = cut(text.slice(at), text.slice(at).search(/\)(: [^\n]*)? \{\n/))
+  const made = stripTypeScriptTypes('class Made {' + body + '}')
+  return new Function(...Object.keys(globals), made + `;return Made.prototype.${name}`)(...Object.values(globals))
+}
+const inPane = (name, self, globals) => {
+  const text = source('components/WebPane.ets')
+  const at = text.indexOf('      .' + name + '(')
+  assert.ok(at >= 0, name)
+  const from = at + name.length + 8
+  const body = stripTypeScriptTypes('const made = ' + cut(text.slice(from), text.slice(from).indexOf('=>')))
+  return new Function(...Object.keys(globals), 'return function () {' + body + '; return made }')(...Object.values(globals)).call(self)
+}
+class WebviewController {}
+const webview = { WebviewController, MediaPlaybackState: { PLAYING: 2 } }
+const ENUMS = { WebNavigationType: { UNKNOWN: 0, MAIN_FRAME_NEW_ENTRY: 1, MAIN_FRAME_EXISTING_ENTRY: 2 },
+  ConnectionSignal: { Unconfirmed: 0 }, isWebAddress: address => /^https?:/.test(address) }
+const SITE = 'https://site.test/a'
+const tabOf = async (extra = {}) => {
+  const { PageWork } = await load()
+  const tab = { id: 1, address: SITE, source: SITE, attached: true, progress: 100, rendererVersion: 0, navigationVersion: 0, openerId: 0,
+    lastUsedAt: 1, error: '', blockedThreatUrl: '', rendererExited: false, canBack: true, canForward: true, work: new PageWork(),
+    controller: { getUrl: () => tab.address, serializeWebState: () => new Uint8Array(100), runJavaScript: async () => '1',
+      getMediaPlaybackState: () => 0 }, ...extra }
+  return tab
+}
+const browserOf = tab => ({ tabs: [tab], active: 9, screen: 'web', askingTab: 0, passwordTab: 0, downloadTabs: new Map(),
+  setPasswordField() {}, changed() {}, secureOrigin: () => '', defaultSiteDecision: () => 'allow', siteDecision: () => 'allow', sitePermissions: [] })
+
+test('opening the file picker counts as input, even when the page never shows its file field', async () => {
+  const tab = await tabOf()
+  const pick = method('components/Browser.ets', 'handleFileSelector', ENUMS)
+  const event = { result: { handleFileList() {} } }
+  // 没有打开选择文件的界面
+  assert.equal(pick.call({ ...browserOf(tab), active: 5 }, tab, event), true)
+  assert.equal(tab.work.hasUnsaved, false)
+  assert.equal(pick.call({ ...browserOf(tab), active: 1 }, tab, event), false)
+  assert.equal(tab.work.hasUnsaved, true)
+})
+
+const live = async (tab, globals = {}) => method('components/Browser.ets', 'liveTab', { ...ENUMS, webview, ...globals }).call(browserOf(tab), tab)
+test('a page without an address, that loads, sends or plays is described as such', async () => {
+  const plain = await live(await tabOf())
+  assert.deepEqual([plain.canReload, plain.isBusy, plain.isPlaying, plain.hasUnsaved, plain.isPosted, plain.isLive], [true, false, false, false, false, true])
+  for (const address of ['', 'about:blank', 'blob:https://site.test/1', 'data:text/html,x']) assert.equal((await live(await tabOf({ address }))).canReload, false, address)
+  const loading = await tabOf({ progress: 40 })
+  loading.work.starting(false)
+  assert.equal((await live(loading)).isBusy, true)
+  const sending = await tabOf()
+  sending.work.starting(true)
+  assert.equal((await live(sending)).isBusy, true)
+  const quiet = await tabOf()
+  quiet.work.sound(true)
+  quiet.work.sound(false)
+  assert.equal((await live(quiet)).isPlaying, true)
+})
+
+const idle = async tab => method('components/Browser.ets', 'isIdle', await load()).call(browserOf(tab), 1)
+test('a page that shows another address than its tab, or does not agree, stays', async () => {
+  assert.equal(await idle(await tabOf()), true)
+  const tab = await tabOf()
+  tab.controller.getUrl = () => 'https://site.test/previous'
+  assert.equal(await idle(tab), false)
+  const warned = await tabOf()
+  warned.controller.runJavaScript = async () => '0'
+  assert.equal(await idle(warned), false)
+  assert.equal(await idle(await tabOf({ attached: false, rendererExited: true })), true)
+})
+
+const discard = async tab => { method('components/Browser.ets', 'discard', { webview, ...await load() }).call(browserOf(tab), 1) }
+test('a discarded page is remembered up to 512 KB, a larger one is opened by its address', async () => {
+  for (const [size, isKept] of [[1, true], [512 * 1024, true], [512 * 1024 + 1, false], [0, false]]) {
+    const tab = await tabOf()
+    tab.controller.serializeWebState = () => new Uint8Array(size)
+    const { controller, work } = tab
+    work.edited()
+    await discard(tab)
+    assert.deepEqual([tab.isRestoring, tab.savedState?.length, tab.canBack], [isKept, isKept ? size : undefined, isKept], String(size))
+    assert.deepEqual([tab.id, tab.address, tab.source, tab.rendererVersion], [1, SITE, '', 1])
+    assert.notEqual(tab.controller, controller)
+    assert.equal(tab.work.hasUnsaved, false)
+  }
+})
+
+const restoring = async (extra = {}, restoreWebState = () => {}) => {
+  const timers = [], loaded = []
+  const tab = await tabOf({ isRestoring: true, savedState: new Uint8Array(3), ...extra })
+  tab.controller.restoreWebState = restoreWebState
+  tab.controller.loadUrl = url => loaded.push(url)
+  const pane = { tab, hasNavigated: false, restoreTimer: -1, isStale: () => false }
+  method('components/WebPane.ets', 'restore', { setTimeout: (run, ms) => { timers.push([run, ms]); return 1 }, clearTimeout() {}, RESTORE_TIMEOUT_MS: 3000 }).call(pane)
+  return { tab, pane, loaded, fire: () => timers.forEach(([run]) => run()) }
+}
+test('a page that does not come back from its saved state is opened by its address', async () => {
+  const dead = await restoring()
+  assert.deepEqual(dead.loaded, [])
+  dead.fire()
+  assert.deepEqual(dead.loaded, [SITE])
+  const fine = await restoring()
+  fine.pane.hasNavigated = true
+  fine.fire()
+  assert.deepEqual(fine.loaded, [])
+  // 等的时候又被丢弃
+  const gone = await restoring()
+  gone.pane.isStale = () => true
+  gone.fire()
+  assert.deepEqual(gone.loaded, [])
+  const failed = await restoring({}, () => { throw new Error('too large') })
+  assert.deepEqual(failed.loaded, [SITE])
+  failed.fire()
+  assert.deepEqual(failed.loaded, [SITE])
+  assert.deepEqual((await restoring({ isRestoring: false, savedState: undefined })).loaded, [])
+})
+
+test('going back is told apart from opening a new page, and hash changes are neither', async () => {
+  const tab = await tabOf()
+  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
+  const commit = (navigationType, extra = {}) => inPane('onNavigationEntryCommitted', pane, ENUMS)({ isMainFrame: true, isSameDocument: false, url: SITE, navigationType, ...extra })
+  tab.work.edited()
+  commit(1, { isSameDocument: true })
+  commit(4, { isMainFrame: false })
+  assert.equal(tab.work.hasUnsaved, true)
+  commit(1)
+  assert.equal(tab.work.hasUnsaved, false)
+  assert.equal(pane.hasNavigated, true)
+  commit(2)
+  assert.equal(tab.work.hasUnsaved, true)
+  commit(1)
+  // 不知道是哪一种
+  commit(0)
+  assert.equal(tab.work.hasUnsaved, true)
+})
+
+test('late events of a web view that was replaced do not touch the tab', async () => {
+  const stale = method('components/WebPane.ets', 'isStale')
+  const nothing = new Proxy({}, { get: () => () => {} })
+  for (const [name, event] of [['onRenderExited', undefined], ['onPageBegin', { url: 'https://late.test/' }], ['onProgressChange', { newProgress: 10 }],
+    ['onPageEnd', { url: SITE }], ['onLoadFinished', { url: SITE }], ['onTitleReceive', { title: 'late' }], ['onAudioStateChanged', { playing: true }],
+    ['onNavigationEntryCommitted', { isMainFrame: true, isSameDocument: false, url: SITE, navigationType: 1 }], ['onControllerAttached', undefined],
+    ['onSslErrorEvent', { isMainFrame: true, handler: nothing }], ['onPageVisible', undefined], ['onRefreshAccessedHistory', undefined]]) {
+    const old = {}
+    const tab = await tabOf()
+    const before = JSON.stringify(tab)
+    const told = []
+    const pane = new Proxy({ tab, ownController: old, isStale: stale }, { get: (target, key) => key in target ? target[key] : (...given) => { told.push(key) } })
+    inPane(name, pane, { ...ENUMS, mergeLoadProgress: (a, b) => b, BuildProfile: { DEBUG: true } })(event)
+    assert.equal(JSON.stringify(tab), before, name)
+    assert.deepEqual(told, [], name)
+  }
+  assert.equal(stale.call({ tab: { controller: 1 }, ownController: 1 }), false)
+})
 
 test('each fact about a page is recorded where it happens', () => {
   const pane = flat('components/WebPane.ets'), browser = flat('components/Browser.ets')
-  assert.match(pane, /new InputBridge\(\(\): void => \{ this\.tab\.hasUnsaved = true; \}\)/)
-  assert.match(pane, /this\.isPosting = request\.getRequestMethod\(\) === 'POST'/)
-  // 只在换了网页时重新开始
-  assert.match(pane, /if \(event\.isMainFrame && !event\.isSameDocument\) \{ [^}]*this\.tab\.isPosted = this\.isPosting;[^}]*this\.tab\.hasUnsaved = !this\.javaScriptEnabled \|\| !this\.navigationJavaScript; \}/)
-  assert.match(pane, /onAudioStateChanged\([^{]*\{ this\.tab\.isAudible = event\.playing; \}/)
+  assert.match(pane, /new InputBridge\(\(\): void => \{ if \(!this\.isStale\(\)\) \{ this\.tab\.work\.edited\(\); \} \}\)/)
+  assert.match(pane, /this\.tab\.work\.starting\(request\.getRequestMethod\(\) === 'POST'\)/)
+  assert.match(pane, /catch \{[^}]*this\.tab\.work\.unwatched\(\); \}/)
+  assert.match(pane, /aboutToAppear\(\): void \{ this\.ownController = this\.tab\.controller;/)
   assert.match(browser, /tab\.pendingWindow = true; tab\.openerId = source\.id;/)
   assert.match(browser, /this\.downloadTabs\.set\(record\.id, tab\.id\); item\.start/)
   assert.match(browser, /if \(record\.status !== 'active'\) \{ this\.downloadTabs\.delete\(record\.id\); \}/)
   assert.match(browser, /onPending: tabId => \{ this\.passwordTab = tabId; \}/)
   assert.match(browser, /finally \{ this\.sitePermissionPending = false; this\.askingTab = 0; \}/)
   // 填入密码、允许录音录像
-  assert.match(browser, /tab\.hasUnsaved = true; return tab\.controller\.runJavaScript\(script\)/)
-  assert.match(browser, /tab\.hasUnsaved = tab\.hasUnsaved \|\| permitted\.includes\('camera'\) \|\| permitted\.includes\('microphone'\)/)
+  assert.match(browser, /tab\.work\.edited\(\); return tab\.controller\.runJavaScript\(script\)/)
+  assert.match(browser, /if \(permitted\.includes\('camera'\) \|\| permitted\.includes\('microphone'\)\) \{ tab\.work\.edited\(\); \}/)
 })
 
 test('a discarded tab keeps its place and never writes its history to a file', () => {
@@ -199,7 +547,10 @@ test('the limit works only with an extension that is on, in debug builds', () =>
   assert.match(browser, /isOn: \(\): boolean => this\.extensionRuntime\?\.isOn\(\) === true/)
   assert.equal(browser.match(/this\.extensionRuntime = /g).length, 1)
   assert.match(browser, /if \(BuildProfile\.DEBUG\) \{[^}]*\{[^}]*\}[^}]*this\.extensionRuntime = extensionRuntime\(/)
+  assert.match(browser, /this\.extensionRuntime\.onRunnable = \(\): void => this\.keeper\.soon\(\);/)
   const pane = flat('components/WebPane.ets')
-  assert.match(pane, /extensionScripts: ScriptItem\[\] = BuildProfile\.DEBUG \? INPUT_SCRIPTS : \[\]/)
+  assert.match(pane, /documentScripts: ScriptItem\[\] = BuildProfile\.DEBUG \? \[INPUT_SCRIPT, UNLOAD_SCRIPT\] : \[\]/)
+  // 登记监听的脚本在扩展之后：扩展用的是改写之前的
+  assert.match(pane, /this\.documentScripts = \[INPUT_SCRIPT\]\.concat\(scripts, \[UNLOAD_SCRIPT\]\);/)
   assert.match(pane, /if \(BuildProfile\.DEBUG\) \{ this\.watchInput\(\); \} this\.restore\(\);/)
 })

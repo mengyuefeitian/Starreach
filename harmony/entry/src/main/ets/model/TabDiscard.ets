@@ -2,6 +2,15 @@
 // 超出时丢弃最久没用的：标签页还在，切回去时恢复。会丢失用户内容的网页不丢弃，宁可超出。
 
 export const LIVE_TAB_LIMIT = 10;
+// 最近用过的几个不丢弃：不能丢弃的网页很多时，来回切换的两个网页不会每次都重新加载
+const RECENT_KEPT = 3;
+// 系统建议恢复的状态不超过这个大小，再大可能出错。网页能用 pushState 把它变得很大
+export const MAX_STATE_BYTES = 512 * 1024;
+// 一直加载不完的网页、没有结果的提交，过了这么久就不再当作正在进行
+const LOADING_MS = 60000;
+const SENDING_MS = 300000;
+// 两首歌之间、缓冲时没有声音
+const SILENCE_MS = 60000;
 // 切换标签页后等一下再检查，让刚离开的网页先存好预览图，也避免连续切换时反复检查
 const CHECK_DELAY_MS = 1500;
 const ANSWER_TIMEOUT_MS = 2000;
@@ -15,13 +24,17 @@ export interface LiveTab {
   version: string;
   // 用 window.open 打开它、两边还能互相操作的标签页，0 表示没有
   openerId: number;
-  // 用户输入过、选过文件，或允许过录音录像，之后没有换过网页
+  // 用户输入过、选过文件，或允许过录音录像
   hasUnsaved: boolean;
   // 网页由 POST 请求得到，不能重新请求
   isPosted: boolean;
   isPlaying: boolean;
   isDownloading: boolean;
   hasPrompt: boolean;
+  // 正在加载，或正在提交
+  isBusy: boolean;
+  // 能按地址重新打开。about:blank 里由别的网页写入的内容不能
+  canReload: boolean;
 }
 
 function isLinked(tab: LiveTab, live: LiveTab[]): boolean {
@@ -34,9 +47,10 @@ export function discardable(tabs: LiveTab[], active: number, limit: number): num
   if (live.length <= limit) {
     return [];
   }
-  return live.filter((tab: LiveTab): boolean => tab.id !== active && !tab.hasUnsaved && !tab.isPosted && !tab.isPlaying &&
-    !tab.isDownloading && !tab.hasPrompt && !isLinked(tab, live))
-    .sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id)
+  return live.sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id)
+    .slice(0, -RECENT_KEPT)
+    .filter((tab: LiveTab): boolean => tab.id !== active && !tab.hasUnsaved && !tab.isPosted && !tab.isPlaying &&
+      !tab.isDownloading && !tab.hasPrompt && !tab.isBusy && tab.canReload && !isLinked(tab, live))
     .map((tab: LiveTab): number => tab.id);
 }
 
@@ -118,20 +132,128 @@ export class TabKeeper {
   }
 }
 
+// ---- 网页里有什么会丢失 ----
+// 每个网页组件一份，丢弃或换组件时换新的。拿不准时当作有，多留一个网页好过丢掉用户的内容
+export class PageWork {
+  hasUnsaved: boolean = false;
+  isPosted: boolean = false;
+  private readonly now: () => number;
+  // 这个组件里有过这样的网页。后退回去时，网页可能带着之前的内容，但不会再有输入事件
+  private hadUnsaved: boolean = false;
+  private hadPosted: boolean = false;
+  private cannotWatch: boolean = false;
+  private isPosting: boolean = false;
+  private startedAt: number = 0;
+  private isAudible: boolean = false;
+  private soundAt: number = 0;
+
+  constructor(now: () => number = (): number => Date.now()) {
+    this.now = now;
+  }
+
+  edited(): void {
+    this.hasUnsaved = true;
+    this.hadUnsaved = true;
+  }
+
+  // 不能知道有没有输入
+  unwatched(): void {
+    this.cannotWatch = true;
+    this.hasUnsaved = true;
+  }
+
+  // 主页面开始跳转，每次重定向也算
+  starting(isPost: boolean): void {
+    this.isPosting = isPost;
+    this.startedAt = this.now();
+  }
+
+  // 主页面换了网页。isReturning：历史里已有的一项，或不清楚；isWatchable：网页脚本能运行
+  committed(isReturning: boolean, isWatchable: boolean): void {
+    this.isPosted = this.isPosting || (isReturning && this.hadPosted);
+    this.hadPosted = this.hadPosted || this.isPosted;
+    this.isPosting = false;
+    this.hasUnsaved = this.cannotWatch || !isWatchable || (isReturning && this.hadUnsaved);
+  }
+
+  isBusy(progress: number): boolean {
+    const passed = this.now() - this.startedAt;
+    return (this.isPosting && passed < SENDING_MS) || (progress < 100 && passed < LOADING_MS);
+  }
+
+  sound(isAudible: boolean): void {
+    this.isAudible = isAudible;
+    this.soundAt = this.now();
+  }
+
+  // hasMedia：系统说有媒体正在播放，可能没有声音
+  isPlaying(hasMedia: boolean): boolean {
+    if (hasMedia || this.isAudible) {
+      this.soundAt = this.now();
+    }
+    return this.now() - this.soundAt < SILENCE_MS;
+  }
+}
+
+// 丢弃之前问网页。返回 1 才能丢弃；弹出了对话框或没有反应时没有回答。
+// 这里还要查两种别处看不到的：
+// - 用 onbeforeunload 属性或标签写的。
+// - 空白框架（about:blank）里的编辑器。系统不在那里运行 INPUT_WATCH（模拟器上确认过），有能编辑的内容就当作改过。
+const WATCHED = 'starreachWatched';
+export const IDLE_CHECK = `(() => {
+  const editable = 'textarea,select,input:not([type=hidden]),[contenteditable]:not([contenteditable=false])';
+  const asks = view => {
+    try {
+      if (typeof view.onbeforeunload === 'function') return true;
+      if (view !== window && !view.${WATCHED} && view.document &&
+        (view.document.designMode === 'on' || view.document.querySelector(editable))) return true;
+      for (let i = 0; i < view.length; i++) if (asks(view[i])) return true;
+    } catch {}
+    return false;
+  };
+  return asks(window) ? 0 : 1;
+})()`;
+
 // ---- 用户输入 ----
 export const INPUT_BRIDGE = 'starreachInput';
 // 在每个框架的网页脚本之前运行。网页自己填写的内容不算
 export const INPUT_WATCH = `(() => {
   const bridge = window.${INPUT_BRIDGE};
   if (!bridge) return;
+  Reflect.defineProperty(window, '${WATCHED}', { __proto__: null, value: true, configurable: true });
   let isDone = false;
+  const edits = {
+    __proto__: null,
+    // 不输入文字的快捷键、方向键不算。手机键盘的按键没有名字
+    keydown: event => (event.key?.length === 1 && (event.ctrlKey === event.altKey || !event.ctrlKey) && !event.metaKey) ||
+      ['Unidentified', 'Process', 'Backspace', 'Delete', 'Enter'].includes(event.key),
+    // 画板、签名
+    pointermove: event => event.buttons > 0 && /^canvas$/i.test(event.composedPath()[0]?.tagName)
+  };
   const seen = event => {
-    if (isDone || !event.isTrusted) return;
+    if (isDone || !event.isTrusted || (edits[event.type] && !edits[event.type](event))) return;
     isDone = true;
     bridge.edited();
   };
-  window.addEventListener('input', seen, true);
-  window.addEventListener('change', seen, true);
-  window.addEventListener('paste', seen, true);
-  window.addEventListener('drop', seen, true);
+  for (const name of ['input', 'change', 'paste', 'drop', 'beforeinput', 'compositionstart', 'keydown', 'pointermove'])
+    window.addEventListener(name, seen, true);
+})()`;
+
+// 网页登记了 beforeunload，表示离开时可能丢失内容。放在扩展的脚本之后：扩展用的是改写之前的 addEventListener，
+// 否则沉浸式翻译在每个网页登记的都会算上，一个网页也丢弃不了
+export const UNLOAD_WATCH = `(() => {
+  const bridge = window.${INPUT_BRIDGE};
+  if (!bridge) return;
+  let isDone = false;
+  const target = EventTarget.prototype, apply = Reflect.apply;
+  target.addEventListener = new Proxy(target.addEventListener, {
+    __proto__: null,
+    apply: (add, self, given) => {
+      if (!isDone && given[0] === 'beforeunload') {
+        isDone = true;
+        bridge.edited();
+      }
+      return apply(add, self, given);
+    }
+  });
 })()`;

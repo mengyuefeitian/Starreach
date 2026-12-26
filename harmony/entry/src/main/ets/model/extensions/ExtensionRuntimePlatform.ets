@@ -126,6 +126,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private control: string = '';
   // 可以运行、没有在更新的扩展
   private runnable: InstalledExtension[] = [];
+  // 可以运行的扩展可能变了
+  onRunnable: () => void = () => {};
   // 后台还没有开始启动时，等着给它发消息的标签页
   private starting: (() => void)[] = [];
 
@@ -330,6 +332,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
     if (list !== undefined) {
       this.runnable = list.filter((item: InstalledExtension): boolean =>
         canRun(item) && this.shared.held.indexOf(item.id) < 0);
+      this.onRunnable();
     }
     return list;
   }

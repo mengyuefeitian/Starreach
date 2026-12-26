@@ -1984,5 +1984,14 @@ test('a discarded tab frees everything it held, stays in the list with its id an
 
 test('the scrollbar does not lie over the button of an extension, and stays on pages without one', () => {
   const pane = readFileSync(new URL('../entry/src/main/ets/components/WebPane.ets', import.meta.url), 'utf8')
-  assert.match(pane, /\.verticalScrollBarAccess\(this\.extensionScripts\.length <= INPUT_SCRIPTS\.length\)/)
+  assert.match(pane, /\.verticalScrollBarAccess\(!this\.hasExtensionScripts\)/)
+})
+
+test('the browser is told when the extensions that may run change', async () => {
+  const { runtime } = await app([risky()], packaged())
+  let told = 0
+  runtime.onRunnable = () => { told++ }
+  runtime.changed()
+  assert.equal(told, 1)
+  assert.equal(runtime.isOn(), true)
 })

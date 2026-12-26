@@ -500,3 +500,11 @@ test('nothing is generated without scripts or with an unsafe key', async () => {
     assert.equal(await build([isolated('1')], SHIM, key), '')
   }
 })
+
+test('an extension listens with the function from before the page and the browser replaced it', async () => {
+  const page = await inject([{ ...ALL, run_at: 'document_end', js: [`window.addEventListener('beforeunload', 1); globalThis.addEventListener('pagehide', 2); addEventListener('x', 3)`] }])
+  page.run('{ const old = addEventListener; addEventListener = function (name) { seen.push(name); return old.apply(this, arguments) } }')
+  page.run('loaded()')
+  assert.deepEqual(list(page.run('listeners.map(one => one.type)')), ['beforeunload', 'pagehide', 'x'])
+  assert.deepEqual(list(page.run('seen')), [])
+})

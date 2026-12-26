@@ -7,7 +7,7 @@ import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
 import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
-import { INPUT_BRIDGE, INPUT_WATCH } from '../model/TabDiscard';
+import { INPUT_BRIDGE, INPUT_WATCH, UNLOAD_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { Field, originOf, parseField } from '../model/PasswordPolicy';
@@ -54,7 +54,10 @@ class InputBridge {
   }
 }
 
-const INPUT_SCRIPTS: ScriptItem[] = [{ script: INPUT_WATCH, scriptRules: ['*'] }];
+const INPUT_SCRIPT: ScriptItem = { script: INPUT_WATCH, scriptRules: ['*'] };
+const UNLOAD_SCRIPT: ScriptItem = { script: UNLOAD_WATCH, scriptRules: ['*'] };
+// 恢复之后这么久还没有打开任何网页，就按地址打开
+const RESTORE_TIMEOUT_MS = 3000;
 
 @Component
 export struct WebPane {
@@ -80,17 +83,28 @@ export struct WebPane {
   private passwordTokens: Map<string, string> = new Map();
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
-  // 没有可以运行的扩展时为空
-  @State private extensionScripts: ScriptItem[] = BuildProfile.DEBUG ? INPUT_SCRIPTS : [];
+  // 按顺序在网页脚本之前运行
+  @State private documentScripts: ScriptItem[] = BuildProfile.DEBUG ? [INPUT_SCRIPT, UNLOAD_SCRIPT] : [];
+  @State private hasExtensionScripts: boolean = false;
   private extensions?: ExtensionTab;
-  // 正在进行的跳转是 POST 请求
-  private isPosting: boolean = false;
+  // 创建时的控制器。标签页换了控制器之后，这个组件迟到的事件不能再改标签页
+  private ownController?: webview.WebviewController;
+  private hasNavigated: boolean = false;
+  private restoreTimer: number = -1;
+
+  private isStale(): boolean {
+    return this.tab.controller !== this.ownController;
+  }
 
   aboutToAppear(): void {
+    this.ownController = this.tab.controller;
     if (BuildProfile.DEBUG) {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       this.extensions = context && extensionRuntime(context).openTab(this.tab.id, this.tab.privateMode,
-        (scripts: ScriptItem[]): void => { this.extensionScripts = INPUT_SCRIPTS.concat(scripts); });
+        (scripts: ScriptItem[]): void => {
+          this.hasExtensionScripts = scripts.length > 0;
+          this.documentScripts = [INPUT_SCRIPT].concat(scripts, [UNLOAD_SCRIPT]);
+        });
     }
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
       // 换页后旧页面的令牌仍在表里，来源要和当前地址一致
@@ -124,6 +138,10 @@ export struct WebPane {
   }
 
   private startNavigation(request: WebResourceRequest): boolean {
+    if (this.isStale()) {
+      return true;
+    }
+    this.hasNavigated = this.hasNavigated || request.isMainFrame();
     const isBlocked = this.interceptNavigation(request);
     if (!isBlocked && request.isMainFrame()) {
       // 停止之后马上又打开别的网页：之后的 onLoadFinished 不能算到新的跳转上
@@ -132,7 +150,7 @@ export struct WebPane {
         this.extensions?.abandoned('');
       }
       this.extensions?.starting(request.getRequestUrl());
-      this.isPosting = request.getRequestMethod() === 'POST';
+      this.tab.work.starting(request.getRequestMethod() === 'POST');
     }
     return isBlocked;
   }
@@ -259,6 +277,7 @@ export struct WebPane {
     this.extensions?.closed();
     this.stopAdSlotScan();
     this.clearPendingError();
+    clearTimeout(this.restoreTimer);
   }
 
   private countAdSlots(): void {
@@ -341,11 +360,14 @@ export struct WebPane {
   // 没有启用扩展时也要知道有没有输入：扩展可能在网页打开之后才启用
   private watchInput(): void {
     try {
-      this.tab.controller.registerJavaScriptProxy(new InputBridge((): void => { this.tab.hasUnsaved = true; }), INPUT_BRIDGE,
-        ['edited']);
+      this.tab.controller.registerJavaScriptProxy(new InputBridge((): void => {
+        if (!this.isStale()) {
+          this.tab.work.edited();
+        }
+      }), INPUT_BRIDGE, ['edited']);
     } catch {
       // 不知道有没有输入，就当作有
-      this.tab.hasUnsaved = true;
+      this.tab.work.unwatched();
     }
   }
 
@@ -361,6 +383,11 @@ export struct WebPane {
         throw new Error('No saved state');
       }
       this.tab.controller.restoreWebState(state);
+      this.restoreTimer = setTimeout((): void => {
+        if (!this.hasNavigated && !this.isStale()) {
+          this.tab.controller.loadUrl(this.tab.address);
+        }
+      }, RESTORE_TIMEOUT_MS);
     } catch {
       this.tab.controller.loadUrl(this.tab.address);
     }
@@ -464,9 +491,9 @@ export struct WebPane {
       .forceEnableZoom(true)
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
-      .runJavaScriptOnDocumentStart(this.extensionScripts)
+      .runJavaScriptOnDocumentStart(this.documentScripts)
       // 滚动条会盖住网页右边约 28 像素，扩展的悬浮按钮在那里点不到
-      .verticalScrollBarAccess(this.extensionScripts.length <= INPUT_SCRIPTS.length)
+      .verticalScrollBarAccess(!this.hasExtensionScripts)
       .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
       .domStorageAccess(true)
       .geolocationAccess(true)
@@ -478,6 +505,9 @@ export struct WebPane {
       .onWindowNew(event => this.onNewWindow(this.tab, event, this.committedAddress))
       .onWindowExit(() => { if (this.tab.pendingWindow) { this.onWindowExit(this.tab); } })
       .onControllerAttached(() => {
+        if (this.isStale()) {
+          return;
+        }
         this.tab.attached = true;
         this.applyContentProtection();
         this.updateAdSlotScan();
@@ -488,7 +518,11 @@ export struct WebPane {
         }
         this.restore();
       })
-      .onAudioStateChanged((event: OnAudioStateChangedEvent): void => { this.tab.isAudible = event.playing; })
+      .onAudioStateChanged((event: OnAudioStateChangedEvent): void => {
+        if (!this.isStale()) {
+          this.tab.work.sound(event.playing);
+        }
+      })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
       // 网页的每个请求都会调用，没有扩展时马上返回。不能只在需要时用 attributeModifier 装上：
       // 那样装的回调能收到请求，但应答的响应头会丢失（模拟器上确认过）
@@ -514,6 +548,10 @@ export struct WebPane {
       .onFullScreenEnter(event => this.onFullscreenEnter(this.tab, event.handler))
       .onFullScreenExit(() => this.onFullscreenExit(this.tab))
       .onPageBegin((event: OnPageBeginEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
+        this.hasNavigated = true;
         this.clearPendingError();
         this.tab.navigationVersion++;
         this.tab.adReportReady = false;
@@ -534,12 +572,26 @@ export struct WebPane {
         this.updateNavigation();
       })
       .onProgressChange((event: OnProgressChangeEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
         this.tab.progress = mergeLoadProgress(this.tab.progress, event.newProgress);
         this.onChanged();
       })
-      .onPageVisible(() => this.updateNavigation())
-      .onRefreshAccessedHistory(() => this.updateNavigation())
+      .onPageVisible(() => {
+        if (!this.isStale()) {
+          this.updateNavigation();
+        }
+      })
+      .onRefreshAccessedHistory(() => {
+        if (!this.isStale()) {
+          this.updateNavigation();
+        }
+      })
       .onLoadFinished((event: OnLoadFinishedEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
         if (this.tab.loadStopped) {
           // 只认用户点的停止：换成另一个跳转和 pushState 时也有这个通知，204 因此分辨不出来
           this.extensions?.abandoned('');
@@ -551,6 +603,9 @@ export struct WebPane {
         }
       })
       .onPageEnd((event: OnPageEndEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
         if (this.tab.error) {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
@@ -573,11 +628,15 @@ export struct WebPane {
         this.updateNavigation();
       })
       .onNavigationEntryCommitted((event: LoadCommittedDetails): void => {
+        if (this.isStale()) {
+          return;
+        }
         if (event.isMainFrame && !event.isSameDocument) {
           this.extensions?.navigated(event.url);
-          this.tab.isPosted = this.isPosting;
+          this.hasNavigated = true;
           // 网页脚本关闭时看不到有没有输入
-          this.tab.hasUnsaved = !this.javaScriptEnabled || !this.navigationJavaScript;
+          this.tab.work.committed(event.navigationType !== WebNavigationType.MAIN_FRAME_NEW_ENTRY,
+            this.javaScriptEnabled && this.navigationJavaScript);
         }
         if (event.isMainFrame) {
           this.updateNavigation();
@@ -591,7 +650,7 @@ export struct WebPane {
         }
       })
       .onFaviconReceived(event => {
-        const address = this.tab.controller.getUrl();
+        const address = this.isStale() ? '' : this.tab.controller.getUrl();
         if (address === this.tab.address && isWebAddress(address)) {
           this.onFavicon(this.tab, address, event.favicon);
         } else {
@@ -599,12 +658,18 @@ export struct WebPane {
         }
       })
       .onTitleReceive((event: OnTitleReceiveEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
         this.tab.title = event.title || this.tab.address;
         this.onChanged();
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
         if (event.request.isMainFrame() && !isSpeculative(event.request.getRequestHeader())) {
           this.extensions?.abandoned(event.request.getRequestUrl());
+        }
+        if (this.isStale()) {
+          return;
         }
         if (event.request.isMainFrame() && !this.tab.error &&
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
@@ -616,6 +681,9 @@ export struct WebPane {
         }
       })
       .onHttpErrorReceive((event: OnHttpErrorReceiveEvent): void => {
+        if (this.isStale()) {
+          return;
+        }
         if (event.request.isMainFrame() && !this.tab.error &&
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
           const status = event.response.getResponseCode();
@@ -628,7 +696,7 @@ export struct WebPane {
       })
       .onSslErrorEvent((event: SslErrorEvent): void => {
         event.handler.handleCancel();
-        if (event.isMainFrame) {
+        if (event.isMainFrame && !this.isStale()) {
           this.tab.connectionSignal = ConnectionSignal.Rejected;
           this.tab.error = '连接不安全';
           this.tab.progress = 100;
@@ -636,6 +704,9 @@ export struct WebPane {
         }
       })
       .onRenderExited(() => {
+        if (this.isStale()) {
+          return;
+        }
         this.extensions?.rendererExited();
         this.onPasswordField(this.tab.id, undefined);
         this.stopAdSlotScan();
@@ -656,7 +727,11 @@ export struct WebPane {
       })
       .onShowFileSelector(event => this.onFileSelector(this.tab, event))
       .onPermissionRequest((event: OnPermissionRequestEvent): void => this.handleMediaAccess(event.request))
-      .onAdsBlocked(details => this.reportAdsBlocked(details))
+      .onAdsBlocked(details => {
+        if (!this.isStale()) {
+          this.reportAdsBlocked(details);
+        }
+      })
       .onGeolocationShow((event: OnGeolocationShowEvent): void => this.onLocationAccess(this.tab, event));
   }
 }

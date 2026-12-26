@@ -138,6 +138,8 @@ const createScope = (chrome, fetch0) => {
   });
   own.window = own.self = own.globalThis = own.frames = G;
   if (typeof fetch0 === 'function') own.fetch = wrap(fetch0);
+  // 应用自己也在后面改写它，扩展登记的监听不能算作网页的，见 TabDiscard.ets
+  own.addEventListener = wrap(listen);
   if (isTop) own.top = own.parent = G;
   S = new Proxy0({ __proto__: null }, {
     __proto__: null,
