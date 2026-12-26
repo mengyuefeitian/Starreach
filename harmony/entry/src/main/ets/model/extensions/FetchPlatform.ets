@@ -85,7 +85,8 @@ export class ExtensionNetwork {
   private session: rcp.Session | undefined = undefined;
   private usual: Header[] | undefined = undefined;
 
-  constructor(context: common.UIAbilityContext, push: (token: string, type: string, id: string, data: string) => boolean) {
+  constructor(context: common.UIAbilityContext, push: (token: string, type: string, id: string, data: string) => boolean,
+    drained: (token: string) => Promise<void> | undefined) {
     this.context = context;
     this.proxy = new ProxyFetch({
       access: (id: string): Promise<ProxyAccess> => this.access(id),
@@ -93,6 +94,7 @@ export class ExtensionNetwork {
         (await connection.getAddressesByName(host)).map((found: connection.NetAddress): string => found.address),
       send: (hop: Hop, events: HopEvents): () => void => this.send(hop, events),
       push: push,
+      drained: drained,
       encode: (data: ArrayBuffer): string => new util.Base64Helper().encodeToStringSync(new Uint8Array(data)),
       defaults: (): Header[] => this.defaults(),
       later: later,
@@ -191,7 +193,8 @@ export class ExtensionNetwork {
         headers = headerPairs(given);
         reply(status, headers);
       },
-      onDataReceive: (data: ArrayBuffer): void => events.received(data)
+      // rcp 等返回的 Promise 完成才给下一块
+      onDataReceive: (data: ArrayBuffer): Promise<void> | void => events.received(data)
     });
     this.session = this.session ?? rcp.createSession();
     const session = this.session;

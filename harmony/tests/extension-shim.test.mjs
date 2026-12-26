@@ -92,6 +92,46 @@ const PAGE = `
     document.phase(e, false)
     onWindow.phase(e, false)
   }
+  // 只有门铃用得到的部分。真的流在浏览器里，不受网页改写内置函数影响，所以这里不用数组和 Promise 的方法
+  var Response, ReadableStream, ReadableStreamDefaultReader, fetch
+  {
+    const Promise0 = Promise, TypeError0 = TypeError
+    Response = class { #body; constructor(body) { this.#body = body } get body() { return this.#body } }
+    ReadableStream = class {
+      #locked = false; #parts = { __proto__: null }; #from = 0; #to = 0; #wait
+      getReader() {
+        if (this.#locked) throw new TypeError0('locked')
+        this.#locked = true
+        return new ReadableStreamDefaultReader(this)
+      }
+      put(part) {
+        this.#parts[this.#to++] = part
+        this.#give()
+      }
+      next(done, failed) {
+        this.#wait = { __proto__: null, done, failed }
+        this.#give()
+      }
+      #give() {
+        const wait = this.#wait
+        if (wait === undefined || this.#from === this.#to) return
+        this.#wait = undefined
+        const part = this.#parts[this.#from++]
+        if (part === 'error') wait.failed(new TypeError0('network error'))
+        else wait.done({ value: part === 'ring' ? { length: 16 } : undefined, done: part === 'end' })
+      }
+    }
+    ReadableStreamDefaultReader = class {
+      #from; constructor(from) { this.#from = from }
+      read() { return new Promise0((done, failed) => this.#from.next(done, failed)) }
+    }
+    const knock0 = knock
+    fetch = (url, options) => new Promise0((resolve, reject) => {
+      const stream = new ReadableStream()
+      if (knock0(url, options, part => stream.put(part))) resolve(new Response(stream))
+      else reject(new TypeError0('Failed to fetch'))
+    })
+  }
   // 浏览器离开和返回网页时的顺序
   var hide = () => {
     fire('pagehide')
@@ -107,19 +147,20 @@ const PAGE = `
 `
 
 // 真正的桥、会话、路由、存储和一次性地址，只有网页环境是假的
-async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], realPromise = false, ...work } = {}) {
+async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], ...work } = {}) {
+  const { Mailbox } = await loadFile('Mailbox')
   const [{ Bridge, Sessions, EXTENSION_BRIDGE }, { Router }, { ExtensionStorage }, { NativeHandlers }, { startData },
     { buildInjection, buildPageShim, modulePrologue }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
     await Promise.all(['Bridge', 'Messaging', 'StorageArea', 'NativeHandlers', 'ShimData', 'Injection', 'MatchPattern', 'Resources'].map(loadFile))
   let count = 0
   const random = () => 'SECRET' + String(++count).padStart(26, '0')
   const timers = new Set()
-  let sessions
+  let sessions, bridge
   const router = new Router({
-    gone: token => sessions.close(token), wake: async () => {}, tab: (id, tabId) => ({ id: tabId, url: SITE }),
+    wake: async () => {}, tab: (id, tabId) => ({ id: tabId, url: SITE }),
     later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
   })
-  sessions = new Sessions(random, session => router.leave(session.token))
+  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token) })
   const storage = new ExtensionStorage(files, (...args) => router.emit(...args))
   const opened = []
   const handlers = new NativeHandlers({
@@ -132,29 +173,53 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
   })
   const urls = new ModuleUrls(random)
   const calls = []
-  const bridge = new Bridge(sessions, router, {
+  const reset = []
+  bridge = new Bridge(sessions, router, {
+    mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: id => startData(id, JSON.stringify(manifest), [JSON.stringify(ZH), JSON.stringify(EN)], ['zh-Hans-CN', 'en-Latn-US'], modules),
     moduleUrl: (session, path) => urls.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword)),
     handle: (...args) => handlers.handle(...args)
   })
-  const native = { bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
+  const native = { reset, delays: [], knocks: [], bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
 
   const context = (webId, url) => {
     const at = new URL(url)
     const location = { href: at.href, protocol: at.protocol, hostname: at.hostname, port: at.port, pathname: at.pathname, search: at.search }
-    const page = vm.createContext(Object.assign(Object.create(null), { location, setTimeout: f => setImmediate(f) }))
-    vm.runInContext(PAGE, page)
-    // 模拟器上看到的样子：call 返回的不是 Promise，是网页环境里的普通对象，then、catch、finally 由系统直接给在对象自己上，
-    // Object.keys 里没有。对它调用 Promise.prototype.then 会抛错
-    const blank = vm.runInContext('() => ({})', page)
-    const settled = vm.runInContext('promise => new Promise((done, failed) => promise.then(done, failed))', page)
-    const reply = promise => realPromise ? settled(promise) : Object.defineProperties(blank(), Object.fromEntries(['then', 'catch', 'finally'].map(name =>
-      [name, { value: (...given) => reply(promise[name](...given)), writable: true, configurable: true }])))
-    page[EXTENSION_BRIDGE] = {
-      open: (key, deliver) => { page.push = deliver; return bridge.open(webId, url, key, deliver) },
-      moduleUrl: (token, path) => bridge.moduleUrl(webId, url, token, path),
-      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return (native.reply ?? reply)(bridge.call(webId, url, token, method, args, data)) }
+    // 门铃请求：native.shut 为 true 时一律失败，doors 里是还开着的
+    const doors = new Set()
+    const knock = (address, options, put) => {
+      native.knocks.push({ address, options })
+      const [, id, number] = /^starreach-extension:\/\/([a-p]{32})\/_starreach\/wait\/(\w+)$/.exec(address)
+      const door = { number, fail: () => { doors.delete(door); bridge.stoppedBell(webId, number); put('error') } }
+      if (native.shut || !bridge.connectBell(webId, id, url, number, { open: () => {}, ring: () => put('ring'), finish: () => { doors.delete(door); put('end') } })) return false
+      doors.add(door)
+      return true
     }
+    const page = vm.createContext(Object.assign(Object.create(null), {
+      location, knock, setTimeout: (f, ms = 0) => { native.delays.push(ms); return setImmediate(f) }
+    }))
+    vm.runInContext(PAGE, page)
+    // 与真机相同，网页的函数或对象一旦交给桥就会漏，所以只收文本、只给文本
+    const strings = run => (...given) => {
+      for (const value of given) assert.equal(typeof value, 'string')
+      const result = run(...given)
+      assert.equal(typeof result, 'string')
+      return result
+    }
+    let session
+    page[EXTENSION_BRIDGE] = {
+      open: strings(key => {
+        const text = bridge.open(webId, url, key)
+        session = text === '' ? undefined : JSON.parse(text.slice(0, text.indexOf('\n'))).token
+        return text
+      }),
+      moduleUrl: strings((token, path) => bridge.moduleUrl(webId, url, token, path)),
+      call: strings((token, method, args, data) => { calls.push({ webId, method, args, data }); return bridge.call(webId, url, token, method, args, data) }),
+      take: strings(token => bridge.take(webId, url, token)),
+      renewBell: strings(token => bridge.renewBell(webId, url, token))
+    }
+    page.push = (head, data) => bridge.mailboxes.get(session)?.push(0, head, data)
+    page.doors = doors
     return { page, run: code => vm.runInContext(code, page) }
   }
   // 扩展自己的页面
@@ -497,17 +562,17 @@ test('calls waiting for a slow write do not hold their content', async () => {
   let open
   files.gate = new Promise(resolve => { open = resolve })
   const before = used()
-  const jobs = []
   for (let i = 0; i < 20; i++) {
     const text = JSON.stringify(String(i).padEnd(3 * MB, 'x'))
     // 经过 Buffer，免得各次内容共用同一段内存
     const data = Buffer.from(`[["big",${text.length}]]\n${text}`).toString('latin1')
-    jobs.push(native.bridge.call('t1', url, token, 'storage.set', '{"area":"local"}', data))
+    assert.notEqual(native.bridge.call('t1', url, token, 'storage.set', '{"area":"local"}', data), '')
   }
   await settle()
   const held = used() - before
   open()
-  assert.ok((await Promise.all(jobs)).every(text => text.startsWith('{"ok":true')))
+  await settle()
+  assert.equal(files.texts.get(A).match(/19x/g)?.length, 1)
   assert.ok(held < 20, `${held} MB`)
 })
 
@@ -919,10 +984,10 @@ test('malformed pushes are ignored', async () => {
   chrome.runtime.onMessage.addListener(() => { count++ })
   chrome.storage.onChanged.addListener(() => { count++ })
   chrome.runtime.onConnect.addListener(() => { count++ })
-  const heads = [undefined, null, 5, '', '{', 'null', '[]', '{}', '{"type":5}', '{"type":"__proto__"}', '{"type":"constructor"}', '{"type":"message"}',
+  const heads = ['', '{', 'null', '[]', '{}', '{"type":5}', '{"type":"__proto__"}', '{"type":"constructor"}', '{"type":"message"}',
     '{"type":"message","id":"1"}', '{"type":"ping"}', '{"type":"port","port":9}', '{"type":"port","ref":"constructor"}', '{"type":"disconnect"}',
     '{"type":"connect"}', '{"type":"event"}', '{"type":"event","event":"storage.onChanged"}', '{"type":"event","event":"toString"}', '{"type":"fetch","id":"1"}']
-  for (const head of heads) for (const data of [undefined, null, '', 'x', '[]', '[null]\n', '["managed"]\n', '{}']) {
+  for (const head of heads) for (const data of ['', 'x', '[]', '[null]\n', '["managed"]\n', '{}']) {
     assert.doesNotThrow(() => page.push(head, data), `${head} ${data}`)
   }
   await settle()
@@ -930,6 +995,7 @@ test('malformed pushes are ignored', async () => {
   // 内容解析不了时立即说明不回复
   native.calls.length = 0
   page.push('{"type":"message","id":3,"sender":{}}', '{broken')
+  await settle()
   assert.deepEqual(native.calls.map(call => [call.method, call.args]), [['message.ack', '{"id":3,"later":false}']])
 })
 
@@ -1085,6 +1151,7 @@ test('a page that patches the built-ins afterwards never sees the key, the token
   chrome.runtime.getURL('main.js')
   chrome.i18n.getMessage('hello', ['x'])
   page.push('{bad', 'x')
+  await settle()
   page.hide()
   page.show()
   await chrome.storage.local.get('a')
@@ -1096,21 +1163,7 @@ test('a page that patches the built-ins afterwards never sees the key, the token
   assert.deepEqual(leaked.filter(value => /SECRET/.test(value) && !/"sender"|starreach-module/.test(value)), [])
 })
 
-test('replies arrive although the bridge returns a plain object with then instead of a promise', async () => {
-  const native = await world()
-  const { page, run } = native.extension()
-  assert.equal(run(`starreachExtension.call('x', 'page.ready', '{}', '') instanceof Promise`), false)
-  assert.throws(() => run(`Promise.prototype.then.call(starreachExtension.call('x', 'page.ready', '{}', ''), () => {})`), /incompatible receiver/)
-  await page.chrome.storage.local.set({ a: 1 })
-  assert.deepEqual(plain(await page.chrome.storage.local.get('a')), { a: 1 })
-  // 换成真正的 Promise 也能用
-  const { run: runReal, page: realPage } = (await world({ realPromise: true })).extension()
-  assert.equal(runReal(`starreachExtension.call('x', 'page.ready', '{}', '') instanceof Promise`), true)
-  await realPage.chrome.storage.local.set({ b: 1 })
-  assert.deepEqual(plain(await realPage.chrome.storage.local.get('b')), { b: 1 })
-})
-
-test('a page cannot take the place of the then of a reply', async () => {
+test('a page cannot see replies through a changed then', async () => {
   const { page, run, chrome } = (await world()).content()
   // 只记录直接收到的回复原文，它的第一行是 {"ok":...}
   run(`var taken = []
@@ -1154,18 +1207,6 @@ test('a page cannot read replies through the ways promises create and find each 
   assert.deepEqual(seen.map(String).sort(), ['PRIVATE reply', 'PRIVATE reply', 'PRIVATE value', 'PRIVATE value'])
   // 换成对象时内容也不能出现
   assert.deepEqual([...page.taken].map(value => JSON.stringify(value) ?? '').filter(text => text.includes('PRIVATE')), [])
-})
-
-test('the then of a reply is used only when it is an own function', async () => {
-  const native = await world()
-  const { chrome, page, run } = native.content()
-  run(`var asked = []
-    Object.defineProperty(Object.prototype, 'value', { configurable: true, get() { return (done) => { asked.push('prototype'); done('') } } })`)
-  // 系统给的对象变了形状时，then 可能不是普通的值
-  native.reply = () => run(`Object.defineProperty({}, 'then', { get() { asked.push('getter') }, configurable: true })`)
-  const failure = await chrome.storage.local.get('a').then(() => 'answered', error => error.name)
-  assert.equal(failure, 'TypeError')
-  assert.deepEqual([...page.asked], [])
 })
 
 test('translated texts, languages and the localized manifest', async () => {
@@ -1254,10 +1295,12 @@ test('alarms, offscreen documents and contexts reach their native parts', async 
   let fired
   chrome.alarms.onAlarm.addListener(alarm => { fired = alarm.name })
   native.router.emit(A, 'alarms.onAlarm', '[{"name":"z"}]', false)
+  await settle()
   assert.equal(fired, 'z')
   let installed
   chrome.runtime.onInstalled.addListener(details => { installed = details.reason })
   native.router.emit(A, 'runtime.onInstalled', '[{"reason":"install"}]', false)
+  await settle()
   assert.equal(installed, 'install')
 
   await chrome.offscreen.createDocument({ url: 'offscreen.html', reasons: ['WORKERS'], justification: 'x'.repeat(9000) })
@@ -1423,6 +1466,7 @@ test('extension pages get the way to proxy requests, content scripts never do', 
     await settle()
     assert.equal(JSON.parse(page.answer.data).url, SITE)
     pushing('fetch.end', '')
+    await settle()
     run(`network.tell('fetch.cancel', { id: '1' })`)
     page.push('{"type":"fetch.data"}', 'x')
     page.push('{"type":"fetch.end","id":5}', 'x')
@@ -1436,8 +1480,194 @@ test('extension pages get the way to proxy requests, content scripts never do', 
 
   const content = native.content('t1')
   content.page.push('{"type":"fetch.data","id":"1"}', 'AA==')
+  await settle()
   assert.deepEqual(plain(content.page.errors), [])
   content.run(`var made = (${SHIM})(${JSON.stringify(native.sessions.grant('t1', A))}, '')`)
   assert.equal(typeof content.page.made.chrome, 'object')
   assert.equal(content.page.made.network, undefined)
+})
+
+// ---- 与原生侧之间只传文本 ----
+test('the shim never hands the bridge a function and never waits on what it returns', () => {
+  const SHIM = readFileSync(new URL('resources/rawfile/extension/shim.js', main), 'utf8').replace(/^\s*\/\/.*$/gm, '')
+  // 取出时一行，其余都是 apply(xxxNative, bridge, [文本, …])
+  const calls = [...SHIM.matchAll(/apply\((\w+)Native, bridge, \[([^\]]*)\]\)(.?)/g)]
+  assert.deepEqual([...new Set(calls.map(found => found[1]))].sort(), ['call', 'moduleUrl', 'open', 'renew', 'take'])
+  assert.equal([...SHIM.matchAll(/Native\b/g)].length, calls.length + 5)
+  for (const [text, , given, next] of calls) {
+    assert.doesNotMatch(given, /=>|function|deliver|resolve|reject/, text)
+    assert.notEqual(next, '.', text)
+  }
+  assert.doesNotMatch(SHIM, /await|bridge\.(open|call|take|moduleUrl|renewBell)\(/)
+  assert.doesNotMatch(SHIM, /(after|sealed|resolve)\(apply\(\w+Native/)
+  for (const name of ['network.js', 'worker.js']) {
+    assert.doesNotMatch(readFileSync(new URL('resources/rawfile/extension/' + name, main), 'utf8'), /starreachExtension|bridge\b/i, name)
+  }
+})
+
+test('every document keeps one request open and collects without further requests', async () => {
+  const native = await world()
+  const { chrome, page } = native.content()
+  for (let i = 0; i < 20; i++) await chrome.storage.local.set({ i })
+  assert.equal(native.knocks.length, 1)
+  assert.equal(page.doors.size, 1)
+  assert.deepEqual({ ...native.knocks[0].options }, { cache: 'no-store', credentials: 'omit' })
+  assert.doesNotMatch(JSON.stringify(native.knocks[0].options), /SECRET/)
+})
+
+test('a broken connection is made again with a new number and loses nothing', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  const { chrome, page } = native.content()
+  const seen = []
+  chrome.runtime.onMessage.addListener((message, from, respond) => { seen.push(message); respond('got ' + message) })
+  await settle()
+  const [door] = page.doors
+  door.fail()
+  const waiting = bg.tabs.sendMessage(7, 1)
+  assert.equal(await waiting, 'got 1')
+  assert.equal(page.doors.size, 1)
+  assert.notEqual([...page.doors][0].number, door.number)
+  assert.equal(await bg.tabs.sendMessage(7, 2), 'got 2')
+  assert.deepEqual(seen, [1, 2])
+})
+
+test('when somebody else used the number first, the page gets a new one', async () => {
+  const native = await world()
+  let stolen = 0
+  const connect = native.bridge.connectBell.bind(native.bridge)
+  native.bridge.connectBell = (web, id, url, number, bell) => {
+    if (stolen++ === 0) connect(web, id, url, number, { open: () => {}, ring: () => {}, finish: () => { stolen = -1 } })
+    return connect(web, id, url, number, bell)
+  }
+  const { chrome, page } = native.content()
+  await chrome.storage.local.set({ a: 1 })
+  assert.deepEqual(plain(await chrome.storage.local.get('a')), { a: 1 })
+  assert.equal(page.doors.size, 1)
+  assert.ok(stolen < 2, 'the stolen one was ended')
+})
+
+test('while no connection works, the page still collects, less and less often', async () => {
+  const native = await world()
+  native.shut = true
+  const { chrome, page } = native.content()
+  let done = false
+  chrome.storage.local.set({ a: 1 }).then(() => { done = true })
+  for (let i = 0; i < 12; i++) await settle()
+  assert.equal(done, true)
+  const delays = native.delays.slice(0, 10)
+  assert.ok(delays.every((ms, i) => i === 0 || ms >= delays[i - 1]), String(delays))
+  assert.ok(delays[0] <= 200 && delays.at(-1) === 30000, String(delays))
+  native.shut = false
+  await settle()
+  await settle()
+  assert.equal(page.doors.size, 1)
+})
+
+test('when the session ends, waiting calls fail, ports close and the page stops asking', async () => {
+  const native = await world()
+  native.extension().page.chrome.runtime.onConnect.addListener(() => {})
+  const { chrome, page } = native.content()
+  const events = []
+  chrome.runtime.connect().onDisconnect.addListener(() => events.push('closed'))
+  await settle()
+  native.files.gate = new Promise(() => {})
+  const waiting = chrome.storage.local.set({ a: 1 }).catch(error => events.push(error.message))
+  native.sessions.closeExtension(A)
+  await waiting
+  await settle()
+  assert.deepEqual(events.sort(), ['Extension context invalidated.', 'closed'])
+  await assert.rejects(chrome.storage.local.get('a'), /context invalidated/)
+  const knocks = native.knocks.length
+  for (let i = 0; i < 5; i++) await settle()
+  assert.equal(native.knocks.length, knocks)
+  assert.equal(page.doors.size, 0)
+})
+
+test('a page that was frozen for too long starts over and works again', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  const { chrome, page } = native.content()
+  const events = []
+  bg.runtime.onConnect.addListener(() => {})
+  chrome.runtime.onMessage.addListener((message, from, respond) => respond('page ' + message))
+  chrome.runtime.connect().onDisconnect.addListener(() => events.push('closed'))
+  await settle()
+  native.files.gate = new Promise(() => {})
+  const waiting = chrome.storage.local.set({ a: 1 }).catch(error => events.push(error.message))
+  // 同一轮里放满，网页来不及取
+  while (page.push('{"type":"none"}', 'x'.repeat(4 * MB)));
+  await waiting
+  await settle()
+  assert.equal(native.reset.length, 1)
+  assert.equal(events.length, 2)
+  assert.ok(events.includes('closed'))
+  assert.equal(await bg.tabs.sendMessage(7, 1), 'page 1')
+  assert.equal((await new Promise(resolve => {
+    bg.tabs.sendMessage(7, 2, { frameId: 0 }, resolve)
+  })), 'page 2')
+})
+
+test('a page that goes away and comes back keeps one connection', async () => {
+  const native = await world()
+  const { chrome, page } = native.content()
+  for (let i = 0; i < 3; i++) {
+    page.hide()
+    await settle()
+    assert.equal(page.doors.size, 0)
+    native.sessions.navigated('t1', SITE, false)
+    page.show()
+    await settle()
+    await chrome.storage.local.set({ i })
+    assert.equal(page.doors.size, 1)
+  }
+})
+
+test('a call that was waiting when the page left fails after the page comes back', async () => {
+  const native = await world()
+  const { chrome, page } = native.content()
+  native.files.gate = new Promise(() => {})
+  const events = []
+  chrome.storage.local.set({ a: 1 }).catch(error => events.push(error.message))
+  page.hide()
+  await settle()
+  assert.deepEqual(events, [])
+  native.sessions.navigated('t1', SITE, false)
+  page.show()
+  await settle()
+  assert.deepEqual(events, ['Extension context invalidated.'])
+})
+
+test('a page that replaces fetch and the stream functions neither sees nor breaks the connection', async () => {
+  const native = await world()
+  const bg = native.extension().page.chrome
+  const { chrome, page, run } = native.content()
+  run(`var caught = []
+    fetch = url => { caught.push(url); throw new Error('mine') }
+    setTimeout = () => { caught.push('timer') }
+    Object.defineProperty(Response.prototype, 'body', { get() { caught.push('body') }, configurable: true })
+    ReadableStream.prototype.getReader = () => { caught.push('getReader') }
+    ReadableStreamDefaultReader.prototype.read = () => { caught.push('read') }`)
+  chrome.runtime.onMessage.addListener((message, from, respond) => respond('page'))
+  await settle()
+  ;[...page.doors][0].fail()
+  await settle()
+  assert.equal(await bg.tabs.sendMessage(7, 1), 'page')
+  assert.deepEqual([...page.caught], [])
+})
+
+test('a page that locks the body only makes the page collect less often', async () => {
+  const native = await world()
+  const { chrome, page } = native.content('t1', { before: `var locks = 0
+    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() {
+      if (this instanceof Response) { locks++; this.body.getReader() }
+      return undefined
+    } })` })
+  let done = 0
+  chrome.storage.local.set({ a: 1 }).then(() => { done++ })
+  for (let i = 0; i < 8; i++) await settle()
+  assert.equal(done, 1)
+  assert.ok(page.locks > 0)
+  native.sessions.closeWeb('t1')
+  await settle()
 })

@@ -20,20 +20,22 @@ const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve()
 async function setup(extra = {}) {
   const { Bridge, Sessions } = await loadFile('Bridge')
   const { Router } = await loadFile('Messaging')
+  const { Mailbox } = await loadFile('Mailbox')
   let count = 0
   const timers = new Set()
   const handled = []
   const closed = []
   const random = () => 'r' + String(++count).padStart(31, '0')
-  let sessions
+  let sessions, bridge
+  const reset = []
   const router = new Router({
-    gone: token => sessions.close(token),
     wake: extra.wake ?? (async () => {}),
     tab: extra.tab ?? ((id, tabId) => ({ id: tabId, url: 'https://native.example/', active: true })),
     later: (run, ms) => { const timer = { run, ms }; timers.add(timer); return () => timers.delete(timer) }
   })
-  sessions = new Sessions(random, session => { router.leave(session.token); closed.push(session.documentId); extra.closed?.(session) })
-  const bridge = new Bridge(sessions, router, {
+  sessions = new Sessions(random, session => { bridge.ended(session.token); router.leave(session.token); closed.push(session.documentId); extra.closed?.(session) })
+  bridge = new Bridge(sessions, router, {
+    mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: extra.startData ?? (id => JSON.stringify({ id })),
     moduleUrl: (session, path) => `${session.extensionId}/${path}/${session.moduleName}`,
     handle: extra.handle ?? (async (session, method, args, data) => {
@@ -42,9 +44,9 @@ async function setup(extra = {}) {
     })
   })
   const tick = () => { for (const timer of [...timers]) { timers.delete(timer); timer.run() } }
-  const native = { bridge, sessions, router, timers, handled, closed, tick }
+  const native = { reset, bridge, sessions, router, timers, handled, closed, tick }
   native.key = (webId, id = A) => sessions.grant(webId, id)
-  native.frame = (webId, frameUrl, key) => frame(bridge, webId, frameUrl, key)
+  native.frame = (webId, frameUrl, key, options) => frame(bridge, webId, frameUrl, key, options)
   sessions.addWeb('bg', -1, false)
   sessions.navigated('bg', at('_background'), true)
   sessions.addWeb('t1', 7, false)
@@ -59,14 +61,60 @@ const parse = text => {
   return { ...JSON.parse(text.slice(0, cut)), data: text.slice(cut + 1) }
 }
 
-function frame(bridge, webId, frameUrl, key) {
-  const got = []
-  const text = bridge.open(webId, frameUrl, key, (head, data) => { got.push({ ...JSON.parse(head), data }) })
+// take 的内容：[{ ticket, head, data }]，会话无效时为 undefined
+const taken = text => {
+  if (text === '') return undefined
+  const { data, items, ...rest } = parse(text)
+  let at = 0
+  const list = []
+  for (let i = 0; i < items.length; i += 3) {
+    const middle = at + items[i + 1]
+    const end = middle + items[i + 2]
+    list.push({ ticket: items[i], head: data.slice(at, middle), data: data.slice(middle, end) })
+    at = end
+  }
+  return { ...rest, items: list }
+}
+
+// 与垫片做同样的事：握手、连接门铃、铃响后取内容。connects 为 false 时不连接门铃
+function frame(bridge, webId, frameUrl, key, { connects = true } = {}) {
+  const got = [], answers = new Map()
+  const text = bridge.open(webId, frameUrl, key)
   const opened = text === '' ? undefined : parse(text)
-  const self = { got, opened, token: opened?.token, url: frameUrl, webId }
-  self.call = async (method, args = {}, data = '') =>
-    parse(await bridge.call(webId, self.url, self.token, method, JSON.stringify(args), data))
+  const self = { got, opened, token: opened?.token, url: frameUrl, webId, finished: 0, resets: 0, collecting: false }
+  self.collect = () => {
+    if (self.collecting) { self.again = true; return }
+    self.collecting = true
+    do {
+      self.again = false
+      const now = taken(bridge.take(webId, self.url, self.token))
+      if (now?.reset) self.resets++
+      for (const { ticket, head, data } of now?.items ?? []) {
+        if (ticket === 0) got.push({ ...JSON.parse(head), data })
+        else { answers.get(ticket)({ ...JSON.parse(head), data }); answers.delete(ticket) }
+      }
+    } while (self.again)
+    self.collecting = false
+  }
+  // 响应结束的消息晚一步到达网页。会话已结束时不会再有结果，与垫片相同
+  self.bell = () => ({ open: () => {}, ring: () => self.collect(), finish: () => {
+    self.finished++
+    queueMicrotask(() => {
+      if (bridge.take(webId, self.url, self.token) !== '') return
+      for (const resolve of answers.values()) resolve({ ok: false, code: 'session', data: '' })
+      answers.clear()
+    })
+  } })
+  self.connect = number => bridge.connectBell(webId, self.opened.extensionId, self.url, number, self.bell())
+  self.raw = (web, url, token, method, args, data) => {
+    const ticket = bridge.call(web, url, token, method, args, data)
+    assert.equal(typeof ticket, 'string')
+    return ticket === '' ? Promise.resolve({ ok: false, code: 'session', data: '' }) :
+      new Promise(resolve => answers.set(Number(ticket), resolve))
+  }
+  self.call = (method, args = {}, data = '') => self.raw(webId, self.url, self.token, method, JSON.stringify(args), data)
   self.listen = event => self.call('events.listen', { event, on: true })
+  if (connects && opened !== undefined) assert.equal(self.connect(opened.bell), true)
   return self
 }
 
@@ -80,7 +128,7 @@ async function pair(extra) {
 }
 
 test('the files have no runtime imports', () => {
-  for (const name of ['Bridge', 'Messaging']) {
+  for (const name of ['Bridge', 'Messaging', 'Mailbox']) {
     assert.doesNotMatch(source(name), /^import (?!type )/m)
   }
 })
@@ -143,16 +191,15 @@ test('the handshake needs the key of this web view', async () => {
   assert.match(good.opened.modulePassword, /^[A-Za-z0-9_-]{16,64}$/)
   assert.deepEqual(JSON.parse(good.opened.data), { id: A })
   for (const key of [native.bgKey, '', undefined, null, 5, {}, 'x'.repeat(32)]) {
-    assert.equal(native.bridge.open('t1', SITE, key, () => {}), '')
+    assert.equal(native.bridge.open('t1', SITE, key), '')
   }
-  assert.equal(native.bridge.open('t9', SITE, native.tabKey, () => {}), '')
-  assert.equal(native.bridge.open('t1', SITE, native.tabKey, 'not a function'), '')
+  assert.equal(native.bridge.open('t9', SITE, native.tabKey), '')
 })
 
 test('frames without a usable address cannot open a session', async () => {
   const native = await setup()
   for (const url of ['', 'about:srcdoc', 'about:blank', 'null', 'file:///a.html', 'data:text/html,x', at('x', B), at('x')]) {
-    assert.equal(native.bridge.open('t1', url, native.tabKey, () => {}), '', url)
+    assert.equal(native.bridge.open('t1', url, native.tabKey), '', url)
   }
 })
 
@@ -175,9 +222,8 @@ test('a website frame inside an extension page is still a page', async () => {
 })
 
 test('a token works by origin, not by full address', async () => {
-  const { page, bridge } = await pair()
-  const ask = async (webId, url) =>
-    parse(await bridge.call(webId, url, page.token, 'storage.get', '{}', '')).code
+  const { page } = await pair()
+  const ask = async (webId, url) => (await page.raw(webId, url, page.token, 'storage.get', '{}', '')).code
   for (const url of ['https://www.example.com/other#x', 'https://www.example.com:443/', 'https://WWW.example.com']) {
     assert.equal(await ask('t1', url), '', url)
   }
@@ -206,14 +252,14 @@ test('navigation, closing and disabling end old sessions; keys survive navigatio
 test('a frame can end only its own session', async () => {
   const native = await pair()
   const other = native.frame('t1', 'https://ads.example/', native.tabKey)
-  assert.equal((await other.call('session.close', { token: native.page.token })).ok, true)
+  await other.call('session.close', { token: native.page.token })
   assert.equal((await other.call('storage.get')).code, 'session')
   assert.equal((await native.page.call('storage.get')).code, '')
 })
 
 test('hostile arguments are refused without throwing', async () => {
-  const { page, bridge, handled } = await pair()
-  const raw = async (token, method, args, data) => parse(await bridge.call('t1', SITE, token, method, args, data)).code
+  const { page, handled } = await pair()
+  const raw = async (token, method, args, data) => (await page.raw('t1', SITE, token, method, args, data)).code
   for (const token of [undefined, null, 1, {}, [], '', 'x']) {
     assert.equal(await raw(token, 'storage.get', '{}', ''), 'session')
   }
@@ -250,7 +296,7 @@ test('a failing handler gives a plain error', async () => {
     assert.doesNotMatch(JSON.stringify(reply), /secret/)
   }
   const native = await setup({ startData: () => { throw new Error('x') } })
-  assert.equal(native.bridge.open('t1', SITE, native.tabKey, () => {}), '')
+  assert.equal(native.bridge.open('t1', SITE, native.tabKey), '')
 })
 
 test('module addresses are issued only to a valid session', async () => {
@@ -386,7 +432,8 @@ test('closing either side settles a pending reply', async () => {
   await second.page.call('message.ack', { id: second.page.got[0].id, later: true })
   second.sessions.closeWeb('t1')
   assert.equal((await toTab).error, CLOSED)
-  assert.equal((await fromTab).error, CLOSED)
+  // 自己的会话结束后不再有结果
+  assert.equal((await fromTab).code, 'session')
   assert.equal(second.timers.size, 0)
 })
 
@@ -447,14 +494,111 @@ test('a slow answer has no time limit while the frame keeps confirming', async (
   assert.equal(native.timers.size, 0)
 })
 
-test('a callback that throws ends its session', async () => {
+test('a page collects only its own replies, with the same checks as a call', async () => {
+  const { page, bg, bridge } = await pair()
+  for (const [web, url, token] of [['bg', SITE, page.token], ['t1', 'https://evil.example/', page.token], ['t1', '', page.token],
+    ['t1', SITE, bg.token], ['t1', SITE, 'x'], ['t1', SITE, ''], ['t1', SITE, undefined], ['t1', SITE, {}]]) {
+    assert.equal(bridge.take(web, url, token), '')
+    assert.equal(bridge.renewBell(web, url, token), '')
+    assert.equal(bridge.call(web, url, token, 'storage.get', '{}', ''), '')
+  }
+})
+
+test('nothing in the bridge returns a promise', async () => {
+  const { page, bridge } = await pair({ handle: () => new Promise(() => {}) })
+  const made = [bridge.call('t1', SITE, page.token, 'storage.get', '{}', ''), bridge.take('t1', SITE, page.token),
+    bridge.renewBell('t1', SITE, page.token), bridge.moduleUrl('t1', SITE, page.token, 'm.js'), bridge.open('t1', SITE, 'x')]
+  for (const value of made) assert.equal(typeof value, 'string')
+})
+
+test('the first part of a call has run when it returns', async () => {
+  const { page, bridge, handled } = await pair()
+  const before = handled.length
+  bridge.call('t1', SITE, page.token, 'storage.set', '{}', 'x')
+  assert.equal(handled.length, before + 1)
+})
+
+test('the bell belongs to one session and one extension', async () => {
+  const native = await setup()
+  const page = native.frame('t1', SITE, native.tabKey, { connects: false })
+  const number = page.opened.bell
+  assert.match(number, /^[A-Za-z0-9]{16,64}$/)
+  const connect = (web, id, url, given) => native.bridge.connectBell(web, id, url, given, page.bell())
+  assert.equal(connect('bg', A, SITE, number), false)
+  assert.equal(connect('t1', B, SITE, number), false)
+  assert.equal(connect('t1', A, 'https://evil.example/', number), false)
+  assert.equal(connect('t1', A, SITE, ''), false)
+  // 系统可能还不知道框架的地址
+  assert.equal(connect('t1', A, '', number), true)
+  assert.equal(connect('t1', A, SITE, number), false)
+  const next = native.bridge.renewBell('t1', SITE, page.token)
+  assert.equal(page.finished, 1)
+  assert.equal(connect('t1', A, SITE, number), false)
+  assert.equal(connect('t1', A, SITE, next), true)
+})
+
+test('replies that arrive while the bell is down are collected after it is connected again', async () => {
   const native = await pair()
-  const text = native.bridge.open('t1', 'https://ads.example/', native.tabKey, () => { throw new Error('gone') })
-  await native.bridge.call('t1', 'https://ads.example/', parse(text).token, 'events.listen',
-    '{"event":"runtime.onMessage","on":true}', '')
-  const reply = native.bg.call('tabs.sendMessage', { tabId: 7, documentId: parse(text).documentId }, '1')
-  assert.equal((await reply).error, CLOSED)
-  assert.deepEqual(native.closed, [parse(text).documentId])
+  native.bridge.stoppedBell('t1', native.page.opened.bell)
+  let answer
+  native.page.call('runtime.sendMessage', {}, '1').then(value => { answer = value })
+  await flush()
+  native.bg.call('message.reply', { id: native.bg.got[0].id }, '2')
+  await flush()
+  assert.equal(answer, undefined)
+  assert.equal(native.page.finished, 0)
+  native.page.connect(native.bridge.renewBell('t1', SITE, native.page.token))
+  await flush()
+  assert.equal(answer.data, '2')
+})
+
+test('every way a session ends finishes its bell', async () => {
+  for (const end of [n => n.sessions.navigated('t1', SITE, false), n => n.sessions.closeWeb('t1'), n => n.sessions.closeExtension(A),
+    n => n.sessions.addWeb('t1', 7, false), n => n.page.call('session.close'),
+    n => { n.page.call('session.close', { later: true }); n.tick() }]) {
+    const native = await pair()
+    end(native)
+    assert.equal(native.page.finished, 1, String(end))
+    assert.equal(native.bridge.take('t1', SITE, native.page.token), '')
+    assert.equal(native.bridge.mailboxes.has(native.page.token), false)
+  }
+})
+
+test('a page that stopped collecting starts over with the same session', async () => {
+  const native = await pair({ handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(4 * MB) }) })
+  const lazy = native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false })
+  lazy.listen('runtime.onMessage')
+  const sent = native.bg.call('tabs.sendMessage', { tabId: 7, frameId: lazy.opened.frameId, documentId: lazy.opened.documentId }, '1')
+  await flush()
+  for (let i = 0; i < 20; i++) lazy.call('storage.get')
+  await flush()
+  assert.deepEqual(native.reset, [lazy.token])
+  // 发给它的消息不会再有回复
+  assert.equal((await sent).error, CLOSED)
+  lazy.connect(lazy.opened.bell)
+  assert.equal(lazy.resets, 1)
+  await lazy.listen('runtime.onMessage')
+  const again = native.bg.call('tabs.sendMessage', { tabId: 7, documentId: lazy.opened.documentId }, '2')
+  await flush()
+  await lazy.call('message.reply', { id: lazy.got.at(-1).id }, '3')
+  assert.equal((await again).data, '3')
+  assert.equal(native.closed.length, 0)
+})
+
+test('a sender of chunks can wait for the page to collect them', async () => {
+  const native = await pair()
+  const lazy = native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false })
+  assert.equal(native.bridge.drained(lazy.token), undefined)
+  for (let i = 0; i < 4; i++) assert.equal(native.router.push(lazy.token, 'fetch.data', '1', 'x'.repeat(MB)), true)
+  let drained = false
+  native.bridge.drained(lazy.token).then(() => { drained = true })
+  await flush()
+  assert.equal(drained, false)
+  lazy.connect(lazy.opened.bell)
+  await flush()
+  assert.equal(drained, true)
+  assert.equal(native.bridge.drained('gone'), undefined)
+  assert.equal(native.router.push('gone', 'fetch.data', '1', ''), false)
 })
 
 test('a message wakes the background first, in order, and gives up after a time limit', async () => {
@@ -497,9 +641,12 @@ test('waiting messages are limited in total size', async () => {
 test('closing the session does not free the quota while the message is still held', async () => {
   const native = await setup({ wake: () => new Promise(() => {}) })
   const codes = []
+  // 会话结束后结果不再交给网页，直接看路由给出的
+  const send = native.router.send.bind(native.router)
+  native.router.send = async (...args) => { const reply = await send(...args); codes.push(reply.code); return reply }
   const spam = () => {
     const page = native.frame('t1', SITE, native.tabKey)
-    page.call('runtime.sendMessage', {}, 'x'.repeat(4 * MB)).then(reply => codes.push(reply.code))
+    page.call('runtime.sendMessage', {}, 'x'.repeat(4 * MB))
     page.call('session.close')
   }
   for (let i = 0; i < 10; i++) {
@@ -729,4 +876,63 @@ test('a redirect that was not reported still leaves the new document as the main
   const early = sessions.open(tabKey, 't1', 'https://long.example/')
   sessions.navigated('t1', 'https://long.example/', false)
   assert.equal(sessions.check(early.token, 't1', 'https://long.example/')?.frameId, 0)
+})
+
+test('an iframe of the old page at the next address does not take the place of the new main page', async () => {
+  const { sessions, tabKey, closed } = await setup()
+  const NEXT = 'https://www.example.com/next'
+  const old = sessions.open(tabKey, 't1', SITE)
+  sessions.starting('t1', NEXT)
+  const frame = sessions.open(tabKey, 't1', NEXT)
+  const early = sessions.open(tabKey, 't1', NEXT)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(early.token, 't1', NEXT)?.frameId, 0)
+  // 分不清哪个是主页面，另一个留作子框架，不结束
+  assert.notEqual(sessions.check(frame.token, 't1', NEXT)?.frameId ?? 0, 0)
+  assert.deepEqual(closed, [old.documentId])
+})
+
+test('a late notice about one navigation does not end the pages of that one or of the next', async () => {
+  const { sessions, tabKey } = await setup()
+  const FIRST = 'https://www.example.com/1', SECOND = 'https://www.example.com/2'
+  sessions.starting('t1', FIRST)
+  const first = sessions.open(tabKey, 't1', FIRST)
+  sessions.starting('t1', SECOND)
+  const second = sessions.open(tabKey, 't1', SECOND)
+  sessions.navigated('t1', FIRST, false)
+  assert.equal(sessions.check(first.token, 't1', FIRST)?.frameId, 0)
+  assert.equal(sessions.check(second.token, 't1', SECOND), second)
+  sessions.navigated('t1', SECOND, false)
+  assert.equal(sessions.check(first.token, 't1', FIRST), undefined)
+  assert.equal(sessions.check(second.token, 't1', SECOND)?.frameId, 0)
+})
+
+test('a commit of another address keeps the navigation that is still under way', async () => {
+  const { sessions, tabKey } = await setup()
+  const NEXT = 'https://www.example.com/next'
+  sessions.starting('t1', NEXT)
+  sessions.navigated('t1', 'https://other.example/', false)
+  const early = sessions.open(tabKey, 't1', NEXT)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(early.token, 't1', NEXT)?.frameId, 0)
+})
+
+test('after an abandoned navigation an iframe at that address is an ordinary iframe', async () => {
+  const { sessions, tabKey } = await setup()
+  const FILE = 'https://www.example.com/file.zip', NEXT = 'https://www.example.com/next'
+  assert.equal(sessions.open(tabKey, 't1', SITE).frameId, 0)
+  for (const url of [FILE + '#x', '']) {
+    sessions.starting('t1', FILE)
+    sessions.abandoned('t1', url)
+    assert.notEqual(sessions.open(tabKey, 't1', FILE).frameId, 0)
+  }
+  // 被新的跳转取代时，旧的那次也会报告失败，不能影响新的
+  sessions.starting('t1', FILE)
+  sessions.starting('t1', NEXT)
+  sessions.abandoned('t1', FILE)
+  const early = sessions.open(tabKey, 't1', NEXT)
+  assert.equal(early.frameId, 0)
+  sessions.navigated('t1', NEXT, false)
+  assert.equal(sessions.check(early.token, 't1', NEXT)?.frameId, 0)
+  assert.doesNotThrow(() => sessions.abandoned('none', NEXT))
 })

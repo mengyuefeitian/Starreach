@@ -33,8 +33,6 @@ export interface RouterWork {
   // 同一次启动期间的多次调用要等同一个结果，消息才能保持先后顺序
   wake: (id: string) => Promise<void>
   tab: (id: string, tabId: number) => TabInfo | undefined
-  // 推送时回调抛出异常，会话已不能用：调用 Sessions.close(token)。后台页面的会话这样结束时要重建后台
-  gone: (token: string) => void
   // 返回取消函数
   later: (run: () => void, ms: number) => () => void
 }
@@ -278,7 +276,7 @@ export class Router {
     }
   }
 
-  // 推送给一个会话，例如代发请求的分块。会话已结束时返回 false，调用者应停止
+  // 推送给一个会话，例如代发请求的分块。会话已结束或已从头开始时返回 false，调用者应停止
   push(token: string, type: string, id: string, data: string): boolean {
     const head: Head = { type: type, id: id }
     return this.deliver(token, head, data)
@@ -411,11 +409,6 @@ export class Router {
     }
   }
 
-  private end(token: string): void {
-    this.leave(token)
-    this.work.gone(token)
-  }
-
   private dropReceiver(item: Pending, token: string, lost: boolean): void {
     const rest = item.receivers.filter((one: Receiver): boolean => one.token !== token)
     if (rest.length === item.receivers.length) {
@@ -466,16 +459,6 @@ export class Router {
   }
 
   private deliver(token: string, head: Head, data: string): boolean {
-    const endpoint = this.endpoints.get(token)
-    if (endpoint === undefined) {
-      return false
-    }
-    try {
-      endpoint.deliver(JSON.stringify(head), data)
-      return true
-    } catch (error) {
-      this.end(token)
-      return false
-    }
+    return this.endpoints.get(token)?.deliver(JSON.stringify(head), data) ?? false
   }
 }

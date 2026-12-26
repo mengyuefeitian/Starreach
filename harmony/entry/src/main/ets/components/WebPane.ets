@@ -315,7 +315,10 @@ export struct WebPane {
   }
 
   private registerDownloads(): void {
-    this.downloadDelegate.onBeforeDownload(item => this.onDownloadBegin(this.tab, item));
+    this.downloadDelegate.onBeforeDownload(item => {
+      this.extensions?.abandoned(item.getUrl());
+      this.onDownloadBegin(this.tab, item);
+    });
     this.downloadDelegate.onDownloadUpdated(item => this.onDownloadChange(item, 'active'));
     this.downloadDelegate.onDownloadFinish(item => this.onDownloadChange(item, 'done'));
     this.downloadDelegate.onDownloadFailed(item => this.onDownloadChange(item, 'failed'));
@@ -473,6 +476,10 @@ export struct WebPane {
       .onPageVisible(() => this.updateNavigation())
       .onRefreshAccessedHistory(() => this.updateNavigation())
       .onLoadFinished((event: OnLoadFinishedEvent): void => {
+        if (this.tab.loadStopped) {
+          // 只认用户点的停止：换成另一个跳转和 pushState 时也有这个通知，204 因此分辨不出来
+          this.extensions?.abandoned('');
+        }
         if (this.isCurrentPage(event.url)) {
           this.clearPendingError();
           this.tab.progress = 100;
@@ -528,6 +535,9 @@ export struct WebPane {
         this.onChanged();
       })
       .onErrorReceive((event: OnErrorReceiveEvent): void => {
+        if (event.request.isMainFrame()) {
+          this.extensions?.abandoned(event.request.getRequestUrl());
+        }
         if (event.request.isMainFrame() && !this.tab.error &&
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
           const code = event.error.getErrorCode();

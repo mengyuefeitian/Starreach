@@ -30,8 +30,8 @@ export interface Hop {
 export interface HopEvents {
   // 只调用一次，早于 received
   replied: (status: number, headers: string[][]) => void
-  // 已解压
-  received: (data: ArrayBuffer) => void
+  // 已解压。返回 Promise 时，完成之前先不要再读
+  received: (data: ArrayBuffer) => Promise<void> | void
   // 正常结束时为空。调用过取消之后可以再来，会被忽略
   ended: (error: string) => void
 }
@@ -43,6 +43,8 @@ export interface ProxyWork {
   send: (hop: Hop, events: HopEvents) => () => void
   // Router.push
   push: (token: string, type: string, id: string, data: string) => boolean
+  // Bridge.drained
+  drained: (token: string) => Promise<void> | undefined
   encode: (data: ArrayBuffer) => string
   // 浏览器会自动带上的请求头
   defaults: () => Header[]
@@ -274,16 +276,18 @@ export class ProxyFetch implements NetworkWork {
             resolve(head)
           }
         },
-        received: (data: ArrayBuffer): void => {
+        received: (data: ArrayBuffer): Promise<void> | void => {
           size += data.byteLength
           if (job.isOver || !isWanted) {
-            return
+            return undefined
           }
           if (size > MAX_BYTES) {
             this.broken(job, 'response too large')
           } else if (!this.work.push(job.token, 'fetch.data', job.id, this.work.encode(data))) {
             this.finish(job, CANCELLED)
           }
+          // 结束后没有要等的
+          return job.isOver ? undefined : this.work.drained(job.token)
         },
         ended: (error: string): void => {
           if (!isAnswered) {

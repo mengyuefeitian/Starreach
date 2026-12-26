@@ -656,7 +656,7 @@ const packaged = (id = A, manifest = PAGE_MANIFEST) => ({
 
 async function app(list = [item()], files = {}) {
   const pure = {}
-  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
+  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
     'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
@@ -792,17 +792,17 @@ test('alarms are dropped by a deletion or a finished update, kept by switching o
 async function serving(id) {
   const pure = await loadFile('Resources')
   const registry = await loadFile('Registry')
-  let started
-  const state = { manifest: '{}' }
+  let started, stopped
+  const state = { manifest: '{}', bells: [], accepts: true, stopped: [] }
   const scheme = platform('SchemePlatform', {
-    './Resources': pure, './Registry': registry, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
+    './Resources': pure, './Registry': registry, './Mailbox': {}, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
     './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: () => state.manifest }) },
       TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
     '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
-      WebSchemeHandler: class { onRequestStart(run) { started = run } },
+      WebSchemeHandler: class { onRequestStart(run) { started = run } onRequestStop(run) { stopped = run } },
       WebSchemeHandlerResponse: class {
-        setNetErrorCode() {} setStatus(status) { this.status = status } setStatusText() {} setMimeType() {} setEncoding() {} setHeaderByName() {}
+        setNetErrorCode() {} setStatus(status) { this.status = status } setStatusText() {} setMimeType() {} setEncoding() {} headers = {}; setHeaderByName(name, value) { this.headers[name.toLowerCase()] = value }
       }
     } },
     '@kit.CoreFileKit': { fileIo: { OpenMode: {}, lstat: async path => ({ isDirectory: () => !/\.\w+$/.test(path), isFile: () => /\.\w+$/.test(path) }),
@@ -812,7 +812,8 @@ async function serving(id) {
   let number = 0
   served.scheme = { modules: new pure.ModuleUrls(() => String(++number).padStart(32, '0')) }
   scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
-    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
+    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, id,
+    bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) } }, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
   })
   const ask = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
     const got = { status: 0, text: '' }
@@ -824,7 +825,18 @@ async function serving(id) {
       didFinish: () => resolve(got), didFail: () => reject(new Error('failed'))
     })
   })
-  return { state, pages, ask, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+  // 门铃请求：不等它结束
+  const knock = (url, { type = 13, frame = '', method = 'GET' } = {}) => {
+    const got = { status: 0, sizes: [], ended: 0 }
+    const request = { getRequestUrl: () => url, getRequestResourceType: () => type, getRequestMethod: () => method, getFrameUrl: () => frame, getHeader: () => [] }
+    started(request, {
+      didReceiveResponse: response => { got.status = response.status; got.headers = response.headers }, didReceiveResponseBody: body => { got.sizes.push(body.byteLength) },
+      didFinish: () => { got.ended++ }, didFail: () => { got.ended++ }
+    })
+    got.stop = () => stopped(request)
+    return got
+  }
+  return { state, pages, ask, knock, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
 }
 
 test('a page gets its shim although its first requests arrive before the browser knows its address', async () => {
@@ -1132,20 +1144,31 @@ async function browsing(list, files, checked = [A, B]) {
   made.tab = (tabId = 7, incognito = false) => {
     const pane = { scripts: [], names: [] }
     pane.view = made.runtime.openTab(tabId, incognito, scripts => { pane.scripts = scripts })
-    pane.controller = { registerJavaScriptProxy: (object, name) => { pane.names.push(name); pane.bridge = object },
+    pane.controller = { registerJavaScriptProxy: (object, name, methods) => { pane.names.push(name); pane.bridge = object; pane.methods = methods },
       deleteJavaScriptRegister: name => { pane.names = pane.names.filter(one => one !== name) },
       getLastJavascriptProxyCallingFrameUrl: () => PAGE }
     pane.key = (at = 0) => pane.scripts[at].script.match(/\}\)\("(\w+)",\[/)[1]
     pane.open = key => {
-      pane.pushed = []
-      const text = pane.bridge.open(key ?? pane.key(), (head, data) => { pane.pushed.push([JSON.parse(head), data]) })
+      const text = pane.bridge.open(key ?? pane.key())
       const cut = text.indexOf('\n')
       return text === '' ? undefined : { ...JSON.parse(text.slice(0, cut)), start: JSON.parse(text.slice(cut + 1)) }
+    }
+    // 取走现在有的内容，返回指定调用的结果
+    pane.outcome = (token, ticket) => {
+      const text = pane.bridge.take(token)
+      const cut = text.indexOf('\n')
+      const { items } = JSON.parse(text.slice(0, cut))
+      let at = cut + 1
+      for (let i = 0; i < items.length; i += 3) {
+        if (String(items[i]) === ticket) return JSON.parse(text.slice(at, at + items[i + 1]))
+        at += items[i + 1] + items[i + 2]
+      }
     }
     return pane
   }
   return made
 }
+const door = () => { const made = { calls: [] }; for (const name of ['open', 'ring', 'finish']) made[name] = () => { made.calls.push(name) }; return made }
 
 test('a restored tab gets its scripts and its start data before any background has started', async () => {
   const { tab } = await browsing([risky()], packaged())
@@ -1171,21 +1194,20 @@ test('a message sent before the backgrounds start waits for them', async () => {
   pane.view.attached(pane.controller)
   pane.view.navigated(PAGE)
   const { token } = pane.open()
-  let answer
-  pane.bridge.call(token, 'runtime.sendMessage', '{}', '1').then(text => { answer = text })
+  const ticket = pane.bridge.call(token, 'runtime.sendMessage', '{}', '1')
   await calm()
-  assert.equal(answer, undefined)
+  assert.equal(pane.outcome(token, ticket), undefined)
   await runtime.begin(shown.show)
   await calm()
   // 后台已经在启动，仍在等它的监听
-  assert.equal(answer, undefined)
+  assert.equal(pane.outcome(token, ticket), undefined)
   const [page] = shown.pages
   const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
   const session = runtime.sessions.open(key, page.webId, page.address)
   const pushed = []
-  runtime.router.join(session, head => { pushed.push(JSON.parse(head)) })
+  runtime.router.join(session, head => { pushed.push(JSON.parse(head)); return true })
   runtime.router.listen(session, 'runtime.onMessage', true)
-  await runtime.bridge.call(page.webId, page.address, session.token, 'page.ready', '{}', '')
+  runtime.bridge.call(page.webId, page.address, session.token, 'page.ready', '{}', '')
   await calm()
   assert.deepEqual(pushed.map(head => head.type), ['message'])
   assert.deepEqual([pushed[0].sender.frameId, pushed[0].sender.tab.id], [0, 7])
@@ -1219,7 +1241,8 @@ test('switching reaches open tabs: accepted ones connect, disabled ones lose scr
   queue.setSwitch(A, 'enabled', false)
   assert.deepEqual([pane.scripts, pane.names], [[], []])
   assert.equal(pane.open(key), undefined)
-  assert.match(await pane.bridge.call(token, 'storage.get', '{}', ''), /"code":"session"/)
+  assert.equal(pane.bridge.call(token, 'storage.get', '{}', ''), '')
+  assert.equal(pane.bridge.take(token), '')
   queue.setSwitch(A, 'enabled', true)
   assert.notEqual(pane.key(), key)
   assert.equal(pane.names.length, 1)
@@ -1244,7 +1267,8 @@ test('incognito tabs take only the extensions that are on there', async () => {
   const { token } = pane.open()
   queue.setSwitch(B, 'incognito', false)
   assert.deepEqual(pane.scripts, [])
-  assert.match(await pane.bridge.call(token, 'storage.get', '{}', ''), /"code":"session"/)
+  assert.equal(pane.bridge.call(token, 'storage.get', '{}', ''), '')
+  assert.equal(pane.bridge.take(token), '')
 })
 
 test('an update withdraws the old scripts before its files change and checks the modules again', async () => {
@@ -1333,4 +1357,143 @@ test('the web component is only changed in debug builds', () => {
   assert.match(pane, /if \(BuildProfile\.DEBUG\) \{[^}]*extensionRuntime\(/)
   assert.equal(pane.match(/extensionRuntime\(/g).length, 1)
   assert.match(pane, /if \(event\.isMainFrame && !event\.isSameDocument\) \{\s*this\.extensions\?\.navigated/)
+})
+
+// ---- 门铃 ----
+const WAIT = number => at('_starreach/wait/' + number)
+
+test('the never-ending request is answered at once, stays open and carries nothing but filler', async () => {
+  const { knock, state } = await serving(undefined)
+  const got = knock(WAIT('n'.repeat(32)), { frame: PAGE })
+  // 没有等待：登记表和文件都不读
+  assert.equal(state.bells.length, 1)
+  const [id, frame, number, bell] = state.bells[0]
+  assert.deepEqual([id, frame, number], [A, PAGE, 'n'.repeat(32)])
+  bell.open()
+  assert.equal(got.status, 200)
+  assert.equal(got.headers['cache-control'], 'no-store')
+  assert.equal(got.headers['access-control-allow-origin'], '*')
+  assert.equal(got.headers['cross-origin-resource-policy'], 'cross-origin')
+  bell.ring()
+  bell.ring()
+  await calm()
+  assert.deepEqual([got.sizes, got.ended], [[16, 16], 0])
+  bell.finish()
+  assert.equal(got.ended, 1)
+  got.stop()
+  assert.deepEqual(state.stopped, ['n'.repeat(32)])
+})
+
+test('a never-ending request that is not accepted ends at once', async () => {
+  const { knock, state } = await serving(undefined)
+  state.accepts = false
+  const refused = knock(WAIT('n'.repeat(32)))
+  assert.deepEqual([refused.status, refused.ended], [403, 1])
+  state.accepts = true
+  state.bells = []
+  // 只认脚本发起的 GET，打开成网页、当脚本或图片加载的都不算
+  for (const given of [{ type: 0 }, { type: 1 }, { type: 3 }, { method: 'POST' }]) {
+    const got = knock(WAIT('n'.repeat(32)), given)
+    assert.deepEqual([got.status >= 400, got.ended], [true, 1])
+  }
+  for (const url of [WAIT(''), WAIT('a/b'), WAIT('n'.repeat(65)), WAIT('é'.repeat(20))]) {
+    knock(url)
+    await calm()
+  }
+  assert.deepEqual(state.bells, [])
+})
+
+test('a request for a file that the browser cancels is not a doorbell', async () => {
+  const { knock, state } = await serving(undefined)
+  knock(at('a.js')).stop()
+  await calm()
+  assert.deepEqual(state.stopped, [])
+})
+
+test('web pages and extension pages are given every method of the bridge', async () => {
+  const { runtime, tab, view } = await browsing([risky()], packaged())
+  const pane = tab(), shown = view()
+  pane.view.attached(pane.controller)
+  await runtime.begin(shown.show)
+  await calm()
+  let hosted
+  runtime.attach(shown.pages[0], { registerJavaScriptProxy: (object, name, methods) => { hosted = { object, methods } }, loadUrl() {} })
+  for (const { object, methods } of [hosted, { object: pane.bridge, methods: pane.methods }]) {
+    const own = Object.getOwnPropertyNames(Object.getPrototypeOf(object)).filter(name => name !== 'constructor' && name !== 'frameUrl')
+    assert.deepEqual([...methods].sort(), own.sort())
+    assert.deepEqual([...methods].sort(), ['call', 'moduleUrl', 'open', 'renewBell', 'take'])
+  }
+  runtime.end(shown.show)
+})
+
+test('the never-ending request of a tab ends when the page, the tab, the extension or the renderer goes away', async () => {
+  for (const leave of [({ pane }) => pane.view.navigated('https://next.test/'), ({ pane }) => pane.view.closed(),
+    ({ queue }) => queue.setSwitch(A, 'enabled', false), ({ pane }) => pane.view.rendererExited()]) {
+    const made = await browsing([risky()], packaged())
+    const pane = made.tab()
+    pane.view.attached(pane.controller)
+    pane.view.navigated(PAGE)
+    const { bells } = served.at(-1)
+    const { bell } = pane.open()
+    const ring = door()
+    assert.equal(bells.connect(A, '', bell, ring), true)
+    assert.deepEqual(ring.calls, ['open', 'ring'])
+    leave({ ...made, pane })
+    assert.deepEqual(ring.calls, ['open', 'ring', 'finish'], String(leave))
+  }
+})
+
+test('the never-ending request of a background ends when it is rebuilt, and only its own web view may use the number', async () => {
+  const { runtime, tab, view } = await browsing([risky()], packaged())
+  const pane = tab(), shown = view()
+  pane.view.attached(pane.controller)
+  const other = served.at(-1).bells
+  await runtime.begin(shown.show)
+  await calm()
+  const [page] = shown.pages
+  let object
+  runtime.attach(page, { registerJavaScriptProxy: given => { object = given }, loadUrl() {}, getLastJavascriptProxyCallingFrameUrl: () => page.address })
+  const { bells } = served.at(-1)
+  const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+  const text = object.open(key)
+  const { bell } = JSON.parse(text.slice(0, text.indexOf('\n')))
+  const ring = door()
+  assert.equal(other.connect(A, '', bell, ring), false)
+  assert.equal(bells.connect(A, page.address, bell, ring), true)
+  runtime.failed(page.webId)
+  await calm()
+  assert.equal(ring.calls.at(-1), 'finish')
+  runtime.end(shown.show)
+})
+
+test('a cancelled never-ending request does not end the session', async () => {
+  const { tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  const { bells } = served.at(-1)
+  const { token, bell } = pane.open()
+  bells.connect(A, PAGE, bell, door())
+  bells.stopped(bell)
+  const next = pane.bridge.renewBell(token)
+  assert.notEqual(next, '')
+  assert.equal(bells.connect(A, PAGE, next, door()), true)
+})
+
+test('a tab reports navigations that do not show a new page', async () => {
+  const { runtime, tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  pane.view.starting('https://file.test/a.zip')
+  pane.view.abandoned('https://file.test/a.zip')
+  assert.deepEqual(runtime.sessions.webs.map(web => web.pending), [[]])
+})
+
+test('the web component tells about failed, stopped and downloaded navigations, but not about finished pages', () => {
+  const pane = source('components/WebPane')
+  assert.match(pane, /onBeforeDownload\(item => \{\s*this\.extensions\?\.abandoned\(item\.getUrl\(\)\)/)
+  assert.match(pane, /onErrorReceive\([^\n]*\n\s*if \(event\.request\.isMainFrame\(\)\) \{\s*this\.extensions\?\.abandoned\(event\.request\.getRequestUrl\(\)\)/)
+  assert.match(pane, /if \(this\.tab\.loadStopped\) \{\s*(\/\/[^\n]*\s*)*this\.extensions\?\.abandoned\(''\)/)
+  assert.equal(pane.match(/extensions\?\.abandoned\(/g).length, 3)
 })

@@ -3,34 +3,48 @@
 // 网页有敌意：它能直接调用桥，也可能拿到本页的密钥和令牌。所以扩展 ID、标签页和来源只取自原生侧保存的会话，
 // 不取自消息；页面脚本能用的方法只有 PAGE_METHODS。
 //
-// 平台侧（每个网页组件注册一个名为 EXTENSION_BRIDGE 的对象，与密码桥分开）只做转发，三个方法的第一行都必须同步调用
+// 平台侧（每个网页组件注册一个名为 EXTENSION_BRIDGE 的对象，与密码桥分开）只做转发，每个方法的第一行都必须同步调用
 // controller.getLastJavascriptProxyCallingFrameUrl()，不能放在 await 或回调之后，取不到就传空：
-//   open(key, deliver)                 同步   → Bridge.open
-//   moduleUrl(token, path)             同步   → Bridge.moduleUrl
-//   call(token, method, args, data)    Promise → Bridge.call
-// 三个方法都不抛异常，call 的 Promise 不会 reject。
+//   open(key)                          → Bridge.open
+//   moduleUrl(token, path)             → Bridge.moduleUrl
+//   call(token, method, args, data)    → Bridge.call
+//   take(token)                        → Bridge.take
+//   renewBell(token)                   → Bridge.renewBell
+// 五个方法都是同步的，参数和返回值都是文本，不抛异常。不能收网页的函数，也不能返回 Promise（await 会把函数交过来）：
+// ArkWeb 会一直留着它，网页离开后整个旧文档都不能释放，注销或结清调用也没有用。见设计文档 4.3.1。
 //
 // 平台侧还要通知 Sessions：
 //   addWeb(webId, tabId, incognito)    组件建立时；不是标签页的（后台、offscreen）tabId 为 -1
 //   grant(webId, id)                   返回密钥，写进该扩展在本组件的注入脚本，跳转后仍有效
 //   starting(webId, url)               主页面开始跳转（onLoadIntercept，重定向时再调用一次）
+//   abandoned(webId, url)              主页面的跳转没有换成新文档时：失败、停止、变成下载
 //   navigated(webId, url, declared)    主页面换了文档时（onNavigationEntryCommitted）；pushState 和 # 变化不能调用。
 //                                      declared：应用自己用 ExpectedPage 声明并打开的扩展页面。
 //                                      模拟器上约十分之一的跳转里，新文档的 open 比这个通知早到，靠 starting 认出它们
 //   closeWeb(webId)                    组件销毁或渲染进程退出时。退出后重建要重新 addWeb、grant
 //   closeExtension(id)                 扩展停用、删除或更新时
 //   closeIncognito(id)                 关闭扩展的无痕开关时，只结束无痕网页里的会话
+// Sessions 说会话结束时，要调用 Bridge.ended 和 Router.leave。
+// 资源服务收到 _starreach/wait/<号码> 的请求时调用 connectBell，返回 false 就拒绝；请求被浏览器取消时调用 stoppedBell。
 //
 // 传输格式。应答是一段文本：第一行为 JSON，换行之后全部是数据，数据不再转义：
 //   （垫片见 rawfile/extension/shim.js，startData 的内容见 ShimData.ets，其余方法的参数见 NativeHandlers.ets）
-//   call 的应答  {"ok":true|false,"code":"","error":""}\n<数据>
-//   open 的应答  {"ok":true,"token","caller","extensionId","documentId","moduleName","modulePassword"}\n<startData 的内容>
-//                失败为空字符串
+//   open       {"ok":true,"token","bell","caller","extensionId","documentId","moduleName","modulePassword"}\n<startData 的内容>
+//              失败为空字符串
+//   call       马上返回这次调用的编号（正整数的文本），会话无效时为空字符串。结果之后用 take 取
+//   take       {"more","reset","items":[编号,长度,长度, …]}\n<依次是每一项的两段文本>，会话无效时为空字符串
+//              编号不为 0 的是调用的结果，两段是 {"ok":true|false,"code":"","error":""} 和数据；为 0 的是推送，两段是 head 和 data
+//              more：还有没取完的，门铃会再响。reset：太久没取，内容已全部丢掉，之前的调用不会有结果，连接已断开，
+//              事件要重新订阅；会话、令牌和框架编号不变
+//   renewBell  新的门铃号码，会话无效时为空字符串
+//
+// 门铃：open 之后，网页请求一次 starreach-extension://<扩展 ID>/_starreach/wait/<bell>，响应一直不结束，收到任何字节就 take 一次。
+// 接上时一定会响一次。号码只能用一次；断开或被拒绝时用 renewBell 换一个再请求。会话结束时响应由原生侧结束。
 // args 是 JSON 对象文本，最多 8 KB；data 最多 4 MB（UTF-8），没有时传空字符串，两者都必须是字符串。
 // 消息内容放在 data，是发送方 JSON.stringify 的结果；原生侧不解析，接收方解析失败时按没有监听者处理。二进制用 base64。
 // ok 为 true 且 code 为 none：有监听者但都不回复。code 的含义见 OutcomeCode。
 //
-// 推送：deliver(head, data)，head 是 JSON 文本：
+// 推送的 head 是 JSON 文本：
 //   {"type":"message","id","sender"}         data 为消息。收到后立即调用一次 message.ack 或 message.reply
 //   {"type":"ping","id"}                    消息 id 还没有回复，每 30 秒问一次。仍在处理就调用 message.ack 的 later:true，
 //                                           已不处理用 later:false；连续两次没有确认就不再等它回复这条消息，
@@ -60,6 +74,7 @@
 // - 沙盒 iframe 的来源是 null，但平台返回的仍是它原来的地址，这里分辨不出。网页里的沙盒框架本来就只算页面；
 //   扩展页面里嵌自己的沙盒页面要靠资源服务拒绝（见 Resources.ets 的 isOwnPage）。
 // - 子框架跳到同源的新文档时，旧会话到 session.close、主页面跳转或数量上限时才清理。
+import type { Bell, Mailbox } from './Mailbox'
 import type { Router } from './Messaging'
 
 export type Caller = 'page' | 'extension'
@@ -81,7 +96,8 @@ export type Args = Record<string, Object | null>
 // 网页传来的值，实际类型不可信
 export type Raw = Object | null | undefined
 
-export type Deliver = (head: string, data: string) => void
+// 会话已结束，或内容太多时返回 false
+export type Deliver = (head: string, data: string) => boolean
 
 export interface Session {
   token: string
@@ -109,6 +125,10 @@ export interface TabTarget {
 }
 
 export interface BridgeWork {
+  // new Mailbox(...)
+  mailbox: (overflowed: () => void) => Mailbox
+  // 会话太久没有取内容，已从头开始：取消它发起的请求
+  reset: (token: string) => void
   // 握手时一并交给垫片的数据（manifest、语言文件等），供同步接口使用
   startData: (id: string) => string
   // 一次性模块地址：ModuleUrls.issue(extensionId, path, modulePrologue(moduleName, modulePassword))
@@ -124,6 +144,12 @@ interface Grant {
   mainOpened: boolean
 }
 
+interface Pending {
+  url: string
+  // 开始跳转时已有的会话，它们属于旧文档
+  old: string[]
+}
+
 interface WebView {
   webId: string
   tabId: number
@@ -132,15 +158,14 @@ interface WebView {
   // 应用在主页面打开的是哪个扩展的页面，否则为空
   owner: string
   grants: Grant[]
-  // 正在跳转去的地址，没有时为空
-  nextUrl: string
-  // 开始跳转时已有的会话，它们属于旧文档
-  old: string[]
+  // 还没有显示的跳转，先开始的在前
+  pending: Pending[]
 }
 
 interface OpenedHead {
   ok: boolean
   token: string
+  bell: string
   caller: Caller
   extensionId: string
   documentId: string
@@ -156,6 +181,8 @@ interface OutcomeHead {
 
 // 网页里看到的名字，垫片里写的是同一个
 export const EXTENSION_BRIDGE = 'starreachExtension'
+// 注册给网页的方法
+export const BRIDGE_METHODS = ['open', 'moduleUrl', 'call', 'take', 'renewBell']
 
 const MAX_DATA = 4 * 1024 * 1024
 const MAX_ARGS = 8 * 1024
@@ -163,6 +190,8 @@ const MAX_PATH = 1024
 const MAX_NAME = 1024
 // 每个网页组件里每个扩展的会话数
 const MAX_SESSIONS = 100
+// 还没有显示的跳转最多记几次，正常只有一两次
+const MAX_PENDING = 8
 // 离开的网页最后几次保存要在这之前到达
 const LEAVE_TIME = 1000
 
@@ -287,11 +316,6 @@ function badInput(): Outcome {
   return failure('input', 'Invalid arguments.')
 }
 
-function reply(outcome: Outcome): string {
-  const head: OutcomeHead = { ok: outcome.ok, code: outcome.code, error: outcome.error }
-  return JSON.stringify(head) + '\n' + outcome.data
-}
-
 // 网页组件、密钥和会话。整个应用一个实例。
 export class Sessions {
   // 返回 16 到 63 个字母和数字，必须无法预测
@@ -310,7 +334,7 @@ export class Sessions {
   addWeb(webId: string, tabId: number, incognito: boolean): void {
     this.closeWeb(webId)
     const web: WebView = {
-      webId: webId, tabId: tabId, incognito: incognito, mainUrl: '', owner: '', grants: [], nextUrl: '', old: []
+      webId: webId, tabId: tabId, incognito: incognito, mainUrl: '', owner: '', grants: [], pending: []
     }
     this.webs = this.webs.concat([web])
   }
@@ -330,35 +354,58 @@ export class Sessions {
   starting(webId: string, url: string): void {
     const web = this.web(webId)
     if (web !== undefined) {
-      web.nextUrl = url
-      web.old = this.sessions.filter((session: Session): boolean => session.webId === webId)
-        .map((session: Session): string => session.token)
+      const next: Pending = {
+        url: url, old: this.sessions.filter((session: Session): boolean => session.webId === webId)
+          .map((session: Session): string => session.token)
+      }
+      web.pending = web.pending.concat([next]).slice(-MAX_PENDING)
+    }
+  }
+
+  // 跳转没有换成新文档：失败、停止或变成下载。按地址去掉那一次，之后开始的保留；地址为空时全部去掉
+  abandoned(webId: string, url: string): void {
+    const web = this.web(webId)
+    if (web !== undefined) {
+      web.pending = url === '' ? [] : web.pending.slice(this.lastPending(web, url) + 1)
     }
   }
 
   navigated(webId: string, url: string, declared: boolean): void {
     const web = this.web(webId)
-    const early = declared || web === undefined ? [] : this.openedEarly(web, url)
-    this.end((session: Session): boolean => session.webId === webId && early.indexOf(session) < 0)
-    if (web !== undefined) {
-      web.mainUrl = url
-      web.nextUrl = ''
-      web.old = []
-      web.owner = declared ? extensionOf(url) : ''
-      web.grants.forEach((grant: Grant): void => {
-        grant.mainOpened = early.some((session: Session): boolean => session.extensionId === grant.extensionId)
-      })
-      early.forEach((session: Session): void => { session.frameId = 0 })
+    if (web === undefined) {
+      return
     }
+    const at = this.lastPending(web, url)
+    // 重定向可能没有报告，地址对不上时按最早的一次算，全部跳转都留着
+    const current: Pending | undefined = web.pending[Math.max(at, 0)]
+    const later = web.pending.slice(at + 1)
+    const fresh = declared || current === undefined ? [] : this.openedSince(web, current, url)
+    const next = this.sessions.filter((session: Session): boolean =>
+      later.some((item: Pending): boolean => this.openedSince(web, item, item.url).indexOf(session) >= 0))
+    const kept = fresh.concat(declared ? [] : next)
+    this.end((session: Session): boolean => session.webId === webId && kept.indexOf(session) < 0)
+    web.mainUrl = url
+    web.pending = declared ? [] : later
+    web.owner = declared ? extensionOf(url) : ''
+    web.grants.forEach((grant: Grant): void => {
+      const same = fresh.filter((session: Session): boolean => session.extensionId === grant.extensionId)
+      grant.mainOpened = same.length > 0
+      // 旧网页里的子框架也可能在这期间打开同一个地址，最后握手的才是新的主页面
+      same.forEach((session: Session, index: number): void => {
+        session.frameId = index === same.length - 1 ? 0 : session.frameId === 0 ? this.nextFrame() : session.frameId
+      })
+    })
   }
 
-  // 新文档已经握手的主页面会话，每个扩展最多一个。没有报告过开始跳转时分不清新旧，一个都不算
-  private openedEarly(web: WebView, url: string): Session[] {
-    const found = web.nextUrl === '' ? [] : this.sessions.filter((session: Session): boolean =>
-      session.webId === web.webId && web.old.indexOf(session.token) < 0 && session.caller === 'page' &&
+  private lastPending(web: WebView, url: string): number {
+    return web.pending.map((item: Pending): string => withoutHash(item.url)).lastIndexOf(withoutHash(url))
+  }
+
+  // 这次跳转开始之后，在这个地址握手的网页会话，先握手的在前
+  private openedSince(web: WebView, pending: Pending, url: string): Session[] {
+    return this.sessions.filter((session: Session): boolean =>
+      session.webId === web.webId && pending.old.indexOf(session.token) < 0 && session.caller === 'page' &&
         withoutHash(session.url) === withoutHash(url))
-    return found.filter((session: Session, at: number): boolean =>
-      found.findIndex((other: Session): boolean => other.extensionId === session.extensionId) === at)
   }
 
   // 密钥、组件或框架地址不对时返回 undefined
@@ -396,6 +443,10 @@ export class Sessions {
     return session
   }
 
+  ofWeb(webId: string): Session[] {
+    return this.sessions.filter((session: Session): boolean => session.webId === webId)
+  }
+
   close(token: string): void {
     this.end((session: Session): boolean => session.token === token)
   }
@@ -431,11 +482,15 @@ export class Sessions {
       grant.mainOpened = true
       return 0
     }
-    if (web.nextUrl !== '' && withoutHash(frameUrl) === withoutHash(web.nextUrl) &&
-      !this.sessions.some((item: Session): boolean => item.webId === web.webId && item.frameId === 0 &&
-        item.extensionId === grant.extensionId && web.old.indexOf(item.token) < 0)) {
+    const next: Pending | undefined = web.pending[this.lastPending(web, frameUrl)]
+    if (next !== undefined && !this.sessions.some((item: Session): boolean => item.webId === web.webId &&
+      item.frameId === 0 && item.extensionId === grant.extensionId && next.old.indexOf(item.token) < 0)) {
       return 0
     }
+    return this.nextFrame()
+  }
+
+  private nextFrame(): number {
     this.lastFrame++
     return this.lastFrame
   }
@@ -468,8 +523,11 @@ export class Bridge {
   private readonly sessions: Sessions
   private readonly router: Router
   private readonly work: BridgeWork
+  // 按令牌保存，与会话同时结束
+  private readonly mailboxes: Map<string, Mailbox> = new Map()
   // 已经安排稍后结束的会话
   private readonly leaving: Set<string> = new Set()
+  private lastTicket: number = 0
 
   constructor(sessions: Sessions, router: Router, work: BridgeWork) {
     this.sessions = sessions
@@ -477,26 +535,31 @@ export class Bridge {
     this.work = work
   }
 
-  open(webId: string, frameUrl: string, key: Raw, deliver: Raw): string {
-    if (typeof key !== 'string' || typeof deliver !== 'function') {
-      return ''
-    }
-    const session = this.sessions.open(key as string, webId, frameUrl)
+  open(webId: string, frameUrl: string, key: Raw): string {
+    const session = typeof key === 'string' ? this.sessions.open(key as string, webId, frameUrl) : undefined
     if (session === undefined) {
       return ''
     }
     try {
+      const mailbox = this.work.mailbox((): void => this.startOver(session))
+      this.mailboxes.set(session.token, mailbox)
       const head: OpenedHead = {
-        ok: true, token: session.token, caller: session.caller, extensionId: session.extensionId,
+        ok: true, token: session.token, bell: mailbox.number, caller: session.caller, extensionId: session.extensionId,
         documentId: session.documentId, moduleName: session.moduleName, modulePassword: session.modulePassword
       }
       const text = JSON.stringify(head) + '\n' + this.work.startData(session.extensionId)
-      this.router.join(session, deliver as Deliver)
+      this.join(session)
       return text
     } catch (error) {
       this.sessions.close(session.token)
       return ''
     }
+  }
+
+  // 会话因任何原因结束时调用
+  ended(token: string): void {
+    this.mailboxes.get(token)?.close()
+    this.mailboxes.delete(token)
   }
 
   // 失败时返回空
@@ -512,32 +575,87 @@ export class Bridge {
     }
   }
 
-  async call(webId: string, frameUrl: string, token: Raw, method: Raw, args: Raw, data: Raw): Promise<string> {
+  call(webId: string, frameUrl: string, token: Raw, method: Raw, args: Raw, data: Raw): string {
     const session = this.session(webId, frameUrl, token)
     if (session === undefined) {
-      return reply(failure('session', 'Extension context invalidated.'))
+      return ''
     }
+    this.lastTicket++
+    const ticket = this.lastTicket
+    // 不需要等待的部分在返回之前就做完，离开网页时最后几次保存靠这一点
+    this.finish(session.token, ticket, this.start(session, method, args, data)).catch((): void => {})
+    return String(ticket)
+  }
+
+  take(webId: string, frameUrl: string, token: Raw): string {
+    const session = this.session(webId, frameUrl, token)
+    return session === undefined ? '' : this.mailboxes.get(session.token)?.take() ?? ''
+  }
+
+  renewBell(webId: string, frameUrl: string, token: Raw): string {
+    const session = this.session(webId, frameUrl, token)
+    return session === undefined ? '' : this.mailboxes.get(session.token)?.renew() ?? ''
+  }
+
+  // 号码无法预测，只发给了这个会话。框架地址可能取不到，单凭这一点不拒绝
+  connectBell(webId: string, extensionId: string, frameUrl: string, number: string, bell: Bell): boolean {
+    const session = this.rung(webId, number)
+    return session !== undefined && session.extensionId === extensionId &&
+      (frameUrl === '' || originOf(frameUrl) === session.origin) &&
+      this.mailboxes.get(session.token)?.connect(number, bell) === true
+  }
+
+  stoppedBell(webId: string, number: string): void {
+    this.mailboxes.get(this.rung(webId, number)?.token ?? '')?.stopped(number)
+  }
+
+  // 排队的内容太多时返回要等的 Promise，见 Mailbox.drained
+  drained(token: string): Promise<void> | undefined {
+    return this.mailboxes.get(token)?.drained()
+  }
+
+  private rung(webId: string, number: string): Session | undefined {
+    return this.sessions.ofWeb(webId).find((session: Session): boolean =>
+      this.mailboxes.get(session.token)?.number === number)
+  }
+
+  private join(session: Session): void {
+    this.router.join(session, (head: string, data: string): boolean =>
+      this.mailboxes.get(session.token)?.push(0, head, data) ?? false)
+  }
+
+  // 网页长时间被系统冻结时，内容会一直增加。丢掉之后会话还能继续用，否则这个标签页要刷新才恢复
+  private startOver(session: Session): void {
+    this.router.leave(session.token)
+    this.work.reset(session.token)
+    this.join(session)
+  }
+
+  private async start(session: Session, method: Raw, args: Raw, data: Raw): Promise<Outcome> {
     if (typeof method !== 'string' || !allowed(session.caller, method as string)) {
-      return reply(failure('method', 'This method is not available here.'))
+      return failure('method', 'This method is not available here.')
     }
     const values = parseArgs(args)
     if (values === undefined || typeof data !== 'string') {
-      return reply(badInput())
+      return badInput()
     }
     if (exceedsBytes(data as string, MAX_DATA)) {
-      return reply(failure('size', 'Message exceeded maximum allowed size of 4MB.'))
+      return failure('size', 'Message exceeded maximum allowed size of 4MB.')
     }
-    return this.finish(this.run(session, method as string, values, data as string))
+    return this.run(session, method as string, values, data as string)
   }
 
   // 单独成函数：等待期间不占着调用的 data，它可能有 4 MB
-  private async finish(work: Promise<Outcome>): Promise<string> {
+  private async finish(token: string, ticket: number, work: Promise<Outcome>): Promise<void> {
+    let outcome: Outcome
     try {
-      return reply(await work)
+      outcome = await work
     } catch (error) {
       // 原因可能含本机路径，不告诉网页
-      return reply(failure('failed', 'The operation failed.'))
+      outcome = failure('failed', 'The operation failed.')
     }
+    const head: OutcomeHead = { ok: outcome.ok, code: outcome.code, error: outcome.error }
+    this.mailboxes.get(token)?.push(ticket, JSON.stringify(head), outcome.data)
   }
 
   private session(webId: string, frameUrl: string, token: Raw): Session | undefined {

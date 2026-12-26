@@ -9,17 +9,18 @@ import { AlarmClock } from './Alarms';
 import {
   BACKGROUND_FILE, backgroundPage, backgroundScript, besideScript, importedScripts, SHIM_FILE, WORKER_FILE
 } from './BackgroundPage';
-import { Args, Bridge, EXTENSION_BRIDGE, Outcome, Raw, Session, Sessions } from './Bridge';
+import { Args, Bridge, BRIDGE_METHODS, EXTENSION_BRIDGE, Outcome, Raw, Session, Sessions } from './Bridge';
 import { connectStorageEvents, extensionStorage } from './ExtensionStoragePlatform';
 import { ExtensionNetwork } from './FetchPlatform';
 import { buildPageShim } from './Injection';
 import { HostedPage, PageHost, PageKind } from './Lifecycle';
+import { Bell, Mailbox } from './Mailbox';
 import { defaultLocale } from './Manifest';
 import { Router, TabInfo } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
-import { createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
+import { Bells, createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
 import { localeFolders, startData } from './ShimData';
 import { canRun, InstalledExtension } from './Registry';
@@ -55,9 +56,9 @@ class PageBridge {
     this.controller = controller;
   }
 
-  open(key: Raw, deliver: Raw): string {
+  open(key: Raw): string {
     const frameUrl = this.frameUrl();
-    return this.bridge.open(this.webId, frameUrl, key, deliver);
+    return this.bridge.open(this.webId, frameUrl, key);
   }
 
   moduleUrl(token: Raw, path: Raw): string {
@@ -65,9 +66,19 @@ class PageBridge {
     return this.bridge.moduleUrl(this.webId, frameUrl, token, path);
   }
 
-  call(token: Raw, method: Raw, args: Raw, data: Raw): Promise<string> {
+  call(token: Raw, method: Raw, args: Raw, data: Raw): string {
     const frameUrl = this.frameUrl();
     return this.bridge.call(this.webId, frameUrl, token, method, args, data);
+  }
+
+  take(token: Raw): string {
+    const frameUrl = this.frameUrl();
+    return this.bridge.take(this.webId, frameUrl, token);
+  }
+
+  renewBell(token: Raw): string {
+    const frameUrl = this.frameUrl();
+    return this.bridge.renewBell(this.webId, frameUrl, token);
   }
 
   private frameUrl(): string {
@@ -121,12 +132,12 @@ export class ExtensionRuntime implements ExtensionWatcher {
     this.router = new Router({
       wake: (id: string): Promise<void> => this.wake(id),
       tab: (id: string, tabId: number): TabInfo | undefined => this.tabs.tab(id, tabId),
-      gone: (token: string): void => this.sessions.close(token),
       later: later
     });
     this.network = new ExtensionNetwork(context, (token: string, type: string, id: string, text: string): boolean =>
-      this.router.push(token, type, id, text));
+      this.router.push(token, type, id, text), (token: string): Promise<void> | undefined => this.bridge.drained(token));
     this.sessions = new Sessions(random, (session: Session): void => {
+      this.bridge.ended(session.token);
       this.router.leave(session.token);
       this.network.proxy.closed(session.token);
       this.host.sessionEnded(session.token);
@@ -169,6 +180,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       context: context, sessions: this.sessions,
       shim: (): string => this.rawFile('shim.js'),
       bridge: (webId: string, controller: webview.WebviewController): object => new PageBridge(this.bridge, webId, controller),
+      bells: (webId: string): Bells => this.bells(webId),
       runnable: (): InstalledExtension[] => this.runnable,
       emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
       saved: (key: string): string => this.saved(key),
@@ -195,6 +207,11 @@ export class ExtensionRuntime implements ExtensionWatcher {
       now: (): number => Date.now()
     });
     this.bridge = new Bridge(this.sessions, this.router, {
+      mailbox: (overflowed: () => void): Mailbox => new Mailbox(random, overflowed),
+      reset: (token: string): void => {
+        logFailure('collecting extension messages', new Error('a page left too many'));
+        this.network.proxy.closed(token);
+      },
       startData: (id: string): string => this.startText(id),
       // 一次性地址只给网页里的页面脚本用
       moduleUrl: (session: Session, path: string): string =>
@@ -317,10 +334,10 @@ export class ExtensionRuntime implements ExtensionWatcher {
   attach(page: HostedPage, controller: webview.WebviewController): void {
     try {
       controller.registerJavaScriptProxy(new PageBridge(this.bridge, page.webId, controller), EXTENSION_BRIDGE,
-        ['open', 'moduleUrl', 'call']);
+        BRIDGE_METHODS);
       const expected = new ExpectedPage();
       serveExtension(controller, {
-        context: this.context, pages: expected, modules: createModuleUrls(), id: page.id, files: page.files, preface: page.preface
+        context: this.context, bells: this.bells(page.webId), pages: expected, modules: createModuleUrls(), id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);
       this.expected.set(page.webId, expected);
@@ -330,6 +347,15 @@ export class ExtensionRuntime implements ExtensionWatcher {
       logFailure('opening an extension background', error as Error);
       this.failed(page.webId);
     }
+  }
+
+  private bells(webId: string): Bells {
+    const bells: Bells = {
+      connect: (extensionId: string, frameUrl: string, number: string, bell: Bell): boolean =>
+        this.bridge.connectBell(webId, extensionId, frameUrl, number, bell),
+      stopped: (number: string): void => this.bridge.stoppedBell(webId, number)
+    };
+    return bells;
   }
 
   // 对照网页是空白的，不注册桥

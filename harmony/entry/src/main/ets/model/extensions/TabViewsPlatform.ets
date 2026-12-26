@@ -6,7 +6,7 @@ import { common } from '@kit.AbilityKit';
 import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
-import { EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
+import { BRIDGE_METHODS, EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
 import { buildInjection, modulePrologue } from './Injection';
 import { matchesPattern } from './MatchPattern';
 import { TabInfo } from './Messaging';
@@ -16,7 +16,7 @@ import { moduleScriptsTask } from './PackageTasksPlatform';
 import { PagePackage, readPageManifest, readPagePackage } from './PagePackagePlatform';
 import { InstalledExtension } from './Registry';
 import { ExpectedPage, ModuleUrls } from './Resources';
-import { createModuleUrls, serveExtension } from './SchemePlatform';
+import { Bells, createModuleUrls, serveExtension } from './SchemePlatform';
 import { TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
 
 const MODULES_KEY = 'modules:';
@@ -37,6 +37,7 @@ export interface TabViewsWork {
   shim: () => string;
   // 注册给网页的对象，方法见 Bridge.ets
   bridge: (webId: string, controller: webview.WebviewController) => object;
+  bells: (webId: string) => Bells;
   // 可以运行、没有在更新的扩展
   runnable: () => InstalledExtension[];
   emit: (id: string, event: string, data: string) => void;
@@ -244,7 +245,7 @@ export class TabViews implements TabsWork {
     try {
       if (isNeeded && !view.hasBridge) {
         view.controller.registerJavaScriptProxy(this.work.bridge(view.webId, view.controller), EXTENSION_BRIDGE,
-          ['open', 'moduleUrl', 'call']);
+          BRIDGE_METHODS);
         view.hasBridge = true;
       } else if (!isNeeded && view.hasBridge) {
         view.controller.deleteJavaScriptRegister(EXTENSION_BRIDGE);
@@ -252,7 +253,9 @@ export class TabViews implements TabsWork {
       }
       if (isNeeded && !view.isServing) {
         // 标签页里不打开扩展自己的页面，所以不登记 id，也不会声明 pages
-        serveExtension(view.controller, { context: this.work.context, pages: new ExpectedPage(), modules: view.modules });
+        serveExtension(view.controller, {
+          context: this.work.context, bells: this.work.bells(view.webId), pages: new ExpectedPage(), modules: view.modules
+        });
         view.isServing = true;
       }
     } catch (error) {
@@ -356,6 +359,11 @@ export class ExtensionTab {
 
   navigated(url: string): void {
     this.sessions.navigated(this.view.webId, url, false);
+  }
+
+  // 主页面的跳转没有换成新文档：失败、停止，或变成下载。地址为空时表示全部
+  abandoned(url: string): void {
+    this.sessions.abandoned(this.view.webId, url);
   }
 
   rendererExited(): void {

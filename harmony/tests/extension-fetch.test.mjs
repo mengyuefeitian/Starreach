@@ -225,6 +225,7 @@ function setup({ hosts = ALL, rules = [], names = {}, ...more } = {}) {
     resolve: async host => { const found = made.names[host] ?? [PUBLIC]; if (found instanceof Error) throw found; return found },
     send: (hop, on) => { made.hops.push({ ...hop, on }); return () => { made.cancelled++ } },
     push: (token, type, id, data) => { if (made.alive) made.pushed.push([token, type, id, data]); return made.alive },
+    drained: () => made.waiting,
     encode: data => Buffer.from(data).toString('base64'),
     defaults: () => list({ accept: '*/*', 'user-agent': 'UA' }),
     later: (run, ms) => { const timer = { run, ms }; made.timers.add(timer); return () => made.timers.delete(timer) },
@@ -472,6 +473,34 @@ test('reading stops when the page no longer takes the content', async () => {
   net.alive = false
   net.last().on.received(bytes('x'))
   assert.equal(net.cancelled, 1)
+})
+
+test('the network waits while the page has not collected what came before', async () => {
+  const net = setup()
+  net.fetch()
+  await settle()
+  const { on } = net.last()
+  on.replied(200, [])
+  assert.equal(on.received(bytes('a')), undefined)
+  let free
+  net.waiting = new Promise(resolve => { free = resolve })
+  // 先放进去再等，结束的通知不会早于内容
+  const waited = on.received(bytes('b'))
+  assert.equal(net.pushed.length, 2)
+  let isDone = false
+  waited.then(() => { isDone = true })
+  await settle()
+  assert.equal(isDone, false)
+  free()
+  await settle()
+  assert.equal(isDone, true)
+  net.proxy.cancel('T', '1')
+  assert.equal(on.received(bytes('c')), undefined)
+})
+
+test('the platform hands the wait to the network library', () => {
+  const text = readFileSync(new URL('ets/model/extensions/FetchPlatform.ets', main), 'utf8')
+  assert.match(text, /onDataReceive: \(data: ArrayBuffer\): Promise<void> \| void => events\.received\(data\)/)
 })
 
 test('a number in use and too many requests at once are refused', async () => {

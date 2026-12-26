@@ -4,9 +4,10 @@ import { util } from '@kit.ArkTS';
 import { WebNetErrorList, webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { Bell } from './Mailbox';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
-  contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
+  bellNumber, contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
   parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
 import { canRun } from './Registry';
@@ -18,12 +19,21 @@ const FORBIDDEN = 403;
 const NOT_FOUND = 404;
 const WRONG_METHOD = 405;
 const HANDLER_INVALID = 17100021;
+// 只发一个字节时网页收不到，见设计文档 4.3.1
+const RING_BYTES = 16;
 
 // 平台没有写明会保留处理器，由这里引用着，与 controller 同时释放
 const attached: WeakMap<webview.WebviewController, webview.WebSchemeHandler> = new WeakMap();
 
+// 一个网页组件的门铃，见 Bridge.connectBell 和 Bridge.stoppedBell
+export interface Bells {
+  connect: (extensionId: string, frameUrl: string, number: string, bell: Bell) => boolean;
+  stopped: (number: string) => void;
+}
+
 export interface ExtensionServing {
   context: common.UIAbilityContext;
+  bells: Bells;
   // 每个网页组件单独一个。应用要在主页面打开扩展页面时，先调用 pages.expect 再加载
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
@@ -79,6 +89,12 @@ function refuse(handler: webview.WebResourceHandler, status: number): void {
   handler.didFinish();
 }
 
+// 网页跨域 import()、fetch 需要
+function allowPages(response: webview.WebSchemeHandlerResponse): void {
+  response.setHeaderByName('Access-Control-Allow-Origin', '*', true);
+  response.setHeaderByName('Cross-Origin-Resource-Policy', 'cross-origin', true);
+}
+
 function accept(manifest: string, path: string, toPage: boolean): webview.WebSchemeHandlerResponse {
   const mimeType = contentType(path);
   const response = answer(200, mimeType);
@@ -90,9 +106,7 @@ function accept(manifest: string, path: string, toPage: boolean): webview.WebSch
   // 与 Chrome 一样每个文件都带：HTML、SVG 和 Worker 脚本都会用到
   response.setHeaderByName('Content-Security-Policy', extensionPageCsp(manifest), true);
   if (toPage) {
-    // 网页跨域 import()、fetch 需要
-    response.setHeaderByName('Access-Control-Allow-Origin', '*', true);
-    response.setHeaderByName('Cross-Origin-Resource-Policy', 'cross-origin', true);
+    allowPages(response);
   }
   return response;
 }
@@ -218,6 +232,20 @@ function fail(handler: webview.WebResourceHandler, error: Error): void {
   }
 }
 
+// 不结束的响应，由会话结束。没有内容，拿到也没有用
+function bellOf(handler: webview.WebResourceHandler): Bell {
+  const bell: Bell = {
+    open: (): void => {
+      const response = answer(200, 'application/octet-stream');
+      allowPages(response);
+      handler.didReceiveResponse(response);
+    },
+    ring: (): void => handler.didReceiveResponseBody(new ArrayBuffer(RING_BYTES)),
+    finish: (): void => handler.didFinish()
+  };
+  return bell;
+}
+
 function fetchSite(request: webview.WebSchemeHandlerRequest): string {
   const found = request.getHeader().filter((header: webview.WebHeader): boolean =>
     header.headerKey.toLowerCase() === 'sec-fetch-site');
@@ -241,6 +269,13 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
   }
   // 回调返回后 request 可能失效，先把要用的取出来
   const frameUrl = request.getFrameUrl() ?? '';
+  const number = bellNumber(url);
+  if (number !== undefined) {
+    if (kind !== 'other' || number === '' || !serving.bells.connect(url.id, frameUrl, number, bellOf(handler))) {
+      refuse(handler, FORBIDDEN);
+    }
+    return;
+  }
   const asked: ResourceRequest = {
     frameUrl: frameUrl === '' && kind === 'script' && url.token !== '' ? serving.modules.pageOf(url) : frameUrl,
     kind: kind,
@@ -266,6 +301,13 @@ export function serveExtension(controller: webview.WebviewController, serving: E
         fail(handler, error as Error);
       }
       return true;
+    });
+    schemeHandler.onRequestStop((request: webview.WebSchemeHandlerRequest): void => {
+      const url = parseExtensionUrl(request.getRequestUrl());
+      const number = url === undefined ? undefined : bellNumber(url);
+      if (number !== undefined) {
+        serving.bells.stopped(number);
+      }
     });
     controller.setWebSchemeHandler(EXTENSION_SCHEME, schemeHandler);
     attached.set(controller, schemeHandler);

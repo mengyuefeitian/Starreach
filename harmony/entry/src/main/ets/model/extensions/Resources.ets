@@ -43,6 +43,9 @@ interface ModuleGrant {
 
 export const EXTENSION_SCHEME = 'starreach-extension'
 const MODULE_KEY = 'starreach-module'
+// 门铃，见 Bridge.ets
+const WAIT_FOLDER = '_starreach/wait/'
+const BELL_NUMBER = /^[A-Za-z0-9]{16,64}$/
 // 与 InstallFlow.ets 的规则相同，由测试保证一致
 const EXTENSION_ID = /^[a-p]{32}$/
 const EXTENSION_URL = /^starreach-extension:\/\/([a-p]{32})\/([^?#]+)(?:\?([^#]*))?(?:#.*)?$/
@@ -124,6 +127,15 @@ export function extensionUrl(id: string, path: string): string {
   } catch (error) {
     return ''
   }
+}
+
+// 不是门铃的地址返回 undefined，号码写法不对的返回空
+export function bellNumber(url: ExtensionUrl): string | undefined {
+  if (!url.path.startsWith(WAIT_FOLDER)) {
+    return undefined
+  }
+  const number = url.path.substring(WAIT_FOLDER.length)
+  return BELL_NUMBER.test(number) ? number : ''
 }
 
 // 只看资源类型：isMainFrame() 为 true 不能证明请求是主页面跳转。认不出的类型按限制最严的子框架处理

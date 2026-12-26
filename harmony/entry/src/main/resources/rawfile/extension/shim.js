@@ -9,7 +9,10 @@
 // - 只用开头保存的函数和语法本身，不调用原型上的方法，不用 for...of、数组解构和展开；内部的表都没有原型。
 // - 密钥和令牌只作为原生方法的直接参数，不放进任何对象、Promise 或错误信息。
 // - 所有 Promise 都经过 promised、after 建立，不会用到网页放在 Promise 原型上的 then 和 constructor。
-// - 推送的内容认不出时忽略，任何情况都不向原生侧抛错，否则会话会被结束。
+// - 推送的内容认不出时忽略。
+//
+// 与原生侧之间只传文本：不把函数交给桥，也不等待它的返回值（await 会把函数交过去），否则网页离开后不能释放。
+// 结果和推送都排在原生侧，由一个一直不结束的请求（门铃）通知来取，见 Bridge.ets。
 //
 // 已知限制：
 // - 网页给 Object、Array 的原型加了 toJSON 时（旧版 Prototype.js），消息和存储的内容会被它改变。
@@ -24,6 +27,7 @@
   const bridge = W.starreachExtension
   if (!bridge) return undefined
   const openNative = bridge.open, moduleUrlNative = bridge.moduleUrl, callNative = bridge.call
+  const takeNative = bridge.take, renewNative = bridge.renewBell
   const apply = Reflect.apply, define = Reflect.defineProperty, describe = Reflect.getOwnPropertyDescriptor
   const parse = JSON.parse, stringify = JSON.stringify
   const keysOf = Object.keys, hasOwn = Object.hasOwn, isArray = Array.isArray, isInteger = Number.isSafeInteger
@@ -31,6 +35,8 @@
   const sliceText = String.prototype.slice, findText = String.prototype.indexOf
   const output = console, logError = console.error
   const listen = W.addEventListener, unlisten = W.removeEventListener
+  const fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
+  const readerOf = W.ReadableStream.prototype.getReader, readNext = W.ReadableStreamDefaultReader.prototype.read
 
   const NO_RECEIVER = 'Could not establish connection. Receiving end does not exist.'
   const CLOSED = 'The message port closed before a response was received.'
@@ -79,7 +85,7 @@
   let moduleName = '', modulePassword = ''
 
   const handshake = () => {
-    const text = apply(openNative, bridge, [key, deliver])
+    const text = apply(openNative, bridge, [key])
     if (typeof text !== 'string' || text === '') return undefined
     const cut = find(text, '\n')
     const head = parse(slice(text, 0, cut))
@@ -90,29 +96,28 @@
     return { __proto__: null, head, data: slice(text, cut + 1) }
   }
 
-  // 得到 { ok, code, error, data }，没有原型：Promise 会读取结果的 then
-  const readOutcome = text => {
-    const cut = find(text, '\n')
-    const head = parse(slice(text, 0, cut))
-    return { __proto__: null, ok: head.ok === true, code: head.code, error: head.error, data: slice(text, cut + 1) }
-  }
-  // ArkWeb 上 call 返回的不是 Promise，而是带 then 的普通对象，对它用 Promise 的 then 会抛错。
-  // 这个 then 由系统直接给在对象自己上，只从那里取：沿原型查找可能取到网页放的函数，回复就被它读走了。
-  const whenReplied = (reply, done, failed) => {
-    const own = describe(reply, 'then')
-    if (own === undefined) after(sealed(reply), done, failed)
-    else if (hasOwn(own, 'value') && typeof own.value === 'function') apply(own.value, reply, [done, failed])
-    else throw new TypeError0('Unexpected reply.')
-  }
-  const ask = (method, args, data) => promised((resolve, reject) => {
-    if (token === '') {
-      resolve({ __proto__: null, ok: false, code: 'session', error: INVALIDATED, data: '' })
-      return
-    }
-    whenReplied(apply(callNative, bridge, [token, method, stringify(args), data]), text => {
-      try { resolve(readOutcome(text)) } catch (error) { reject(error) }
-    }, reject)
+  // 还没有结果的调用：编号 → 完成它的函数。编号不重复，换了会话也不会混淆
+  let calls = { __proto__: null }
+  // 没有原型：Promise 会读取结果的 then
+  const invalid = () => ({ __proto__: null, ok: false, code: 'session', error: INVALIDATED, data: '' })
+  const ask = (method, args, data) => promised(resolve => {
+    const ticket = token === '' ? '' : apply(callNative, bridge, [token, method, stringify(args), data])
+    if (typeof ticket !== 'string' || ticket === '') resolve(invalid())
+    else calls[ticket] = resolve
   })
+  const answered = (ticket, text, data) => {
+    const resolve = calls[ticket]
+    if (resolve === undefined) return
+    delete calls[ticket]
+    const head = parse(text)
+    resolve({ __proto__: null, ok: head.ok === true, code: head.code, error: head.error, data })
+  }
+  const failCalls = () => {
+    const waiting = calls
+    const tickets = keysOf(waiting)
+    calls = { __proto__: null }
+    for (let i = 0; i < tickets.length; i++) waiting[tickets[i]](invalid())
+  }
   // 不关心结果的调用
   const tell = (method, args, data = '') => { after(ask(method, args, data), undefined, () => {}) }
   const data = outcome => {
@@ -366,12 +371,78 @@
     'fetch.data': (head, text) => { if (requests !== undefined && typeof head.id === 'string') requests.data(head.id, text) },
     'fetch.end': (head, text) => { if (requests !== undefined && typeof head.id === 'string') requests.end(head.id, text) }
   }
-  function deliver(head, text) {
+  const deliver = (head, text) => {
     try {
       const value = parse(head)
       const handler = isObject(value) && typeof value.type === 'string' ? pushes[value.type] : undefined
-      if (handler !== undefined && typeof text === 'string') handler(value, text)
+      if (handler !== undefined) handler(value, text)
     } catch (error) { report(error) }
+  }
+
+  // ---- 门铃 ----
+  // 每次换连接加一，旧连接上迟到的事件不再处理
+  let bell = 0, failures = 0
+
+  const collect = () => {
+    if (token === '') return
+    const text = apply(takeNative, bridge, [token])
+    if (typeof text !== 'string' || text === '') {
+      ended()
+      return
+    }
+    const cut = find(text, '\n')
+    const head = parse(slice(text, 0, cut))
+    if (head.reset === true) startOver()
+    let at = cut + 1
+    for (let i = 0; i < head.items.length; i += 3) {
+      const middle = at + head.items[i + 1], end = middle + head.items[i + 2]
+      const first = slice(text, at, middle), second = slice(text, middle, end)
+      at = end
+      if (head.items[i] === 0) deliver(first, second)
+      else answered(head.items[i], first, second)
+    }
+  }
+  const connectBell = number => {
+    const mine = ++bell
+    const failed = () => { if (mine === bell) reconnect() }
+    const guard = run => value => {
+      if (mine !== bell) return
+      try { run(value) } catch { failed() }
+    }
+    guard(() => {
+      const options = { __proto__: null, cache: 'no-store', credentials: 'omit' }
+      after(sealed(apply(fetch0, W, [BASE + '_starreach/wait/' + number, options])), guard(response => {
+        const reader = apply(readerOf, apply(bodyOf, response, []), [])
+        const wait = () => after(sealed(apply(readNext, reader, [])), guard(result => {
+          if (result.done) {
+            failed()
+            return
+          }
+          failures = 0
+          // 内容处理不了时不影响连接
+          try { collect() } catch (error) { report(error) }
+          if (mine === bell) wait()
+        }), failed)
+        wait()
+      }), failed)
+    })()
+  }
+  // 连接断开、被拒绝或号码被别人用掉。一直连不上时也定期取一次，间隔越来越长
+  const reconnect = () => {
+    const mine = ++bell
+    let delay = failures === 0 ? 100 : 1000
+    for (let i = 1; i < failures && delay < 30000; i++) delay = delay > 15000 ? 30000 : delay * 2
+    failures++
+    apply(startTimer, W, [() => {
+      if (mine !== bell || token === '') return
+      const number = apply(renewNative, bridge, [token])
+      if (typeof number !== 'string' || number === '') {
+        ended()
+        return
+      }
+      try { collect() } catch (error) { report(error) }
+      if (mine === bell && token !== '') connectBell(number)
+    }, delay])
   }
 
   // ---- 握手 ----
@@ -799,12 +870,9 @@
   // - 离开时已经隐藏：之后不一定再有事件（unload 可能被停用，子框架没有 freeze），由原生侧稍后结束。
   // 稍后结束的请求总是先发，网页截住 visibilitychange 也没有影响。
   let lost = list(), leaving = false
-  const leave = () => {
-    if (token === '') return
-    tell('session.close', { __proto__: null })
-    token = ''
+  // 原生侧已经不记得这些连接、消息和请求
+  const forget = () => {
     jobs = { __proto__: null }
-    lost = list()
     const gather = ports => {
       const ids = keysOf(ports)
       for (let i = 0; i < ids.length; i++) if (ports[ids[i]].open) {
@@ -818,24 +886,56 @@
     portsById = { __proto__: null }
     if (requests !== undefined) requests.lost()
   }
+  const closeLost = () => {
+    const closed = lost
+    lost = list()
+    for (let i = 0; i < closed.length; i++) withError(undefined, () => fire(closed[i].onDisconnect, [closed[i]]))
+  }
+  const listenAgain = () => {
+    const names = keysOf(channels)
+    for (let i = 0; i < names.length; i++) {
+      if (channels[names[i]].count > 0) tell('events.listen', { __proto__: null, event: names[i], on: true })
+    }
+  }
+  const leave = () => {
+    if (token === '') return
+    tell('session.close', { __proto__: null })
+    token = ''
+    bell++
+    forget()
+  }
+  // 会话被原生侧结束，例如扩展已停用。正在离开的网页等回来时再处理
+  const ended = () => {
+    token = ''
+    bell++
+    forget()
+    if (leaving) return
+    failCalls()
+    closeLost()
+  }
+  // 太久没有取，原生侧丢掉了所有内容，会话还在
+  const startOver = () => {
+    forget()
+    failCalls()
+    listenAgain()
+    closeLost()
+  }
   const comeBack = () => {
     if (!leaving) return
     leaving = false
     leave()
     const accessor = W[moduleName], password = modulePassword
-    if (handshake() === undefined) return
+    const again = handshake()
+    failCalls()
+    if (again === undefined) return
+    connectBell(again.head.bell)
     // 注入脚本只装了第一次握手的取用函数，新的名字转给它
     const name = moduleName, expected = modulePassword
     if (typeof accessor === 'function') {
       define(W, name, { __proto__: null, value: given => given === expected ? accessor(password) : undefined })
     }
-    const names = keysOf(channels)
-    for (let i = 0; i < names.length; i++) {
-      if (channels[names[i]].count > 0) tell('events.listen', { __proto__: null, event: names[i], on: true })
-    }
-    const closed = lost
-    lost = list()
-    for (let i = 0; i < closed.length; i++) fire(closed[i].onDisconnect, [closed[i]])
+    listenAgain()
+    closeLost()
   }
   const guarded = run => shown => {
     try { if (shown.isTrusted) run() } catch (error) { report(error) }
@@ -858,6 +958,8 @@
   const ready = () => tell('page.ready', { __proto__: null })
   if (!isPage && kind === 'background') apply(listen, W, ['DOMContentLoaded', ready, { __proto__: null, once: true }])
   if (!isPage && kind === 'offscreen') apply(listen, W, ['load', () => W.setTimeout(ready), { __proto__: null, once: true }])
+
+  connectBell(opened.head.bell)
 
   // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
   const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }
