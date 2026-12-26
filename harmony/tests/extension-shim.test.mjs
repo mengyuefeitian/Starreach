@@ -1466,6 +1466,9 @@ test('tab queries and new tabs', async () => {
     await assert.rejects(tabs.create({ url }), /cannot be opened/, url)
   }
   assert.equal(await tabs.getCurrent(), undefined)
+  // 界面不肯打开
+  const full = (await world({ tabs: { list: () => [], create: async () => undefined, matches: () => false } })).extension().page.chrome
+  await assert.rejects(full.tabs.create({ url: 'https://x.test/' }), /could not be opened/)
 })
 
 test('alarms, offscreen documents and contexts reach their native parts', async () => {

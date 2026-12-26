@@ -42,8 +42,22 @@ interface Waiting {
 }
 
 const AFTER_RELOAD = '刷新网页后生效'
+const NOT_RUNNING = '还没有运行，请到扩展页面查看风险说明'
 const NOT_SAVED = '没有保存成功，请重试'
 const UNREADABLE = '无法读取扩展列表，请重试'
+
+// 按数字逐段比较，缺少或不是数字的段算 0。返回负数时 one 较旧
+function compareVersions(one: string, other: string): number {
+  const left = one.split('.').map(Number)
+  const right = other.split('.').map(Number)
+  for (let i = 0; i < Math.max(left.length, right.length); i++) {
+    const difference = (left[i] || 0) - (right[i] || 0)
+    if (difference !== 0) {
+      return difference
+    }
+  }
+  return 0
+}
 
 function failureText(prepared: Prepared): string {
   if (prepared.problem === 'space') {
@@ -129,8 +143,9 @@ export class InstallQueue {
       return
     }
     const current = list.find((item: InstalledExtension): boolean => item.id === id)
-    if (current !== undefined && current.info.version === info.version) {
-      await this.drop(prepared, '已是最新版本')
+    const newer = current === undefined ? 1 : compareVersions(info.version, current.info.version)
+    if (newer <= 0) {
+      await this.drop(prepared, newer === 0 ? '已是最新版本' : '商店里的版本比已安装的旧，没有更新')
       return
     }
     const access = current === undefined ? this.work.allAccess(info) : this.work.addedAccess(current.info, info)
@@ -196,12 +211,19 @@ export class InstallQueue {
       this.notice(NOT_SAVED)
       return false
     }
-    // 已经打开的网页里还是原来的样子
-    if (item.info.hasPageScripts) {
+    const isWaiting = key !== 'riskAccepted' && this.needsConsent(item)
+    if (isWaiting && (key === 'enabled' ? value : item.enabled)) {
+      this.notice(NOT_RUNNING)
+    } else if (!isWaiting && item.info.hasPageScripts) {
+      // 已经打开的网页里还是原来的样子
       this.notice(AFTER_RELOAD)
     }
     this.changed()
     return true
+  }
+
+  private needsConsent(item: InstalledExtension): boolean {
+    return !item.riskAccepted && this.work.riskLines(item.info).length > 0
   }
 
   // 先移出再处理：重复点击时第二次取不到，不会装两次或清理两次
@@ -223,7 +245,9 @@ export class InstallQueue {
     if (list !== undefined) {
       this.work.write(this.work.withSwitch(list, prepared.id, 'riskAccepted', true))
     }
-    this.release(prepared.id, done ? (update ? '更新完成' : '安装完成') : NOT_SAVED)
+    const item = done ? this.work.readable()?.find((one: InstalledExtension): boolean => one.id === prepared.id) : undefined
+    const pending = item !== undefined && item.enabled && this.needsConsent(item) ? '，' + NOT_RUNNING : ''
+    this.release(prepared.id, done ? (update ? '更新完成' : '安装完成') + pending : NOT_SAVED)
   }
 
   private async drop(prepared: Prepared, text: string): Promise<void> {

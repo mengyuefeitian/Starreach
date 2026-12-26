@@ -103,6 +103,30 @@ test('reusing an older blank at capacity retains the newly opened webpage', asyn
   assert.ok(!retained.some(tab => tab.id === 2))
 })
 
+test('a tab is only added for an extension when no open page has to go', async () => {
+  const { canAddTab } = await session()
+  const page = id => ({ id, address: 'https://site.example/' + id, title: 'Site', lastUsedAt: 1000 - id })
+  const pages = Array.from({ length: 50 }, (_, i) => page(i + 1))
+  const added = { id: 99, address: 'https://new.example/', title: '' }
+  assert.equal(canAddTab(pages.slice(1), added), true)
+  assert.equal(canAddTab(pages, added), false)
+  // 空白标签页和另一种模式的标签页不占这个数
+  assert.equal(canAddTab(pages, { ...added, address: '' }), true)
+  assert.equal(canAddTab(pages.slice(1).concat([{ ...added, id: 60, address: '' }]), added), true)
+  assert.equal(canAddTab(pages.map(tab => ({ ...tab, privateMode: true })), added), true)
+  assert.equal(canAddTab(pages, { ...added, privateMode: true }), true)
+})
+
+test('the browser asks before it opens a tab for an extension, and a blank one stays behind', () => {
+  const browser = readFileSync(new URL('../entry/src/main/ets/components/Browser.ets', import.meta.url), 'utf8')
+  const open = browser.split('private openExtensionTab(')[1].split('\n  }\n')[0]
+  assert.ok(open.indexOf('canAddTab(this.tabs, tab)') > 0)
+  assert.ok(open.indexOf('canAddTab(this.tabs, tab)') < open.indexOf('this.addTab(tab)'))
+  assert.match(open, /return -1;/)
+  assert.doesNotMatch(open, /createTab\(/)
+  assert.match(open, /if \(active\) \{\s*this\.activate\(tab\);/)
+})
+
 test('reopening an old tab moves it to the top and protects it during age-based eviction', async () => {
   const { newestFirst, retainRecentTabs, nextTabActivation } = await session()
   const pages = Array.from({ length: 51 }, (_, i) => ({

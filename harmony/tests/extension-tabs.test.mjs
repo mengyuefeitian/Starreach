@@ -5,7 +5,7 @@ import test from 'node:test'
 
 const source = name => readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8')
 const loadFile = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(source(name))))
-const { tabAccess, visibleTabs, tabEvents } = await loadFile('TabEvents')
+const { OpenLimit, tabAccess, visibleTabs, tabEvents } = await loadFile('TabEvents')
 const { matchesPattern } = await loadFile('MatchPattern')
 
 const tab = (id, extra) => ({ id, active: false, incognito: false, loading: false, url: `https://site${id}.test/`, title: 'T' + id, ...extra })
@@ -50,4 +50,19 @@ test('changes between two looks become events', () => {
     ['tabs.onUpdated', [2, { status: 'loading', url: 'https://new.test/' }, after[1]]]
   ])
   assert.deepEqual(tabEvents(after, after), [])
+})
+
+test('an extension can open ten tabs a minute, and does not use up what others have', () => {
+  let now = 1000
+  const limit = new OpenLimit(() => now)
+  for (let i = 0; i < 10; i++) {
+    assert.equal(limit.take('a'), true)
+    now += 1000
+  }
+  assert.equal(limit.take('a'), false)
+  assert.equal(limit.take('b'), true)
+  // 被拒绝的不计数，最早的一次满一分钟后又可以打开一个
+  now = 1000 + 60000
+  assert.equal(limit.take('a'), true)
+  assert.equal(limit.take('a'), false)
 })

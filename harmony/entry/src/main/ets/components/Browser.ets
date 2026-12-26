@@ -33,7 +33,7 @@ import { restoreScript, translatePage } from '../model/PageTranslation';
 import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
-import { expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
+import { canAddTab, expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
 import { icons } from '../model/Icons';
@@ -753,17 +753,19 @@ export struct Browser {
     }
   }
 
-  // 扩展要求打开网页。返回新标签页的编号
+  // 扩展要求打开网页，地址为空时是新标签页。返回标签页的编号，-1 表示标签页已满：不能为它关掉用户的标签页
   private openExtensionTab(address: string, active: boolean): number {
-    if (address === '') {
-      this.createTab(false);
-      return this.active;
+    const blank = address === '' ? this.tabs.find(item => !item.privateMode && item.address === '') : undefined;
+    const tab = blank ?? new BrowserTab(this.nextId++, false);
+    if (!blank) {
+      tab.address = address;
+      tab.title = address === '' ? tab.title : address;
+      if (!canAddTab(this.tabs, tab)) {
+        return -1;
+      }
+      this.addTab(tab);
     }
-    const tab = new BrowserTab(this.nextId++, false);
-    tab.address = address;
-    tab.title = address;
-    this.addTab(tab);
-    if (active || !this.tabs.some(item => item.id === this.active)) {
+    if (active) {
       this.activate(tab);
     } else {
       this.persistSession();
@@ -3509,7 +3511,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.84',
+              detail: '1.11.91',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3773,7 +3775,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.84',
+              detail: '1.11.91',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4756,7 +4758,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.84')
+            Text('版本 1.11.91')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5883,7 +5885,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.84',
+          detail: '1.11.91',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

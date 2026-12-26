@@ -68,6 +68,13 @@ export function retainRecentTabs<T extends SessionTab>(tabs: T[], selected: numb
   return retained.sort((a, b) => a.id - b.id);
 }
 
+// 加上 added 之后，原有的网页和它自己都留得下
+export function canAddTab<T extends SessionTab>(tabs: T[], added: T): boolean {
+  const all = tabs.concat([added]);
+  const kept = retainRecentTabs(all);
+  return all.every(tab => tab.address === '' || kept.some(item => item.id === tab.id));
+}
+
 export function serializeTabs(tabs: SessionTab[], selected: number, lastOrdinary: number = 0): string {
   const retained = retainRecentTabs(tabs, selected, lastOrdinary).map((tab): SessionTab => ({
     id: tab.id, address: tab.address, title: tab.title, privateMode: tab.privateMode === true,

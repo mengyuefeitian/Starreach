@@ -659,11 +659,16 @@ const packaged = (id = A, manifest = PAGE_MANIFEST) => ({
   [`/f/extensions/${id}/m.js`]: 'export const a = 1', [`/f/extensions/${id}/plain.js`]: 'var a = 1'
 })
 
+const loadPolicy = async () => {
+  const code = stripTypeScriptTypes(source('model/BrowserPolicy')).replace(/^import .*$/gm, '').replace(/^export /gm, '')
+  return new Function('url', code + '\nreturn { isWebAddress }')({ URL: { parseURL: text => new URL(text) } })
+}
+const policy = await loadPolicy()
 async function app(list = [item()], files = {}) {
-  const pure = {}
+  const pure = { '../BrowserPolicy': policy }
   for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Quota', 'Resources',
     'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
-  const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
+  const state = { now: 1e6, scans: 0, list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
     ...pure, '@kit.AbilityKit': {},
     './ExtensionInstaller': { ExtensionInstaller: class { cleanUp = async () => {}; remove = () => state.step() } },
@@ -684,7 +689,7 @@ async function app(list = [item()], files = {}) {
   const packages = platform('PagePackagePlatform', { ...pure, '@kit.CoreFileKit': diskOf(files) })
   const views = platform('TabViewsPlatform', {
     ...pure, '@kit.AbilityKit': {}, '@kit.ArkWeb': {}, '@kit.LocalizationKit': { i18n },
-    '@kit.ArkTS': { util, taskpool: { execute: async (run, folder) => { await state.scan; return run(folder) } } },
+    '@kit.ArkTS': { util, taskpool: { execute: async (run, folder) => { state.scans++; await state.scan; return run(folder) } } },
     './PackagePlatform': { logFailure: () => {} }, './SchemePlatform': schemes, './PagePackagePlatform': packages,
     './PackageTasksPlatform': { moduleScriptsTask: packages.moduleScripts }
   })
@@ -1553,6 +1558,99 @@ test('a crashed renderer gets new keys, a closed tab leaves no session', async (
   assert.equal(runtime.tabs.views.length, 0)
 })
 
+test('a closed tab takes the bridge off its web view, and finishes even when the view is gone', async () => {
+  const { runtime, tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.closed()
+  assert.deepEqual(pane.names, [])
+  const gone = tab(8)
+  gone.view.attached(gone.controller)
+  const { prepared } = served.at(-1)
+  prepared.add(at('m.js'), { location: '', path: 'm.js', csp: '', toPage: true }, '', prepared.version(A))
+  gone.controller.deleteJavaScriptRegister = () => { throw new Error('gone') }
+  gone.view.closed()
+  assert.equal(prepared.size, 0)
+  assert.equal(runtime.tabs.views.length, 0)
+})
+
+test('an extension cannot open tabs without end, or addresses that are not web pages', async () => {
+  const { runtime, tab } = await browsing([risky()], packaged())
+  tab()
+  const opened = []
+  let next = 9
+  runtime.tabs.use({ states: () => [], open: url => { opened.push(url); return next } })
+  for (const url of ['https://', 'https://u:p@x.test/', 'https://x.test/a b', 'file:///x']) {
+    assert.equal(await runtime.tabs.create(A, url, true), undefined, url)
+  }
+  assert.deepEqual(opened, [])
+  next = -1
+  assert.equal(await runtime.tabs.create(A, 'https://new.test/', true), undefined)
+  next = 9
+  for (let i = 0; i < 20; i++) await runtime.tabs.create(A, 'https://new.test/' + i, false)
+  assert.equal(opened.length, 10)
+})
+
+test('a failed check of the modules is tried again when another tab opens, but not forever', async () => {
+  const { runtime, state, tab } = await browsing([risky()], packaged(), [])
+  state.scan = Promise.reject(new Error('busy'))
+  state.scan.catch(() => {})
+  tab()
+  await calm()
+  assert.equal(state.scans, 1)
+  state.scan = undefined
+  const pane = tab(8)
+  await calm()
+  assert.equal(state.scans, 2)
+  assert.equal(pane.scripts.length, 1)
+  const bad = await browsing([risky()], packaged(), [])
+  bad.state.scan = Promise.reject(new Error('broken'))
+  bad.state.scan.catch(() => {})
+  for (let i = 0; i < 6; i++) {
+    bad.tab(i + 1)
+    await calm()
+  }
+  assert.equal(bad.state.scans, 3)
+  // 文件换过之后重新计数
+  bad.runtime.tabs.forget(A)
+  bad.tab(9)
+  await calm()
+  assert.equal(bad.state.scans, 4)
+})
+
+test('an extension whose page scripts are too large together is not injected', async () => {
+  const big = 'x'.repeat(6 * 1024 * 1024)
+  const files = n => ({ ...packaged(A, { ...PAGE_MANIFEST, content_scripts: Array.from({ length: n }, () => ({ matches: ['<all_urls>'], js: ['page.js'] })) }),
+    [`/f/extensions/${A}/page.js`]: big })
+  assert.equal((await browsing([risky()], files(2))).tab().scripts.length, 1)
+  assert.equal((await browsing([risky()], files(3))).tab().scripts.length, 0)
+})
+
+test('tab changes are only compared for extensions that listen, and the first change after that is not lost', async () => {
+  const { runtime, tab, view } = await browsing([risky()], packaged())
+  tab()
+  const shown = view()
+  await runtime.begin(shown.show)
+  await calm()
+  let read = 0
+  const state = { id: 7, active: true, incognito: false, loading: false, url: PAGE, get title() { read++; return 'P' + state.n }, n: 0 }
+  runtime.tabs.use({ states: () => [{ ...state }], open: () => 9 })
+  const emitted = []
+  const emit = runtime.router.emit.bind(runtime.router)
+  runtime.router.emit = (...given) => { emitted.push(given[1] + JSON.parse(given[2])[1]?.title); emit(...given) }
+  for (state.n = 1; state.n < 4; state.n++) runtime.tabs.tabsChanged()
+  assert.deepEqual(emitted, [])
+  const [page] = shown.pages
+  const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+  const session = runtime.sessions.open(key, page.webId, page.address)
+  runtime.router.join(session, () => true)
+  runtime.router.listen(session, 'tabs.onUpdated', true)
+  state.n = 5
+  runtime.tabs.tabsChanged()
+  assert.deepEqual(emitted, ['tabs.onUpdatedP5'])
+  runtime.end(shown.show)
+})
+
 test('extensions see, open and follow tabs within their permissions', async () => {
   const { runtime, tab } = await browsing([risky()], packaged())
   tab()
@@ -1565,9 +1663,10 @@ test('extensions see, open and follow tabs within their permissions', async () =
   assert.deepEqual(runtime.tabs.list(A).map(one => [one.id, one.url]), [[7, PAGE]])
   assert.deepEqual(runtime.tabs.list(B), [])
   assert.deepEqual(await runtime.tabs.create(A, 'https://new.test/', true), { id: 9, active: true })
-  await assert.rejects(runtime.tabs.create(A, at('options.html'), true))
+  assert.equal(await runtime.tabs.create(A, at('options.html'), true), undefined)
   assert.deepEqual(opened, [['https://new.test/', true]])
   const events = []
+  runtime.router.isHeard = () => true
   runtime.router.emit = (...given) => { events.push(given) }
   runtime.tabs.tabsChanged()
   states[0] = { ...states[0], title: 'Q' }

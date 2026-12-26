@@ -6,6 +6,7 @@ import { common } from '@kit.AbilityKit';
 import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
+import { isWebAddress } from '../BrowserPolicy';
 import { BRIDGE_METHODS, EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
 import { buildInjection, InjectionSource } from './Injection';
 import { ContentScript, contentReach, matchesPattern, Reach } from './MatchPattern';
@@ -18,16 +19,17 @@ import { PreparedFiles } from './PreparedFiles';
 import { InstalledExtension } from './Registry';
 import { ExpectedPage, ModuleUrls } from './Resources';
 import { Bells, createModuleUrls, createPreparedFiles, interceptExtension, serveExtension } from './SchemePlatform';
-import { TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
+import { OpenLimit, TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
 
 const MODULES_KEY = 'modules:';
+const MAX_MODULE_CHECKS = 3;
 
 export type ShowScripts = (scripts: ScriptItem[]) => void;
 
 // 界面上的标签页
 export interface TabSource {
   states: () => TabState[];
-  // 返回新标签页的编号。地址为 http、https，或为空
+  // 返回新标签页的编号，-1 表示没有打开。地址为 http、https，或为空
   open: (url: string, active: boolean) => number;
 }
 
@@ -42,6 +44,8 @@ export interface TabViewsWork {
   // 可以运行、没有在更新的扩展
   runnable: () => InstalledExtension[];
   emit: (id: string, event: string, data: string) => void;
+  // 扩展有没有订阅标签页事件
+  isHeard: (id: string) => boolean;
   saved: (key: string) => string;
   save: (key: string, value: string) => void;
 }
@@ -85,6 +89,9 @@ export class TabViews implements TabsWork {
   private packages: PagePackage[] = [];
   // 正在检查模块，或读不出来的扩展。文件替换后重新开始
   private skipped: Map<string, string> = new Map();
+  // 检查模块失败的次数。偶然的失败在下次刷新时再试，总是失败的不能每开一个标签页就试一次
+  private readonly failures: Map<string, number> = new Map();
+  private readonly opens: OpenLimit = new OpenLimit((): number => Date.now());
   private source: TabSource | undefined = undefined;
   private known: TabState[] | undefined = undefined;
   private readonly accesses: Map<string, TabAccess> = new Map();
@@ -132,6 +139,20 @@ export class TabViews implements TabsWork {
     this.work.sessions.closeWeb(view.webId);
     view.prepared.clear();
     view.modules.clear();
+    this.disconnect(view);
+  }
+
+  // 桥连着整个运行层，网页组件关闭后不能再留着它
+  private disconnect(view: TabView): void {
+    if (view.controller !== undefined && view.hasBridge) {
+      try {
+        view.controller.deleteJavaScriptRegister(EXTENSION_BRIDGE);
+      } catch (error) {
+        logFailure('disconnecting a closed tab from the extensions', error as Error);
+      }
+    }
+    view.hasBridge = false;
+    view.controller = undefined;
   }
 
   // 每个请求都会问，返回 null 时照常进行
@@ -186,6 +207,8 @@ export class TabViews implements TabsWork {
   // 扩展已删除，或文件已替换
   forget(id: string): void {
     this.work.save(MODULES_KEY + id, '');
+    this.failures.delete(id);
+    this.skipped.delete(id);
   }
 
   private load(item: InstalledExtension): void {
@@ -219,6 +242,11 @@ export class TabViews implements TabsWork {
       }
     } catch (error) {
       logFailure('checking the modules of an extension', error as Error);
+      const failed = (this.failures.get(item.id) ?? 0) + 1;
+      this.failures.set(item.id, failed);
+      if (failed < MAX_MODULE_CHECKS && this.skipped.get(item.id) === item.info.version) {
+        this.skipped.delete(item.id);
+      }
     }
   }
 
@@ -325,7 +353,7 @@ export class TabViews implements TabsWork {
     if (before === undefined) {
       return;
     }
-    for (const item of runnable) {
+    for (const item of runnable.filter((one: InstalledExtension): boolean => this.work.isHeard(one.id))) {
       const access = this.access(item);
       for (const event of tabEvents(visibleTabs(before, access, matchesPattern), visibleTabs(after, access, matchesPattern))) {
         this.work.emit(item.id, event.name, event.data);
@@ -343,12 +371,15 @@ export class TabViews implements TabsWork {
     return this.list(id).find((item: TabInfo): boolean => item.id === tabId);
   }
 
-  async create(id: string, url: string, active: boolean): Promise<TabInfo> {
-    if (this.source === undefined || (url !== '' && !/^https?:\/\//i.test(url))) {
-      // 扩展自己的页面在第 3 步支持
-      throw new Error('This address cannot be opened.');
+  // 没有打开时返回 undefined。扩展自己的页面在第 3 步支持
+  async create(id: string, url: string, active: boolean): Promise<TabInfo | undefined> {
+    if (this.source === undefined || (url !== '' && !isWebAddress(url)) || !this.opens.take(id)) {
+      return undefined;
     }
     const tabId = this.source.open(url, active);
+    if (tabId < 0) {
+      return undefined;
+    }
     const found = this.tab(id, tabId);
     const plain: TabInfo = { id: tabId, active: active };
     return found ?? plain;

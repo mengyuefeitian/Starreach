@@ -439,6 +439,31 @@ test('an update shows the risk to those who have not accepted it, even without n
   assert.deepEqual(wider.queue.next().lines, ['tabs', 'RISK'])
 })
 
+test('an older version from the store is not installed as an update', async () => {
+  for (const [have, found, isNewer] of [['1.10', '1.9', false], ['1.9', '1.10', true], ['1.0.0', '1.0', false], ['1.0', '1.0.0.1', true], ['2', '10', true], ['2.0.1', '2', false]]) {
+    const { queue, page, named } = await fixture([installed(have)], { prepare: async id => ready(id, found) })
+    await queue.start(ID)
+    assert.equal(named('finish').length, isNewer ? 1 : 0, have + ' ' + found)
+    assert.equal(named('discard').length, isNewer ? 0 : 1)
+    assert.equal(queue.isBusy(ID), false)
+    assert.deepEqual(page.texts, [isNewer ? '更新完成' : have === '1.0.0' ? '已是最新版本' : '商店里的版本比已安装的旧，没有更新'])
+  }
+})
+
+test('an extension that still waits for consent says so instead of asking for a refresh', async () => {
+  const pending = '还没有运行，请到扩展页面查看风险说明'
+  const old = { ...installed('1.0'), info: risky('1.0'), enabled: false, riskAccepted: false }
+  const first = await fixture([old])
+  first.queue.setSwitch(ID, 'enabled', true)
+  first.queue.setSwitch(ID, 'enabled', false)
+  assert.deepEqual(first.page.texts, [pending])
+  // 装好了，但是同意没有记下来
+  const unsaved = await fixture([], { prepare: async id => riskyReady(id), write: () => false })
+  await unsaved.queue.start(ID)
+  await unsaved.queue.confirm(ID)
+  assert.deepEqual(unsaved.page.texts, ['安装完成，' + pending])
+})
+
 test('switching an extension that runs in pages tells that open pages need a refresh', async () => {
   const { queue, page, state } = await fixture([{ ...installed('1.0'), info: risky('1.0'), riskAccepted: false }])
   queue.setSwitch(ID, 'riskAccepted', true)

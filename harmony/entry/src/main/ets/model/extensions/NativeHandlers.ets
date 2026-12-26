@@ -44,7 +44,7 @@ export interface TabsWork {
   // 扩展能看到的标签页。无痕标签页只给打开了无痕开关的扩展；没有权限的字段不要填
   list: (id: string) => TabInfo[]
   // 地址已检查：只有 http、https、本扩展的页面，或为空（新标签页）
-  create: (id: string, url: string, active: boolean) => Promise<TabInfo>
+  create: (id: string, url: string, active: boolean) => Promise<TabInfo | undefined>
   // MatchPattern.matchesPattern
   matches: (pattern: string, url: string) => boolean
 }
@@ -274,7 +274,8 @@ export class NativeHandlers {
     if (address !== '' && !/^https?:\/\//i.test(address) && !address.startsWith(EXTENSION_SCHEME + id + '/')) {
       return failure('This address cannot be opened.')
     }
-    return success(JSON.stringify(await work.create(id, address, given['active'] === true)))
+    const made = await work.create(id, address, given['active'] === true)
+    return made === undefined ? failure('The tab could not be opened.') : success(JSON.stringify(made))
   }
 
   private contexts(all: ContextInfo[], data: string): Outcome {

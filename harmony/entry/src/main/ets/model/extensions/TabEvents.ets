@@ -43,6 +43,26 @@ interface ChangeInfo {
 }
 
 const WINDOW = 1
+const MAX_OPENS = 10
+const OPENS_PERIOD_MS = 60 * 1000
+
+// 一个扩展一分钟内能打开的标签页
+export class OpenLimit {
+  private readonly now: () => number
+  private readonly times: Map<string, number[]> = new Map()
+
+  constructor(now: () => number) {
+    this.now = now
+  }
+
+  take(id: string): boolean {
+    const now = this.now()
+    const recent = (this.times.get(id) ?? []).filter((time: number): boolean => Math.abs(now - time) < OPENS_PERIOD_MS)
+    const isAllowed = recent.length < MAX_OPENS
+    this.times.set(id, isAllowed ? recent.concat([now]) : recent)
+    return isAllowed
+  }
+}
 
 function stringsIn(value: Object | undefined): string[] {
   return Array.isArray(value) ?

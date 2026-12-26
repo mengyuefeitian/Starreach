@@ -319,6 +319,12 @@ export class Router {
     }
   }
 
+  // 扩展自己的页面里有没有订阅以 prefix 开头的事件
+  isHeard(id: string, prefix: string): boolean {
+    return Array.from(this.endpoints.values()).some((item: Endpoint): boolean => item.session.extensionId === id &&
+      item.session.caller === 'extension' && item.events.some((event: string): boolean => event.startsWith(prefix)))
+  }
+
   // 推送给一个会话，例如代发请求的分块。会话已结束或已从头开始时返回 false，调用者应停止
   push(token: string, type: string, id: string, data: string): boolean {
     const head: Head = { type: type, id: id }

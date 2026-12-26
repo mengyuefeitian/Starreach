@@ -99,7 +99,7 @@ export struct ExtensionBackground {
   // 扩展能查看和打开标签页
   @Link @Watch('tabsChanged') tabs: BrowserTab[];
   @Link @Watch('tabsChanged') active: number;
-  // 返回新标签页的编号
+  // 返回新标签页的编号，-1 表示没有打开
   openTab: (address: string, active: boolean) => number = () => -1;
   @StorageProp('browserForegroundTick') @Watch('returned') private foregroundTick: number = 0;
   @State private pages: HostedPage[] = [];

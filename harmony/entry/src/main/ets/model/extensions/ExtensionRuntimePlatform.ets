@@ -190,6 +190,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       bells: (webId: string): Bells => this.bells(webId),
       runnable: (): InstalledExtension[] => this.runnable,
       emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
+      isHeard: (id: string): boolean => this.router.isHeard(id, 'tabs.'),
       saved: (key: string): string => this.saved(key),
       save: (key: string, value: string): void => this.save(key, value)
     });

@@ -10,6 +10,8 @@ import { isModuleScript, localeFolders, startData } from './ShimData';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_LOCALE_BYTES = 1024 * 1024;
 const MAX_SCRIPT_BYTES = 32 * 1024 * 1024;
+// 一个扩展注入的全部内容，每个标签页都有一份
+const MAX_INJECTED = 16 * 1024 * 1024;
 
 export interface PagePackage {
   id: string;
@@ -63,14 +65,27 @@ export function readPageManifest(folder: string): string {
   return readText(folder, 'manifest.json', MAX_MANIFEST_BYTES);
 }
 
-// 读不出来时抛错。缺少某个文件时整个扩展不注入，与 Chrome 拒绝安装这种扩展的结果相同
+// 超过总量时抛错
+function sourcesOf(folder: string, manifest: string): InjectionSource[] {
+  let left = MAX_INJECTED;
+  return contentScripts(manifest).map((script: ContentScript): InjectionSource => {
+    const source = sourceOf(folder, script);
+    left -= source.js.concat(source.css).reduce((size: number, text: string): number => size + text.length, 0);
+    if (left < 0) {
+      throw new Error('The page scripts are too large');
+    }
+    return source;
+  });
+}
+
+// 读不出来时抛错。缺少某个文件或总量太大时整个扩展不注入，与 Chrome 拒绝安装这种扩展的结果相同
 export function readPagePackage(id: string, version: string, folder: string, languages: string[],
   modules: string[]): PagePackage {
   const manifest = readPageManifest(folder);
   const made: PagePackage = {
     id: id, version: version, manifest: manifest,
     start: startData(id, manifest, localeTexts(folder, languages, manifest), languages, modules),
-    sources: contentScripts(manifest).map((script: ContentScript): InjectionSource => sourceOf(folder, script)),
+    sources: sourcesOf(folder, manifest),
     modules: modules
   };
   return made;
