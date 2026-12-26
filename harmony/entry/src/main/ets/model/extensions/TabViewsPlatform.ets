@@ -26,13 +26,16 @@ const MAX_MODULE_CHECKS = 3;
 
 export type ShowScripts = (scripts: ScriptItem[]) => void;
 
+// 扩展要打开的网页没有打开：own 是扩展自己的页面，还不支持；full 是标签页已满；often 是一分钟内打开得太多
+export type OpenRefusal = 'own' | 'full' | 'often';
+
 // 界面上的标签页
 export interface TabSource {
   states: () => TabState[];
   // 返回新标签页的编号，-1 表示没有打开。地址为 http、https，或为空
   open: (url: string, active: boolean) => number;
-  // 扩展要打开自己的页面，还不支持，要告诉用户
-  refused: () => void;
+  // 要告诉用户
+  refused: (reason: OpenRefusal) => void;
 }
 
 export interface TabViewsWork {
@@ -379,15 +382,22 @@ export class TabViews implements TabsWork {
   // 没有打开时返回 undefined。扩展自己的页面在第 3 步支持
   async create(id: string, url: string, active: boolean): Promise<TabInfo | undefined> {
     const isOwnPage = url.startsWith(EXTENSION_SCHEME + ':');
-    if (this.source === undefined || (url !== '' && !isOwnPage && !isWebAddress(url)) || !this.opens.take(id)) {
+    if (this.source === undefined || (url !== '' && !isOwnPage && !isWebAddress(url))) {
+      return undefined;
+    }
+    if (!this.opens.take(id)) {
+      if (this.opens.tells(id)) {
+        this.source.refused('often');
+      }
       return undefined;
     }
     if (isOwnPage) {
-      this.source.refused();
+      this.source.refused('own');
       return undefined;
     }
     const tabId = this.source.open(url, active);
     if (tabId < 0) {
+      this.source.refused('full');
       return undefined;
     }
     const found = this.tab(id, tabId);

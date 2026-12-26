@@ -29,7 +29,7 @@ const LINE_TABS = '可以查看你打开的标签页'
 const LINE_STORAGE = '在本机保存设置和数据'
 const LINE_NETWORK = '可以拦截或修改网络请求'
 // 扩展脚本和网页脚本在同一个环境里，网页能冒充它发消息，见 Injection.ets
-const LINE_RISK = '在此扩展运行的网站上，网页可能读取和修改它的设置，并让它代为访问公开网址'
+const LINE_RISK = '在此扩展运行的网站上，网页可能读取和修改它保存的设置和数据，并让它代为访问公开网址'
 // 扩展的存储不分普通和无痕
 const LINE_INCOGNITO = '此扩展可能会保存无痕标签里打开的网址，网页也可能读到'
 const LINE_OTHER = '还申请了这些权限：'

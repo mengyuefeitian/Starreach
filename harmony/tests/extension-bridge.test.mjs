@@ -776,6 +776,24 @@ test('a reply refused by the quota reaches the sender as an error', async () => 
   assert.equal((await answer).code, 'busy')
 })
 
+// 编号是连续的，猜得到
+test('a refused reply to a message that was not sent to that page changes nothing', async () => {
+  const native = await pair({ handle: () => new Promise(() => {}) })
+  const { bg, page } = native
+  const stranger = second(native)
+  const answer = bg.call('tabs.sendMessage', { tabId: 7 }, '1')
+  let isDone = false
+  void answer.then(() => { isDone = true })
+  await flush()
+  const { id } = page.got.at(-1)
+  for (let i = 0; i < 23; i++) stranger.call('storage.set', {}, big)
+  await stranger.call('message.reply', { id }, big)
+  await flush()
+  assert.equal(isDone, false)
+  await page.call('message.reply', { id }, '"mine"')
+  assert.equal((await answer).data, '"mine"')
+})
+
 test('replies of the background may fill the queue of the page that asked', async () => {
   const { bg, page, quota, reset } = await pair()
   const codes = []

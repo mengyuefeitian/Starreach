@@ -4,10 +4,15 @@ import { ExtensionRuntime, extensionRuntime, ShowPages } from '../../model/exten
 import { HostedPage } from '../../model/extensions/Lifecycle';
 import { sameAddress } from '../../model/extensions/Resources';
 import { TabState } from '../../model/extensions/TabEvents';
-import { TabSource } from '../../model/extensions/TabViewsPlatform';
+import { OpenRefusal, TabSource } from '../../model/extensions/TabViewsPlatform';
 import { BrowserTab } from '../../model/BrowserData';
 
 const START_DELAY_MS = 600;
+const REFUSALS: Record<OpenRefusal, string> = {
+  'own': '暂不支持打开扩展的设置等页面',
+  'full': '标签页已满，扩展的网页没有打开',
+  'often': '扩展打开的网页太多，已停止打开'
+};
 // 真机验证过的放法：Visibility.None 不加载网页，离屏节点的计时器会变慢
 const WEB_SIZE = 100;
 
@@ -121,7 +126,7 @@ export struct ExtensionBackground {
       return state;
     }),
     open: (url: string, active: boolean): number => this.openTab(url, active),
-    refused: (): void => this.onToast('暂不支持打开扩展的设置等页面')
+    refused: (reason: OpenRefusal): void => this.onToast(REFUSALS[reason])
   };
 
   aboutToAppear(): void {

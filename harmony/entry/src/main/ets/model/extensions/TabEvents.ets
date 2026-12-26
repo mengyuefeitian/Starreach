@@ -50,6 +50,7 @@ const OPENS_PERIOD_MS = 60 * 1000
 export class OpenLimit {
   private readonly now: () => number
   private readonly times: Map<string, number[]> = new Map()
+  private readonly told: Map<string, number> = new Map()
 
   constructor(now: () => number) {
     this.now = now
@@ -61,6 +62,17 @@ export class OpenLimit {
     const isAllowed = recent.length < MAX_OPENS
     this.times.set(id, isAllowed ? recent.concat([now]) : recent)
     return isAllowed
+  }
+
+  // 超出之后要不要告诉用户，一分钟只说一次
+  tells(id: string): boolean {
+    const now = this.now()
+    const last = this.told.get(id)
+    if (last !== undefined && Math.abs(now - last) < OPENS_PERIOD_MS) {
+      return false
+    }
+    this.told.set(id, now)
+    return true
   }
 }
 

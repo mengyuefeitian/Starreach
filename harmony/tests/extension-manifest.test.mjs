@@ -245,6 +245,6 @@ test('a name made of invisible characters is refused', async () => {
 test('an extension with scripts in pages carries the risk line, others do not', async () => {
   const { readManifest, riskLines } = await load()
   const lines = scripts => riskLines(readManifest(manifest({ content_scripts: scripts }), '', 144).info)
-  assert.deepEqual(lines([{ matches: ['<all_urls>'], js: ['a.js'] }]), ['在此扩展运行的网站上，网页可能读取和修改它的设置，并让它代为访问公开网址'])
+  assert.deepEqual(lines([{ matches: ['<all_urls>'], js: ['a.js'] }]), ['在此扩展运行的网站上，网页可能读取和修改它保存的设置和数据，并让它代为访问公开网址'])
   for (const none of [undefined, [], [{}], [{ matches: [] }]]) assert.deepEqual(lines(none), [])
 })

@@ -1579,7 +1579,7 @@ test('an extension cannot open tabs without end, or addresses that are not web p
   tab()
   const opened = []
   let next = 9
-  runtime.tabs.use({ states: () => [], open: url => { opened.push(url); return next } })
+  runtime.tabs.use({ states: () => [], open: url => { opened.push(url); return next }, refused: () => {} })
   for (const url of ['https://', 'https://u:p@x.test/', 'https://x.test/a b', 'file:///x']) {
     assert.equal(await runtime.tabs.create(A, url, true), undefined, url)
   }
@@ -1656,9 +1656,9 @@ test('extensions see, open and follow tabs within their permissions', async () =
   tab()
   const states = [{ id: 7, active: true, incognito: false, loading: false, url: PAGE, title: 'P' },
     { id: 8, active: false, incognito: true, loading: false, url: 'https://secret.test/', title: 'S' }]
-  const opened = []
-  let told = 0
-  const source = { states: () => states.slice(), open: (url, active) => { opened.push([url, active]); return 9 }, refused: () => { told++ } }
+  const opened = [], told = []
+  let next = 9
+  const source = { states: () => states.slice(), open: (url, active) => { opened.push([url, active]); return next }, refused: reason => { told.push(reason) } }
   assert.deepEqual(runtime.tabs.list(A), [])
   runtime.tabs.use(source)
   assert.deepEqual(runtime.tabs.list(A).map(one => [one.id, one.url]), [[7, PAGE]])
@@ -1666,12 +1666,16 @@ test('extensions see, open and follow tabs within their permissions', async () =
   assert.deepEqual(await runtime.tabs.create(A, 'https://new.test/', true), { id: 9, active: true })
   assert.equal(await runtime.tabs.create(A, at('options.html#general'), true), undefined)
   assert.deepEqual(opened, [['https://new.test/', true]])
-  // 只有扩展自己的页面要告诉用户
-  assert.equal(told, 1)
+  assert.deepEqual(told, ['own'])
   assert.equal(await runtime.tabs.create(A, 'https://', true), undefined)
-  assert.equal(told, 1)
+  assert.deepEqual(told, ['own'])
+  // 标签页已满，界面没有打开
+  next = -1
+  assert.equal(await runtime.tabs.create(A, 'https://guide.test/', true), undefined)
+  assert.deepEqual(told, ['own', 'full'])
+  // 一分钟内太多：没有打开也要告诉用户，但只说一次
   for (let i = 0; i < 20; i++) await runtime.tabs.create(A, at('options.html'), true)
-  assert.equal(told < 10, true)
+  assert.deepEqual(told, ['own', 'full', ...Array(7).fill('own'), 'often'])
   const events = []
   runtime.router.isHeard = () => true
   runtime.router.emit = (...given) => { events.push(given) }
@@ -1958,4 +1962,9 @@ test('a discarded tab frees everything it held, stays in the list with its id an
   again.view.attached(again.controller)
   assert.notEqual(again.key(), pane.key())
   assert.notEqual(again.open(), undefined)
+})
+
+test('the scrollbar does not lie over the button of an extension, and stays on pages without one', () => {
+  const pane = readFileSync(new URL('../entry/src/main/ets/components/WebPane.ets', import.meta.url), 'utf8')
+  assert.match(pane, /\.verticalScrollBarAccess\(this\.extensionScripts\.length <= INPUT_SCRIPTS\.length\)/)
 })

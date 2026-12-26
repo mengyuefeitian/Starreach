@@ -465,6 +465,8 @@ export struct WebPane {
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
       .runJavaScriptOnDocumentStart(this.extensionScripts)
+      // 滚动条会盖住网页右边约 28 像素，扩展的悬浮按钮在那里点不到
+      .verticalScrollBarAccess(this.extensionScripts.length <= INPUT_SCRIPTS.length)
       .javaScriptAccess(this.javaScriptEnabled && this.navigationJavaScript)
       .domStorageAccess(true)
       .geolocationAccess(true)
