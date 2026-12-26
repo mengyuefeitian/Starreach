@@ -197,14 +197,17 @@ export class PageWork {
 
 // 丢弃之前问网页。返回 1 才能丢弃；弹出了对话框或没有反应时没有回答。
 // 这里还要查两种别处看不到的：
-// - 用 onbeforeunload 属性或标签写的，用户操作过网页才算，见 UNLOAD_WATCH。
+// - 登记了 beforeunload 的网页，用户后来有没有操作过。拖动、网页拦下的触摸没有 click，UNLOAD_WATCH 收不到。
+//   用 onbeforeunload 属性或标签写的，也只能在这里看到。
 // - 空白框架（about:blank）里的编辑器。系统不在那里运行 INPUT_WATCH（模拟器上确认过），有能编辑的内容就当作改过。
 const WATCHED = 'starreachWatched';
+const WARNS = 'starreachWarns';
 export const IDLE_CHECK = `(() => {
   const editable = 'textarea,select,input:not([type=hidden]),[contenteditable]:not([contenteditable=false])';
   const asks = view => {
     try {
-      if (typeof view.onbeforeunload === 'function' && view.navigator?.userActivation?.hasBeenActive !== false) return true;
+      if ((typeof view.onbeforeunload === 'function' || view.${WARNS}) &&
+        view.navigator?.userActivation?.hasBeenActive !== false) return true;
       if (view !== window && !view.${WATCHED} && view.document &&
         (view.document.designMode === 'on' || view.document.querySelector(editable))) return true;
       for (let i = 0; i < view.length; i++) if (asks(view[i])) return true;
@@ -260,6 +263,7 @@ export const UNLOAD_WATCH = `(() => {
     apply: (add, self, given) => {
       if (given[0] === 'beforeunload') {
         isAsked = true;
+        Reflect.defineProperty(window, '${WARNS}', { __proto__: null, value: true, configurable: true });
         if (navigator.userActivation?.hasBeenActive !== false) report();
       }
       return apply(add, self, given);

@@ -336,6 +336,17 @@ test('a page that asks to be warned before it closes is kept once the user has u
   }
 })
 
+// 拖动、网页拦下的触摸没有 click，所以丢弃前还要再看一次用户有没有操作过
+test('a page that asks to be warned says so, without showing up in lists', async () => {
+  const { run, warn } = await unloading(false)
+  assert.equal(run('window.starreachWarns'), undefined)
+  run("native.call(target, 'beforeunload', 1)")
+  assert.equal(run('window.starreachWarns'), undefined, 'an extension listens with the original')
+  warn()
+  warn()
+  assert.equal(run('window.starreachWarns === true && !Object.keys(window).includes("starreachWarns")'), true)
+})
+
 test('watching for the warning does not change how listeners are added', async () => {
   const { page, run } = await unloading(true)
   const before = page.added.length
@@ -357,6 +368,9 @@ test('a page is asked before it goes, and so are its frames', async () => {
   assert.equal(ask(main({ onbeforeunload: () => {} })), 0)
   const used = hasBeenActive => ({ onbeforeunload: () => {}, navigator: { userActivation: { hasBeenActive } } })
   assert.deepEqual([ask(main(used(true))), ask(main(used(false)))], [0, 1])
+  // 用 addEventListener 登记的，由 UNLOAD_WATCH 记在网页上
+  const warned = hasBeenActive => ({ starreachWarns: true, navigator: { userActivation: { hasBeenActive } } })
+  assert.deepEqual([ask(main(warned(true))), ask(main(warned(false)))], [0, 1])
   assert.equal(ask(main({}, [frame(), frame({}, [frame({ onbeforeunload: () => {} })])])), 0)
   // 空白框架里不运行监听输入的脚本，里面有能编辑的内容就当作改过
   const doc = (designMode, found) => ({ designMode, querySelector: () => found ? {} : null })
