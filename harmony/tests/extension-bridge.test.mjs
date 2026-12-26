@@ -37,7 +37,7 @@ async function setup(extra = {}) {
   bridge = new Bridge(sessions, router, {
     mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: extra.startData ?? (id => JSON.stringify({ id })),
-    moduleUrl: (session, path) => `${session.extensionId}/${path}/${session.moduleName}`,
+    moduleUrl: (session, path) => `${session.extensionId}/${path}`,
     handle: extra.handle ?? (async (session, method, args, data) => {
       handled.push({ caller: session.caller, id: session.extensionId, method, args, data })
       return { ok: true, code: '', error: '', data: '"done"' }
@@ -187,8 +187,6 @@ test('the handshake needs the key of this web view', async () => {
   assert.equal(good.opened.ok, true)
   assert.equal(good.opened.caller, 'page')
   assert.match(good.opened.token, /^[A-Za-z0-9]{16,64}$/)
-  assert.match(good.opened.moduleName, /^[A-Za-z_][A-Za-z0-9_]{0,63}$/)
-  assert.match(good.opened.modulePassword, /^[A-Za-z0-9_-]{16,64}$/)
   assert.deepEqual(JSON.parse(good.opened.data), { id: A })
   for (const key of [native.bgKey, '', undefined, null, 5, {}, 'x'.repeat(32)]) {
     assert.equal(native.bridge.open('t1', SITE, key), '')
@@ -301,7 +299,7 @@ test('a failing handler gives a plain error', async () => {
 
 test('module addresses are issued only to a valid session', async () => {
   const { page, bridge } = await pair()
-  assert.equal(bridge.moduleUrl('t1', SITE, page.token, 'main.js'), `${A}/main.js/${page.opened.moduleName}`)
+  assert.equal(bridge.moduleUrl('t1', SITE, page.token, 'main.js'), `${A}/main.js`)
   assert.equal(bridge.moduleUrl('t1', 'https://evil.example/', page.token, 'main.js'), '')
   assert.equal(bridge.moduleUrl('t1', SITE, 'x', 'main.js'), '')
   for (const path of [undefined, 1, 'x'.repeat(2000)]) {

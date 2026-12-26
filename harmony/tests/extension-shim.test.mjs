@@ -150,7 +150,7 @@ const PAGE = `
 async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], ...work } = {}) {
   const { Mailbox } = await loadFile('Mailbox')
   const [{ Bridge, Sessions, EXTENSION_BRIDGE }, { Router }, { ExtensionStorage }, { NativeHandlers }, { startData },
-    { buildInjection, buildPageShim, modulePrologue }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
+    { buildInjection, buildPageShim }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
     await Promise.all(['Bridge', 'Messaging', 'StorageArea', 'NativeHandlers', 'ShimData', 'Injection', 'MatchPattern', 'Resources'].map(loadFile))
   let count = 0
   const random = () => 'SECRET' + String(++count).padStart(26, '0')
@@ -177,7 +177,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
   bridge = new Bridge(sessions, router, {
     mailbox: overflowed => new Mailbox(random, overflowed), reset: token => { reset.push(token) },
     startData: id => startData(id, JSON.stringify(manifest), [JSON.stringify(ZH), JSON.stringify(EN)], ['zh-Hans-CN', 'en-Latn-US'], modules),
-    moduleUrl: (session, path) => urls.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword)),
+    moduleUrl: (session, path) => urls.issue(session.extensionId, path),
     handle: (...args) => handlers.handle(...args)
   })
   const native = { reset, delays: [], knocks: [], bridge, sessions, router, storage, files, opened, calls, urls, parseExtensionUrl, tick: () => { for (const t of [...timers]) { timers.delete(t); t.run() } } }
@@ -1010,8 +1010,57 @@ test('getURL gives modules a one-time address in pages and plain addresses elsew
   assert.equal(bg.runtime.getURL('main.js'), base + 'main.js')
   const url = page.runtime.getURL('main.js')
   assert.notEqual(url, page.runtime.getURL('main.js'))
-  const prologue = native.urls.consume(native.parseExtensionUrl(url))
-  assert.match(prologue, /^const \{chrome,globalThis,window,self\}=mSECRET\d+\("SECRET\d+"\);$/)
+  assert.equal(native.urls.consume(native.parseExtensionUrl(url)), true)
+})
+
+test('a module gets chrome once, after its one-time address opened the way', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const { chrome, page } = native.content()
+  const use = page['starreach_' + A]
+  const open = address => use('open', address)
+  const [one, two, three] = [1, 2, 3].map(() => chrome.runtime.getURL('main.js') + '&starreach-part=open')
+  assert.equal(use('take', 10), undefined)
+  assert.equal(open(one), undefined)
+  assert.equal(use('take', 10).chrome, chrome)
+  assert.equal(use('take', 10), undefined)
+  // 地址只能用一次
+  open(one)
+  assert.equal(use('take', 10), undefined)
+  // 原生侧让浏览器改去的地址在后面多一个参数
+  open(two + '&starreach-file=abc')
+  assert.equal(use('take', 10).chrome, chrome)
+  // 文件已经运行过时不会再来取，最后一步收回
+  open(three)
+  use('close')
+  assert.equal(use('take', 10), undefined)
+  const next = chrome.runtime.getURL('main.js')
+  for (const wrong of [next + 'x', next.slice(0, -1), chrome.runtime.getURL('other.js'), '', undefined, { toString: () => next }]) {
+    open(wrong)
+    assert.equal(use('take', 10), undefined, String(wrong))
+  }
+  const old = Array.from({ length: 257 }, () => chrome.runtime.getURL('main.js') + '&')
+  open(old[0])
+  assert.equal(use('take', 10), undefined)
+  open(old[1])
+  assert.equal(use('take', 10).chrome, chrome)
+})
+
+// V8 不计算脚本原文占的内存，不会因此回收；ArrayBuffer 它会计算
+test('the page holds a buffer as large as the script text the engine does not count', async () => {
+  const native = await world({ modules: ['main.js'] })
+  const { chrome, page, run } = native.content('t1', { before: `var sizes = []; { const real = ArrayBuffer
+    window.ArrayBuffer = function (size) { sizes.push(size); if (size > 1e8) throw new RangeError('no memory'); return new real(size) } };` })
+  run('window.ArrayBuffer = function () { throw new Error("patched later") }')
+  const load = bytes => {
+    page['starreach_' + A]('open', chrome.runtime.getURL('main.js'))
+    return page['starreach_' + A]('take', bytes)
+  }
+  assert.equal(load(5000).chrome, chrome)
+  assert.deepEqual([...page.sizes], [10000])
+  // 分配不出来时模块照常运行
+  assert.equal(load(6e7).chrome, chrome)
+  assert.equal(load('x').chrome, chrome)
+  assert.deepEqual([...page.sizes], [10000, 12e7])
 })
 
 test('returning from the back-forward cache starts a new session', async () => {
@@ -1040,11 +1089,9 @@ test('returning from the back-forward cache starts a new session', async () => {
   assert.deepEqual(seen, ['closed'])
   assert.throws(() => port.postMessage(1), /disconnected/)
   assert.equal(await bg.tabs.sendMessage(7, 2), 'page 2')
-  // 新会话的取用函数仍给出同一个 chrome
-  const url = chrome.runtime.getURL('main.js')
-  const [, name, password] = /=(\w+)\("(\w+)"\)/.exec(native.urls.consume(native.parseExtensionUrl(url)))
-  assert.equal(page[name](password).chrome, chrome)
-  assert.equal(page[name]('wrong'), undefined)
+  // 新会话的地址仍换到同一个 chrome
+  page['starreach_' + A]('open', chrome.runtime.getURL('main.js'))
+  assert.equal(page['starreach_' + A]('take', 1).chrome, chrome)
 })
 
 test('what the extension saves while the page is leaving still arrives, then the session ends', async () => {

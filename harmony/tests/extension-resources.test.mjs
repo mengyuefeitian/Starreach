@@ -26,8 +26,8 @@ const access = async (extra, text = SHARED) => {
 
 test('an extension address gives its id and decoded path', async () => {
   const { parseExtensionUrl } = await load()
-  assert.deepEqual(parseExtensionUrl(at('main.js')), { id: A, path: 'main.js', token: '' })
-  assert.deepEqual(parseExtensionUrl(at('a%20b/%E4%B8%AD.js?x=1#y')), { id: A, path: 'a b/中.js', token: '' })
+  assert.deepEqual(parseExtensionUrl(at('main.js')), { id: A, path: 'main.js', token: '', part: '' })
+  assert.deepEqual(parseExtensionUrl(at('a%20b/%E4%B8%AD.js?x=1#y')), { id: A, path: 'a b/中.js', token: '', part: '' })
 })
 
 test('addresses that leave the package are refused', async () => {
@@ -297,7 +297,7 @@ test('an oversized resource declaration exposes nothing', async () => {
 test('names that cannot be encoded give no address', async () => {
   const { extensionUrl, ModuleUrls } = await load()
   assert.equal(extensionUrl(A, '\ud800.js'), '')
-  assert.equal(new ModuleUrls(counter()).issue(A, '\ud800.js', 'p'), '')
+  assert.equal(new ModuleUrls(counter()).issue(A, '\ud800.js'), '')
 })
 
 test('content types cover what extensions ship', async () => {
@@ -331,26 +331,53 @@ const counter = () => {
   return () => 'token-' + String(++count).padStart(12, '0')
 }
 
-test('a one-time module address works once', async () => {
-  const { ModuleUrls, parseExtensionUrl } = await load()
+const PART = 'starreach-part'
+
+test('a one-time module address works once, and lets its two parts be loaded once each', async () => {
+  const { ModuleUrls, moduleParts, parseExtensionUrl } = await load()
   const modules = new ModuleUrls(counter())
-  const url = modules.issue(A, 'main.js', 'const {chrome}=take("key");')
-  assert.equal(url, at(`main.js?${TOKEN}=token-000000000001`))
+  const url = modules.issue(A, 'a b/main.js')
+  assert.equal(url, at(`a%20b/main.js?${TOKEN}=token-000000000001`))
   const parsed = parseExtensionUrl(url)
-  assert.deepEqual(parsed, { id: A, path: 'main.js', token: 'token-000000000001' })
-  assert.equal(modules.consume(parsed), 'const {chrome}=take("key");')
-  assert.equal(modules.consume(parsed), undefined)
+  assert.deepEqual(parsed, { id: A, path: 'a b/main.js', token: 'token-000000000001', part: '' })
+  const { opening, body } = moduleParts(parsed)
+  assert.equal(opening, url + `&${PART}=open`)
+  // 正文的地址每次都一样，编译结果才能重复使用
+  assert.equal(body, at(`a%20b/main.js?${PART}=body`))
+  const [first, second] = [opening, body].map(parseExtensionUrl)
+  assert.deepEqual([first.token, first.part, second.token, second.part], ['token-000000000001', 'open', '', 'body'])
+  assert.deepEqual([modules.consume(first), modules.consume(second)], [false, false])
+  assert.equal(modules.consume(parsed), true)
+  assert.equal(modules.consume(parsed), false)
+  assert.deepEqual([modules.consume(first), modules.consume(second)], [true, true])
+  assert.deepEqual([modules.consume(first), modules.consume(second)], [false, false])
+})
+
+test('module parts that do not fit together are refused', async () => {
+  const { parseExtensionUrl } = await load()
+  for (const query of [PART, `${PART}=`, `${PART}=x`, `${PART}=open`, `${PART}=body&${PART}=body`, `${TOKEN}=token-000000000001&${PART}=body`]) {
+    assert.equal(parseExtensionUrl(at('main.js?' + query)), undefined, query)
+  }
+})
+
+test('the parts of a module are loaded only as scripts', async () => {
+  const { resourceAccess, parseExtensionUrl } = await load()
+  const text = JSON.stringify({ web_accessible_resources: [{ resources: ['m.js'], matches: ['<all_urls>'] }] })
+  const url = parseExtensionUrl(at(`m.js?${PART}=body`))
+  const request = kind => ({ frameUrl: 'https://page.test/', kind, expected: false, opening: '', fetchSite: 'cross-site' })
+  assert.equal(resourceAccess(url, request('script'), text), 'page')
+  assert.equal(resourceAccess(url, request('other'), text), '')
 })
 
 test('a one-time address is bound to its extension and file', async () => {
   const { ModuleUrls, parseExtensionUrl } = await load()
   const modules = new ModuleUrls(counter())
-  const parsed = parseExtensionUrl(modules.issue(A, 'main.js', 'p'))
-  assert.equal(modules.consume({ ...parsed, id: B }), undefined)
-  assert.equal(modules.consume({ ...parsed, path: 'other.js' }), undefined)
-  assert.equal(modules.consume({ ...parsed, token: 'token-000000000009' }), undefined)
-  assert.equal(new ModuleUrls(counter()).consume(parsed), undefined)
-  assert.equal(modules.consume(parsed), 'p')
+  const parsed = parseExtensionUrl(modules.issue(A, 'main.js'))
+  assert.equal(modules.consume({ ...parsed, id: B }), false)
+  assert.equal(modules.consume({ ...parsed, path: 'other.js' }), false)
+  assert.equal(modules.consume({ ...parsed, token: 'token-000000000009' }), false)
+  assert.equal(new ModuleUrls(counter()).consume(parsed), false)
+  assert.equal(modules.consume(parsed), true)
 })
 
 test('a malformed module marker never falls back to the plain file', async () => {
@@ -359,7 +386,7 @@ test('a malformed module marker never falls back to the plain file', async () =>
     const parsed = parseExtensionUrl(at('main.js?' + query))
     assert.ok(parsed === undefined || parsed.token !== '', query)
     if (parsed !== undefined) {
-      assert.equal(new ModuleUrls(counter()).consume(parsed), undefined)
+      assert.equal(new ModuleUrls(counter()).consume(parsed), false)
     }
   }
 })
@@ -368,17 +395,17 @@ test('module addresses are issued only for scripts inside the package', async ()
   const { ModuleUrls } = await load()
   const modules = new ModuleUrls(counter())
   for (const [id, path] of [[A, '../x.js'], [A, 'a.html'], [A, ''], ['x', 'a.js']]) {
-    assert.equal(modules.issue(id, path, 'p'), '', path)
+    assert.equal(modules.issue(id, path), '', path)
   }
 })
 
 test('unused module addresses do not pile up', async () => {
   const { ModuleUrls, parseExtensionUrl } = await load()
   const modules = new ModuleUrls(counter())
-  const urls = Array.from({ length: 300 }, () => parseExtensionUrl(modules.issue(A, 'main.js', 'p')))
-  assert.equal(modules.consume(urls[0]), undefined)
-  assert.equal(modules.consume(urls[299]), 'p')
-  assert.equal(urls.filter(url => modules.consume(url) !== undefined).length, 255)
+  const urls = Array.from({ length: 300 }, () => parseExtensionUrl(modules.issue(A, 'main.js')))
+  assert.equal(modules.consume(urls[0]), false)
+  assert.equal(modules.consume(urls[299]), true)
+  assert.equal(urls.filter(url => modules.consume(url)).length, 255)
 })
 
 test('the scheme is registered for debug builds before any page is loaded', () => {
@@ -390,12 +417,16 @@ test('the scheme is registered for debug builds before any page is loaded', () =
 test('a one-time address remembers the page that asked for it, without being used up', async () => {
   const { ModuleUrls, parseExtensionUrl } = await load()
   const modules = new ModuleUrls(counter())
-  const url = parseExtensionUrl(modules.issue(A, 'm.js', 'p', 'https://page.test/'))
+  const url = parseExtensionUrl(modules.issue(A, 'm.js', 'https://page.test/'))
   assert.equal(modules.pageOf(url), 'https://page.test/')
   assert.equal(modules.pageOf({ ...url, path: 'other.js' }), '')
   assert.equal(modules.pageOf({ ...url, token: '' }), '')
-  assert.equal(modules.consume(url), 'p')
-  assert.equal(modules.pageOf(url), '')
+  assert.equal(modules.consume(url), true)
+  // 正文没有随机数，用正在等它的那个网页
+  const opening = { ...url, part: 'open' }, body = { ...url, token: '', part: 'body' }
+  assert.deepEqual([modules.pageOf(opening), modules.pageOf(body)], ['https://page.test/', 'https://page.test/'])
+  assert.deepEqual([modules.consume(opening), modules.consume(body)], [true, true])
+  assert.deepEqual([modules.pageOf(url), modules.pageOf(opening), modules.pageOf(body)], ['', '', ''])
 })
 
 test('scripts that pages may load are found among the packaged files', async () => {

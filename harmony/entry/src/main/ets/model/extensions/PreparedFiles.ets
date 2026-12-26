@@ -23,6 +23,7 @@ interface Entry {
 }
 
 const FILE_KEY = 'starreach-file'
+const FIXED_NUMBER = 'sharedmodulebody'
 const PREPARED = /^starreach-extension:\/\/[^#]*[?&]starreach-file=[A-Za-z0-9]{16,64}(?:#.*)?$/
 // 浏览器收到新地址后马上就会来取
 const KEEP_MS = 30000
@@ -52,10 +53,10 @@ export class PreparedFiles {
     return this.entries.length
   }
 
-  // 返回一次性地址，保留原来的查询参数
-  add(url: string, file: PreparedFile): string {
+  // 返回一次性地址，保留原来的查询参数。isFixed：地址每次都相同（见 Injection.ets 的 moduleWrapper），放进几份就能取几次
+  add(url: string, file: PreparedFile, isFixed: boolean = false): string {
     const base = withoutHash(url)
-    const address = base + (base.indexOf('?') < 0 ? '?' : '&') + FILE_KEY + '=' + this.random()
+    const address = base + (base.indexOf('?') < 0 ? '?' : '&') + FILE_KEY + '=' + (isFixed ? FIXED_NUMBER : this.random())
     const entry: Entry = {
       address: address, file: file, cancel: this.later((): void => this.drop([entry]), KEEP_MS)
     }

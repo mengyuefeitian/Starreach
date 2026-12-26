@@ -7,7 +7,7 @@ import { taskpool, util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
 import { i18n } from '@kit.LocalizationKit';
 import { BRIDGE_METHODS, EXTENSION_BRIDGE, Session, Sessions } from './Bridge';
-import { buildInjection, modulePrologue } from './Injection';
+import { buildInjection } from './Injection';
 import { matchesPattern } from './MatchPattern';
 import { TabInfo } from './Messaging';
 import { TabsWork } from './NativeHandlers';
@@ -156,7 +156,7 @@ export class TabViews implements TabsWork {
     const view = this.views.find((item: TabView): boolean => item.webId === session.webId);
     const known = this.packages.find((item: PagePackage): boolean => item.id === session.extensionId);
     return view === undefined || known === undefined || known.modules.indexOf(path) < 0 ? '' :
-      view.modules.issue(session.extensionId, path, modulePrologue(session.moduleName, session.modulePassword), session.url);
+      view.modules.issue(session.extensionId, path, session.url);
   }
 
   // 扩展已删除，或文件已替换

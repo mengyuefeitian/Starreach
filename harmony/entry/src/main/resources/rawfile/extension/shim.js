@@ -35,6 +35,9 @@
   const sliceText = String.prototype.slice, findText = String.prototype.indexOf
   const output = console, logError = console.error
   const listen = W.addEventListener, unlisten = W.removeEventListener
+  const ArrayBuffer0 = ArrayBuffer, BYTES_PER_CHARACTER = 2
+  // 与 Resources.ets 的 MAX_UNUSED_MODULES 相同
+  const MAX_ISSUED = 256
   const fetch0 = W.fetch, startTimer = W.setTimeout, bodyOf = describe(W.Response.prototype, 'body').get
   const readerOf = W.ReadableStream.prototype.getReader, readNext = W.ReadableStreamDefaultReader.prototype.read
 
@@ -82,7 +85,6 @@
 
   // ---- 会话 ----
   let token = ''
-  let moduleName = '', modulePassword = ''
 
   const handshake = () => {
     const text = apply(openNative, bridge, [key])
@@ -91,8 +93,6 @@
     const head = parse(slice(text, 0, cut))
     if (head.ok !== true || typeof head.token !== 'string') return undefined
     token = head.token
-    moduleName = head.moduleName
-    modulePassword = head.modulePassword
     return { __proto__: null, head, data: slice(text, cut + 1) }
   }
 
@@ -498,6 +498,42 @@
     return add(target, failing, name => refused(space, name))
   }
 
+  // ---- 一次性模块 ----
+  // 已经发出、还没有用过的地址
+  const issued = { __proto__: null }
+  const remember = address => {
+    issued[address] = true
+    const addresses = keysOf(issued)
+    if (addresses.length > MAX_ISSUED) delete issued[addresses[0]]
+  }
+  let uncounted
+  // V8 不计算脚本原文占的内存（内部每个字符 2 字节），很多个网页之后也不回收，所以让网页持有同样大的 ArrayBuffer，它会计算。
+  // 没有写过的 ArrayBuffer 不占实际内存
+  const countScript = bytes => {
+    if (!isInteger(bytes)) return
+    try { uncounted = { __proto__: null, before: uncounted, buffer: new ArrayBuffer0(bytes * BYTES_PER_CHARACTER) } } catch {}
+  }
+  // 地址后面会多出参数，见 Resources.ets 的 moduleParts 和 PreparedFiles.ets
+  const isIssued = given => {
+    if (typeof given !== 'string') return false
+    const addresses = keysOf(issued)
+    for (let i = 0; i < addresses.length; i++) {
+      const address = addresses[i]
+      if (given !== address && slice(given, 0, address.length + 1) !== address + '&') continue
+      delete issued[address]
+      return true
+    }
+    return false
+  }
+  // 三个步骤见 Injection.ets 的 moduleWrapper，只有 take 能得到 chrome
+  let isOpen = false
+  const useModule = (step, value) => {
+    const allowed = step === 'take' && isOpen
+    isOpen = step === 'open' && isIssued(value)
+    if (allowed) countScript(value)
+    return allowed
+  }
+
   // ---- runtime ----
   const own = target => target === undefined || target === null || target === ID
   const runtime = {
@@ -508,7 +544,10 @@
       // 网页里 import() 的模块拿不到注入闭包里的 chrome，要用一次性地址
       if (modules[name] === true && token !== '') {
         const address = apply(moduleUrlNative, bridge, [token, name])
-        if (typeof address === 'string' && address !== '') return address
+        if (typeof address === 'string' && address !== '') {
+          remember(address)
+          return address
+        }
       }
       return BASE + name
     },
@@ -924,16 +963,10 @@
     if (!leaving) return
     leaving = false
     leave()
-    const accessor = W[moduleName], password = modulePassword
     const again = handshake()
     failCalls()
     if (again === undefined) return
     connectBell(again.head.bell)
-    // 注入脚本只装了第一次握手的取用函数，新的名字转给它
-    const name = moduleName, expected = modulePassword
-    if (typeof accessor === 'function') {
-      define(W, name, { __proto__: null, value: given => given === expected ? accessor(password) : undefined })
-    }
     listenAgain()
     closeLost()
   }
@@ -963,5 +996,5 @@
 
   // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
   const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }
-  return { chrome, moduleName, modulePassword, network }
+  return { chrome, moduleName: 'starreach_' + ID, useModule, network }
 })

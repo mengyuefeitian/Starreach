@@ -4,11 +4,12 @@ import { util } from '@kit.ArkTS';
 import { WebNetErrorList, webview } from '@kit.ArkWeb';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { moduleOpening, modulePrologue, moduleWrapper } from './Injection';
 import { Bell } from './Mailbox';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
 import {
-  bellNumber, contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
-  parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
+  bellNumber, contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isModulePart, isServed,
+  moduleParts, ModuleUrls, parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
 import { isPreparedAddress, PreparedFile, PreparedFiles } from './PreparedFiles';
 import { canRun } from './Registry';
@@ -208,9 +209,15 @@ async function sendFile(file: fileIo.File, handler: webview.WebResourceHandler):
 }
 
 // 整个文件只占一份内存，页面脚本约 5 MB
-async function contentAfter(text: string, file: fileIo.File): Promise<ArrayBuffer> {
-  const start = new util.TextEncoder().encodeInto(text);
-  const content = new Uint8Array(start.length + (await fileIo.stat(file.fd)).size);
+async function moduleContent(url: ExtensionUrl, file: fileIo.File): Promise<ArrayBuffer> {
+  if (url.part !== 'body') {
+    const parts = moduleParts(url);
+    const text = url.part === 'open' ? moduleOpening(url.id) : moduleWrapper(url.id, parts.opening, parts.body);
+    return new util.TextEncoder().encodeInto(text).slice().buffer as ArrayBuffer;
+  }
+  const size = (await fileIo.stat(file.fd)).size;
+  const start = new util.TextEncoder().encodeInto(modulePrologue(url.id, size));
+  const content = new Uint8Array(start.length + size);
   content.set(start);
   const chunk = new ArrayBuffer(READ_BYTES);
   let at = start.length;
@@ -243,8 +250,8 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
     return;
   }
   // consume 是同步的，两个同时到达的请求只有一个能取到
-  const prologue = url.token === '' ? '' : serving.modules.consume(url);
-  if (prologue === undefined) {
+  const isModule = isModulePart(url);
+  if (isModule && !serving.modules.consume(url)) {
     refuse(handler, FORBIDDEN);
     return;
   }
@@ -272,9 +279,9 @@ async function serve(address: string, url: ExtensionUrl, request: ResourceReques
     }
     const prepared: PreparedFile = {
       location: folder + '/' + url.path, path: url.path, csp: csp, toPage: access === 'page',
-      content: prologue === '' ? undefined : await contentAfter(prologue, file)
+      content: isModule ? await moduleContent(url, file) : undefined
     };
-    moveTo(serving.prepared.add(address, prepared), prepared.toPage, handler);
+    moveTo(serving.prepared.add(address, prepared, url.part === 'body'), prepared.toPage, handler);
   } finally {
     await fileIo.close(file);
   }
@@ -384,7 +391,7 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
     return;
   }
   const asked: ResourceRequest = {
-    frameUrl: frameUrl === '' && kind === 'script' && url.token !== '' ? serving.modules.pageOf(url) : frameUrl,
+    frameUrl: frameUrl === '' && kind === 'script' && isModulePart(url) ? serving.modules.pageOf(url) : frameUrl,
     kind: kind,
     expected: expected,
     opening: serving.id === undefined ? '' : serving.pages.opening,

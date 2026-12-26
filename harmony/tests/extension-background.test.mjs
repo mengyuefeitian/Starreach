@@ -808,7 +808,7 @@ async function serving(id) {
   }
   const state = { manifest: '{}', bells: [], accepts: true, stopped: [], missing: false }
   const scheme = platform('SchemePlatform', {
-    './Resources': pure, './Registry': registry, './Mailbox': {}, './PreparedFiles': prepared, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
+    './Resources': pure, './Registry': registry, './Mailbox': {}, './PreparedFiles': prepared, './Injection': await loadFile('Injection'), '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
     './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
     '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: bytes => new TextDecoder().decode(bytes) }) },
       TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
@@ -995,7 +995,7 @@ test('the web view reports when its page is shown', async () => {
 test('generated files are given only to the extension they were made for', async () => {
   const { hostedFile } = await loadFile('Resources')
   const files = new Map([['_starreach/shim.js', 'KEY']])
-  const url = id => ({ id, path: '_starreach/shim.js', token: '' })
+  const url = id => ({ id, path: '_starreach/shim.js', token: '', part: '' })
   assert.equal(hostedFile(url(A), 'extension', A, files), 'KEY')
   assert.equal(hostedFile(url(B), 'extension', A, files), undefined)
   assert.equal(hostedFile(url(A), 'page', A, files), undefined)
@@ -1448,14 +1448,24 @@ test('extensions see, open and follow tabs within their permissions', async () =
 })
 
 test('a module asked for before the browser knows the page is judged by the page that got its address', async () => {
-  const { ask, state } = await serving(undefined)
+  const { ask, first, second, state } = await serving(undefined)
   state.manifest = JSON.stringify(PAGE_MANIFEST)
-  const url = served.scheme.modules.issue(A, 'm.js', 'PROLOGUE', PAGE)
+  const url = served.scheme.modules.issue(A, 'm.js', PAGE)
   assert.equal((await ask(url, { type: 13 })).status, 403)
   const got = await ask(url, { site: 'cross-site' })
   assert.equal(got.status, 200)
-  assert.equal(got.text, `PROLOGUEFILE /f/extensions/${A}/m.js`)
   assert.equal((await ask(url, { site: 'cross-site' })).status, 403)
+  // 一次性地址只是很短的一段，它依次加载开门的一段和正文
+  const [opening, body] = [...got.text.matchAll(/import[^"]*"([^"]+)"/g)].map(found => found[1])
+  assert.equal(opening, url + '&starreach-part=open')
+  assert.equal((await ask(opening, { site: 'cross-site' })).text, `starreach_${A}("open",import.meta.url);`)
+  const moved = await first(body, { site: 'cross-site' })
+  const file = `FILE /f/extensions/${A}/m.js`
+  assert.equal(second(moved.headers.location).text, `const {chrome,globalThis,window,self}=starreach_${A}("take",${file.length});${file}`)
+  for (const used of [opening, body]) assert.equal((await ask(used, { site: 'cross-site' })).status, 403)
+  // 下一次加载，正文最终的地址不变
+  await ask(served.scheme.modules.issue(A, 'm.js', PAGE), { site: 'cross-site' })
+  assert.equal((await first(body, { site: 'cross-site' })).headers.location, moved.headers.location)
   assert.equal((await ask(at('m.js'), { site: 'cross-site' })).status, 403)
 })
 

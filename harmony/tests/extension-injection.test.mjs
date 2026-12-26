@@ -8,19 +8,20 @@ const loadFile = async name => import('data:text/javascript,' + encodeURICompone
   readFileSync(new URL(`../entry/src/main/ets/model/extensions/${name}.ets`, import.meta.url), 'utf8'))))
 
 const KEY = 'k3yK3yk3yK3yk3yK3y99'
-const NAME = 'sr_n4me'
-const PASSWORD = 'p4ssP4ssp4ssP4ss'
+const ID = 'abcdefghijklmnop'.repeat(2)
+const NAME = 'starreach_' + ID
 const SHIM = `(function (key) {
   'use strict'
   boots.push(key)
-  return { chrome: { runtime: { id: 'ext' } }, moduleName: '${NAME}', modulePassword: '${PASSWORD}' }
+  return { chrome: { runtime: { id: 'ext' } }, moduleName: '${NAME}',
+    useModule: (step, value) => { opened.push([step, value]); return step === 'take' } }
 })`
 
 // 网页自己的环境：原生函数检查 this，与浏览器一样
 const PAGE = `
   var window = globalThis, self = globalThis, frames = globalThis
   var top = isTop ? globalThis : { outer: true }, parent = top
-  var boots = [], seen = [], errors = [], listeners = [], timers = [], order = []
+  var boots = [], opened = [], seen = [], errors = [], listeners = [], timers = [], order = []
   var console = { error(...a) { errors.push(String(a[a.length - 1] && a[a.length - 1].message)) } }
   // 不用网页可能改写的方法，免得和被测代码混在一起
   var native = f => ({ m(a, b, c) { if (this !== globalThis) throw new TypeError('Illegal invocation'); return f(a, b, c) } }).m
@@ -296,20 +297,45 @@ test('without a handshake only MAIN scripts run', async () => {
   }
 })
 
-test('modules get the extension objects only with the password', async () => {
+test('modules get the extension objects only when the shim allows it', async () => {
   const { modulePrologue } = await loadFile('Injection')
   const page = await inject([isolated('window.mine = 1')])
-  const prologue = modulePrologue(NAME, PASSWORD)
+  const prologue = modulePrologue(ID, 5000)
   assert.equal(prologue.includes('\n'), false)
   assert.equal(page.run(`(() => { ${prologue} return chrome.runtime.id + window.mine + (window === self && self === globalThis) })()`), 'ext1true')
+  assert.deepEqual(list(page.run('opened')), [['take', 5000]])
   assert.equal(page.run(`${NAME}('x')`), undefined)
   assert.equal(page.run(`${NAME}()`), undefined)
   assert.deepEqual(list(page.run(`(({ writable, enumerable, configurable }) => [writable, enumerable, configurable])(Object.getOwnPropertyDescriptor(window, '${NAME}'))`)),
     [false, false, false])
-  assert.equal(page.run(`String(${NAME})`).includes(PASSWORD), false)
-  for (const [name, password] of [['a b', PASSWORD], [NAME, 'x"y'], ['', PASSWORD], [NAME, ''], ['1a', PASSWORD]]) {
-    assert.equal(modulePrologue(name, password), '')
+  for (const [id, bytes] of [['a b', 1], ['', 1], ['x'.repeat(32), 1], [ID, -1], [ID, 1.5], [ID, NaN]]) {
+    assert.equal(modulePrologue(id, bytes), '')
   }
+})
+
+// 内容每次不同时，V8 的编译缓存会留下每个网页的整份脚本
+test('the line added to a module is the same for every page', async () => {
+  const { modulePrologue } = await loadFile('Injection')
+  assert.equal(modulePrologue(ID, 4943344), `const {chrome,globalThis,window,self}=${NAME}("take",4943344);`)
+})
+
+// 用真正的模块执行一遍：先开门，再执行正文，最后关门，导出原样转出
+test('the one-time module opens the way for the file right before it runs', async () => {
+  const { modulePrologue, moduleOpening, moduleWrapper } = await loadFile('Injection')
+  const steps = []
+  globalThis.log = text => steps.push(text)
+  globalThis[NAME] = (step, value) => { steps.push([step, value]); return step === 'take' ? { chrome: 'mine', globalThis: 1, window: 1, self: 1 } : undefined }
+  const module = text => 'data:text/javascript,' + encodeURIComponent(text)
+  const opening = module(moduleOpening(ID))
+  const load = async body => ({ ...await import(module(moduleWrapper(ID, opening, module(modulePrologue(ID, 7) + body)))) })
+  const one = await load('log(chrome); export const a = 1; export default 2')
+  assert.deepEqual(steps, [['open', opening], ['take', 7], 'mine', ['close', undefined]])
+  assert.deepEqual(one, { a: 1, default: 2 })
+  assert.deepEqual(await load('export const b = 1'), { b: 1, default: undefined })
+  delete globalThis.log
+  delete globalThis[NAME]
+  assert.equal(moduleOpening('x'), '')
+  assert.equal(moduleWrapper('x', 'a', 'b'), '')
 })
 
 test('a taken accessor name stops the isolated scripts', async () => {
@@ -353,7 +379,7 @@ test('call stacks and callers do not reach the wrapper', async () => {
   await inject([isolated('(function inner() { holder.probe() })()')], page)
   const seen = page.run('seen').join()
   assert.match(seen, /inner/)
-  assert.equal(seen.includes(KEY) || seen.includes(PASSWORD), false)
+  assert.equal(seen.includes(KEY), false)
 })
 
 test('a file cannot close the wrapper to run on pages it did not declare', async () => {

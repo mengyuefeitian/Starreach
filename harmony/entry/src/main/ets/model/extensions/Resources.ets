@@ -1,12 +1,16 @@
 // 扩展地址的解析和访问判断。地址、来源和 manifest 都不可信：看不懂的一律拒绝，不抛异常。
 import type { InstalledExtension } from './Registry'
 
+export type ModulePart = '' | 'open' | 'body'
+
 export interface ExtensionUrl {
   id: string
   // 解码后的包内路径
   path: string
   // 一次性模块地址的随机数，普通地址为空
   token: string
+  // 模块的哪一段，见 ModuleUrls
+  part: ModulePart
 }
 
 // 主页面跳转、子框架跳转、脚本（含 import()）、其他普通请求
@@ -37,12 +41,13 @@ interface ModuleGrant {
   id: string
   path: string
   token: string
-  prologue: string
+  part: ModulePart
   pageUrl: string
 }
 
 export const EXTENSION_SCHEME = 'starreach-extension'
 const MODULE_KEY = 'starreach-module'
+const PART_KEY = 'starreach-part'
 // 门铃，见 Bridge.ets
 const WAIT_FOLDER = '_starreach/wait/'
 const BELL_NUMBER = /^[A-Za-z0-9]{16,64}$/
@@ -88,10 +93,26 @@ function isPackagePath(path: string): boolean {
     path.split('/').every((part: string): boolean => part !== '' && part !== '.' && part !== '..')
 }
 
+function marksOf(query: string, key: string): string[] {
+  return query.split('&').filter((part: string): boolean => part === key || part.startsWith(key + '='))
+}
+
+// 开门的一段要有随机数，正文不能有；写错或重复时返回 undefined
+function modulePart(query: string, token: string): ModulePart | undefined {
+  const marks = marksOf(query, PART_KEY)
+  if (marks.length === 0) {
+    return ''
+  }
+  const part = marks[0].substring(PART_KEY.length + 1)
+  if (marks.length > 1) {
+    return undefined
+  }
+  return part === 'open' && token !== '' ? 'open' : part === 'body' && token === '' ? 'body' : undefined
+}
+
 // 没有模块标记时为空；标记写错或重复时返回 undefined，不能当作普通地址
 function moduleToken(query: string): string | undefined {
-  const marks = query.split('&').filter((part: string): boolean =>
-    part === MODULE_KEY || part.startsWith(MODULE_KEY + '='))
+  const marks = marksOf(query, MODULE_KEY)
   if (marks.length === 0) {
     return ''
   }
@@ -112,10 +133,11 @@ export function parseExtensionUrl(url: string): ExtensionUrl | undefined {
     return undefined
   }
   const token = moduleToken(found[3] ?? '')
-  if (!isPackagePath(path) || token === undefined) {
+  const part = token === undefined ? undefined : modulePart(found[3] ?? '', token)
+  if (!isPackagePath(path) || token === undefined || part === undefined) {
     return undefined
   }
-  const parsed: ExtensionUrl = { id: found[1], path: path, token: token }
+  const parsed: ExtensionUrl = { id: found[1], path: path, token: token, part: part }
   return parsed
 }
 
@@ -289,10 +311,15 @@ function isOpeningPage(url: ExtensionUrl, request: ResourceRequest): boolean {
   return request.opening === url.id && request.fetchSite === SAME_ORIGIN
 }
 
+// 是一次性模块的某一段，要先用 ModuleUrls.consume 核对
+export function isModulePart(url: ExtensionUrl): boolean {
+  return url.token !== '' || url.part !== ''
+}
+
 // 不检查扩展是否启用，先调用 isServed
 export function resourceAccess(url: ExtensionUrl, request: ResourceRequest, manifestJson: string): ResourceAccess {
-  // 一次性模块地址只给脚本加载，避免用 fetch 读出口令；在 consume 之前判断，不会用掉它
-  if (url.token !== '' && request.kind !== 'script') {
+  // 模块的各段只给脚本加载；在 consume 之前判断，不会用掉它
+  if (isModulePart(url) && request.kind !== 'script') {
     return ''
   }
   if (isOwnPage(url, request)) {
@@ -409,21 +436,38 @@ export class ExpectedPage {
   }
 }
 
-// 一次性模块地址：import() 加载的脚本拿不到注入闭包里的 chrome，返回文件时在最前面加上 prologue 把它取出来。
-// prologue 含口令，所以每个地址只返回一次。每个网页组件单独一个实例，随组件丢弃。
-// issue 返回可直接 import() 的地址，不是包内脚本时返回空；consume 第一次返回 prologue，之后返回 undefined（应答 403）。
-// 随机数放在查询参数里，模块内的相对 import 仍指向正常的包内路径。它不替代访问检查，网页仍只能取声明过的文件。
+export interface ModuleParts {
+  opening: string
+  body: string
+}
+
+// url 是 issue 发出的一次性地址。正文的地址里没有随机数，每次都相同
+export function moduleParts(url: ExtensionUrl): ModuleParts {
+  const address = extensionUrl(url.id, url.path)
+  const parts: ModuleParts = {
+    opening: address + '?' + MODULE_KEY + '=' + url.token + '&' + PART_KEY + '=open',
+    body: address + '?' + PART_KEY + '=body'
+  }
+  return parts
+}
+
+// 一次性模块地址：import() 加载的脚本拿不到注入闭包里的 chrome，所以分三段返回，内容和原因见 Injection.ets 的 moduleWrapper。
+// 每个网页组件单独一个实例，随组件丢弃。issue 返回可直接 import() 的地址，不是包内脚本时返回空。
+// consume 核对任意一段，对得上时返回 true，否则应答 403。取过一次性地址之后，开门的一段和正文才能各取一次。
+// 参数放在查询里，模块内的相对 import 仍指向正常的包内路径。它不替代访问检查，网页仍只能取声明过的文件。
 export class ModuleUrls {
   // 返回 16 到 64 个字母、数字或连字符，必须无法预测
   private readonly random: () => string
   private grants: ModuleGrant[] = []
+  // 一次性地址取过之后，等着取的两段。同一个网页已有正文时不会再取它，留下的由上限清理
+  private parts: ModuleGrant[] = []
 
   constructor(random: () => string) {
     this.random = random
   }
 
   // pageUrl：索取地址的框架，见 pageOf
-  issue(id: string, path: string, prologue: string, pageUrl: string = ''): string {
+  issue(id: string, path: string, pageUrl: string = ''): string {
     if (!EXTENSION_ID.test(id) || !isPackagePath(path) || contentType(path) !== 'text/javascript') {
       return ''
     }
@@ -431,26 +475,36 @@ export class ModuleUrls {
     if (address === '') {
       return ''
     }
-    const grant: ModuleGrant = { id: id, path: path, token: this.random(), prologue: prologue, pageUrl: pageUrl }
+    const grant: ModuleGrant = { id: id, path: path, token: this.random(), part: '', pageUrl: pageUrl }
     // 只取地址不加载时会越积越多，丢掉最早的
     this.grants = this.grants.concat([grant]).slice(-MAX_UNUSED_MODULES)
     return address + '?' + MODULE_KEY + '=' + grant.token
   }
 
   // 页面最早的请求可能没有框架地址（见 isOpeningPage），这时用索取一次性地址的框架代替。
-  // 随机数只有那个框架知道，对不上时返回空。不会用掉它
+  // 对不上时返回空。不会用掉它
   pageOf(url: ExtensionUrl): string {
     return this.find(url)?.pageUrl ?? ''
   }
 
-  consume(url: ExtensionUrl): string | undefined {
+  consume(url: ExtensionUrl): boolean {
     const found = this.find(url)
-    this.grants = this.grants.filter((grant: ModuleGrant): boolean => grant !== found)
-    return found?.prologue
+    if (found === undefined) {
+      return false
+    }
+    const isOther = (grant: ModuleGrant): boolean => grant !== found
+    this.grants = this.grants.filter(isOther)
+    this.parts = this.parts.filter(isOther)
+    if (found.part === '') {
+      const opening: ModuleGrant = { id: found.id, path: found.path, token: found.token, part: 'open', pageUrl: found.pageUrl }
+      const body: ModuleGrant = { id: found.id, path: found.path, token: '', part: 'body', pageUrl: found.pageUrl }
+      this.parts = this.parts.concat([opening, body]).slice(-MAX_UNUSED_MODULES)
+    }
+    return true
   }
 
   private find(url: ExtensionUrl): ModuleGrant | undefined {
-    return url.token === '' ? undefined : this.grants.find((grant: ModuleGrant): boolean =>
-      grant.token === url.token && grant.id === url.id && grant.path === url.path)
+    return !isModulePart(url) ? undefined : this.grants.concat(this.parts).find((grant: ModuleGrant): boolean =>
+      grant.part === url.part && grant.token === url.token && grant.id === url.id && grant.path === url.path)
   }
 }

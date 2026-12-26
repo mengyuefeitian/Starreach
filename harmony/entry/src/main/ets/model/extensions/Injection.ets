@@ -4,14 +4,13 @@
 // 因为系统的规则不支持路径和排除，而且一条写错就全部失效。
 //
 // 垫片（shim.js）的约定：
-// - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, modulePassword }。
+// - 内容是一个 JS 表达式，末尾不带分号，值为函数 (key) => { chrome, moduleName, useModule }。
 // - 只在至少有一个 ISOLATED 脚本要运行的框架里调用，每个框架一次，同步，早于网页脚本。此时要保存用到的原生函数。
 // - key 是本扩展在本网页组件里的握手密钥，原生侧凭它认出扩展，网页自报的扩展 ID 不可信。只用于握手，不要留在 chrome 能到达的地方。
 // - 第二个参数 kind 只有 buildPageShim 使用。
 // - 握手被拒时返回 undefined 或抛错，此框架里不运行 ISOLATED 脚本，MAIN 脚本照常。
-// - moduleName、modulePassword 由原生侧为每次握手随机生成（前者为字母、数字、下划线，不以数字开头；
-//   后者为 16 到 64 个字母、数字、下划线、连字符），
-//   并用 modulePrologue 生成一次性模块地址的开头一行，见 Resources.ets 的 ModuleUrls。
+// - moduleName 是网页全局里取用函数的名字，与 moduleAccessor 相同。useModule(step, value) 只在可以交出 chrome 时返回 true，
+//   三个步骤见本文件末尾的 modulePrologue。
 //
 // 已知限制：
 // - 某个文件有语法错误时，本扩展的页面脚本全部不运行，不影响其他扩展。网页 CSP 禁止 eval，无法逐个文件隔离。
@@ -47,8 +46,7 @@ interface Rule {
 }
 
 const SECRET = /^[A-Za-z0-9]{16,64}$/
-const NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
-const PASSWORD = /^[A-Za-z0-9_-]{16,64}$/
+const EXTENSION_ID = /^[a-p]{32}$/
 
 // 网页脚本开始运行之后才执行的代码（代理、延后的脚本）只能用这里先保存的函数和语法本身，
 // 不能调用 Array、Map、Function 原型上的方法，网页可能已经改写它们。
@@ -147,10 +145,10 @@ if (rules.some((r, i) => active[i] && r.scripted && !r.main)) {
     const made = shim(key), chrome = made && made.chrome;
     if (typeof chrome === 'object' && chrome !== null) {
       createScope(chrome);
-      const name = made.moduleName, password = made.modulePassword;
-      if (name && password) {
+      const name = made.moduleName, useModule = made.useModule;
+      if (name && useModule) {
         const pack = Object.freeze({ __proto__: null, chrome, globalThis: G, window: G, self: G });
-        if (name in W || !define(W, name, { __proto__: null, value: given => given === password ? pack : undefined }))
+        if (name in W || !define(W, name, { __proto__: null, value: (step, value) => useModule(step, value) === true ? pack : undefined }))
           throw new Error('module accessor is taken');
       }
       ready = true;
@@ -254,8 +252,28 @@ export function buildPageShim(shim: string, network: string, key: string, kind: 
     '{const made=(' + shim + '\n)("' + key + '","' + kind + '");if(made){window.chrome=made.chrome;(' + network + '\n)(made.network)}}' : ''
 }
 
-// 加在一次性模块开头的一行，交给 ModuleUrls.issue。参数不合格时返回空，此时不要发出地址
-export function modulePrologue(name: string, password: string): string {
-  return NAME.test(name) && PASSWORD.test(password) ?
-    'const {chrome,globalThis,window,self}=' + name + '("' + password + '");' : ''
+export function moduleAccessor(id: string): string {
+  return 'starreach_' + id
+}
+
+// 网页里 import() 的模块分三段，浏览器按顺序执行，中间不会插入网页的代码：
+// - moduleOpening：一次性地址，凭这个地址让取用函数放行一次（open）。
+// - 正文：modulePrologue 加文件内容，开头取走 chrome（take）。
+// - moduleWrapper：扩展 import() 得到的就是它，也是一次性地址。加载前两段，转出正文的导出，最后收回放行（close）。
+// 正文的地址和内容每次都相同：V8 的编译缓存按地址和内容认脚本，不同时每个网页都留下一整份脚本和编译结果，普通的回收清不掉。
+// 所以凭据只能放在前面很短的一段里。id 不对时返回空，此时不要发出内容。
+export function moduleWrapper(id: string, opening: string, body: string): string {
+  return EXTENSION_ID.test(id) ?
+    'import "' + opening + '";import * as m from "' + body + '";export * from "' + body + '";export default m.default;' +
+      moduleAccessor(id) + '("close");' : ''
+}
+
+export function moduleOpening(id: string): string {
+  return EXTENSION_ID.test(id) ? moduleAccessor(id) + '("open",import.meta.url);' : ''
+}
+
+// bytes 是文件大小
+export function modulePrologue(id: string, bytes: number): string {
+  return EXTENSION_ID.test(id) && Number.isSafeInteger(bytes) && bytes >= 0 ?
+    'const {chrome,globalThis,window,self}=' + moduleAccessor(id) + '("take",' + bytes + ');' : ''
 }

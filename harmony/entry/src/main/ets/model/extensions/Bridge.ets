@@ -29,7 +29,7 @@
 //
 // 传输格式。应答是一段文本：第一行为 JSON，换行之后全部是数据，数据不再转义：
 //   （垫片见 rawfile/extension/shim.js，startData 的内容见 ShimData.ets，其余方法的参数见 NativeHandlers.ets）
-//   open       {"ok":true,"token","bell","caller","extensionId","documentId","moduleName","modulePassword"}\n<startData 的内容>
+//   open       {"ok":true,"token","bell","caller","extensionId","documentId"}\n<startData 的内容>
 //              失败为空字符串
 //   call       马上返回这次调用的编号（正整数的文本），会话无效时为空字符串。结果之后用 take 取
 //   take       {"more","reset","items":[编号,长度,长度, …]}\n<依次是每一项的两段文本>，会话无效时为空字符串
@@ -114,8 +114,6 @@ export interface Session {
   frameId: number
   // 会告诉其他框架，与令牌无关
   documentId: string
-  moduleName: string
-  modulePassword: string
 }
 
 export interface TabTarget {
@@ -131,7 +129,7 @@ export interface BridgeWork {
   reset: (token: string) => void
   // 握手时一并交给垫片的数据（manifest、语言文件等），供同步接口使用
   startData: (id: string) => string
-  // 一次性模块地址：ModuleUrls.issue(extensionId, path, modulePrologue(moduleName, modulePassword))
+  // 一次性模块地址：ModuleUrls.issue(extensionId, path, session.url)
   moduleUrl: (session: Session, path: string) => string
   // 方法已通过 allowed，参数内容还没有检查。storage 的 session 区域只给 caller 为 extension 的会话
   handle: (session: Session, method: string, args: Args, data: string) => Promise<Outcome>
@@ -169,8 +167,6 @@ interface OpenedHead {
   caller: Caller
   extensionId: string
   documentId: string
-  moduleName: string
-  modulePassword: string
 }
 
 interface OutcomeHead {
@@ -425,8 +421,7 @@ export class Sessions {
     const session: Session = {
       token: this.random(), webId: webId, tabId: web.tabId, incognito: web.incognito,
       extensionId: grant.extensionId, caller: caller,
-      origin: origin, url: frameUrl, frameId: this.frameNumber(web, grant, frameUrl), documentId: this.random(),
-      moduleName: 'm' + this.random(), modulePassword: this.random()
+      origin: origin, url: frameUrl, frameId: this.frameNumber(web, grant, frameUrl), documentId: this.random()
     }
     this.sessions = this.sessions.concat([session])
     return session
@@ -545,7 +540,7 @@ export class Bridge {
       this.mailboxes.set(session.token, mailbox)
       const head: OpenedHead = {
         ok: true, token: session.token, bell: mailbox.number, caller: session.caller, extensionId: session.extensionId,
-        documentId: session.documentId, moduleName: session.moduleName, modulePassword: session.modulePassword
+        documentId: session.documentId
       }
       const text = JSON.stringify(head) + '\n' + this.work.startData(session.extensionId)
       this.join(session)

@@ -60,3 +60,13 @@ test('only addresses with a number are looked at', async () => {
     assert.equal(isPreparedAddress(other), false, other)
   }
 })
+
+test('files with a fixed address are handed out one for each request', async () => {
+  const { PreparedFiles } = await load()
+  const files = new PreparedFiles(() => 'r'.repeat(20), () => () => {})
+  const file = name => ({ location: name, path: 'm.js', csp: '', toPage: true })
+  const url = 'starreach-extension://' + 'a'.repeat(32) + '/m.js?starreach-part=body'
+  const one = files.add(url, file('1'), true)
+  assert.equal(files.add(url, file('2'), true), one)
+  assert.deepEqual([files.take(one).location, files.take(one).location, files.take(one)], ['1', '2', undefined])
+})
