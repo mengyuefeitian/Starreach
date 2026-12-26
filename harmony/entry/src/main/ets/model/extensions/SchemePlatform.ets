@@ -10,17 +10,32 @@ import {
   bellNumber, contentType, ExpectedPage, EXTENSION_SCHEME, extensionPageCsp, hostedFile, ExtensionUrl, isServed, ModuleUrls,
   parseExtensionUrl, requestKind, resourceAccess, ResourceRequest
 } from './Resources';
+import { isPreparedAddress, PreparedFile, PreparedFiles } from './PreparedFiles';
 import { canRun } from './Registry';
 import { sharedExtensions } from './SharedQueuePlatform';
 
 // 与安装时读取 manifest.json 的上限一致
 const MAX_MANIFEST_BYTES = 1024 * 1024;
+const OK = 200;
+const REDIRECT = 307;
 const FORBIDDEN = 403;
 const NOT_FOUND = 404;
 const WRONG_METHOD = 405;
 const HANDLER_INVALID = 17100021;
 // 只发一个字节时网页收不到，见设计文档 4.3.1
 const RING_BYTES = 16;
+const READ_BYTES = 256 * 1024;
+const UTF8 = 'utf-8';
+// 停用、删除和一次性地址都要立即生效，全部不缓存
+const COMMON_HEADERS: Header[] = [
+  { headerKey: 'Cache-Control', headerValue: 'no-store' },
+  { headerKey: 'X-Content-Type-Options', headerValue: 'nosniff' }
+];
+// 网页跨域 import()、fetch 需要
+const PAGE_HEADERS: Header[] = [
+  { headerKey: 'Access-Control-Allow-Origin', headerValue: '*' },
+  { headerKey: 'Cross-Origin-Resource-Policy', headerValue: 'cross-origin' }
+];
 
 // 平台没有写明会保留处理器，由这里引用着，与 controller 同时释放
 const attached: WeakMap<webview.WebviewController, webview.WebSchemeHandler> = new WeakMap();
@@ -38,6 +53,8 @@ export interface ExtensionServing {
   pages: ExpectedPage;
   // 每个网页组件单独一个，用 createModuleUrls 创建
   modules: ModuleUrls;
+  // 每个网页组件单独一个，用 createPreparedFiles 创建。组件的 onInterceptRequest 要调用 preparedResponse
+  prepared: PreparedFiles;
   // 这个网页组件属于哪个扩展，有 files 时必填
   id?: string;
   // 只在这个网页组件里提供的文件：包内路径 → 内容，优先于包内文件。可能含密钥，只应答 id 自己的页面
@@ -71,16 +88,26 @@ export function createModuleUrls(): ModuleUrls {
   return new ModuleUrls((): string => util.generateRandomUUID(false));
 }
 
+export function createPreparedFiles(): PreparedFiles {
+  return new PreparedFiles((): string => util.generateRandomUUID(false).replace(/-/g, ''),
+    (run: () => void, ms: number): () => void => {
+      const timer = setTimeout(run, ms);
+      return (): void => clearTimeout(timer);
+    });
+}
+
+function reason(status: number): string {
+  return status === OK ? 'OK' : status === REDIRECT ? 'Temporary Redirect' : 'Refused';
+}
+
 function answer(status: number, mimeType: string): webview.WebSchemeHandlerResponse {
   const response = new webview.WebSchemeHandlerResponse();
   // 不设 NET_OK 请求会失败；也不要调用 setUrl（真机验证过的组合）
   response.setNetErrorCode(WebNetErrorList.NET_OK);
   response.setStatus(status);
-  response.setStatusText(status === 200 ? 'OK' : 'Refused');
+  response.setStatusText(reason(status));
   response.setMimeType(mimeType);
-  // 停用、删除和一次性地址都要立即生效，全部不缓存
-  response.setHeaderByName('Cache-Control', 'no-store', true);
-  response.setHeaderByName('X-Content-Type-Options', 'nosniff', true);
+  setHeaders(response, COMMON_HEADERS);
   return response;
 }
 
@@ -89,25 +116,31 @@ function refuse(handler: webview.WebResourceHandler, status: number): void {
   handler.didFinish();
 }
 
-// 网页跨域 import()、fetch 需要
-function allowPages(response: webview.WebSchemeHandlerResponse): void {
-  response.setHeaderByName('Access-Control-Allow-Origin', '*', true);
-  response.setHeaderByName('Cross-Origin-Resource-Policy', 'cross-origin', true);
+function setHeaders(response: webview.WebSchemeHandlerResponse, headers: Header[]): void {
+  headers.forEach((header: Header): void => response.setHeaderByName(header.headerKey, header.headerValue, true));
 }
 
-function accept(manifest: string, path: string, toPage: boolean): webview.WebSchemeHandlerResponse {
+function isText(mimeType: string): boolean {
+  return mimeType.startsWith('text/') || mimeType === 'application/json' || mimeType === 'image/svg+xml';
+}
+
+function fileHeaders(path: string, csp: string, toPage: boolean): Header[] {
   const mimeType = contentType(path);
-  const response = answer(200, mimeType);
-  const isText = mimeType.startsWith('text/') || mimeType === 'application/json' || mimeType === 'image/svg+xml';
-  if (isText) {
-    response.setEncoding('utf-8');
+  const headers: Header[] = [
+    { headerKey: 'Content-Type', headerValue: isText(mimeType) ? mimeType + '; charset=utf-8' : mimeType },
+    // 与 Chrome 一样每个文件都带：HTML、SVG 和 Worker 脚本都会用到
+    { headerKey: 'Content-Security-Policy', headerValue: csp }
+  ];
+  return toPage ? headers.concat(PAGE_HEADERS) : headers;
+}
+
+function accept(path: string, csp: string, toPage: boolean): webview.WebSchemeHandlerResponse {
+  const mimeType = contentType(path);
+  const response = answer(OK, mimeType);
+  if (isText(mimeType)) {
+    response.setEncoding(UTF8);
   }
-  response.setHeaderByName('Content-Type', isText ? mimeType + '; charset=utf-8' : mimeType, true);
-  // 与 Chrome 一样每个文件都带：HTML、SVG 和 Worker 脚本都会用到
-  response.setHeaderByName('Content-Security-Policy', extensionPageCsp(manifest), true);
-  if (toPage) {
-    allowPages(response);
-  }
+  setHeaders(response, fileHeaders(path, csp, toPage));
   return response;
 }
 
@@ -174,7 +207,25 @@ async function sendFile(file: fileIo.File, handler: webview.WebResourceHandler):
   }
 }
 
-async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boolean, serving: ExtensionServing,
+// 整个文件只占一份内存，页面脚本约 5 MB
+async function contentAfter(text: string, file: fileIo.File): Promise<ArrayBuffer> {
+  const start = new util.TextEncoder().encodeInto(text);
+  const content = new Uint8Array(start.length + (await fileIo.stat(file.fd)).size);
+  content.set(start);
+  const chunk = new ArrayBuffer(READ_BYTES);
+  let at = start.length;
+  while (at < content.length) {
+    const count = await fileIo.read(file.fd, chunk);
+    if (count <= 0) {
+      throw new Error('The file could not be read');
+    }
+    content.set(new Uint8Array(chunk, 0, Math.min(count, content.length - at)), at);
+    at += count;
+  }
+  return content.buffer as ArrayBuffer;
+}
+
+async function serve(address: string, url: ExtensionUrl, request: ResourceRequest, incognito: boolean, serving: ExtensionServing,
   handler: webview.WebResourceHandler): Promise<void> {
   const shared = sharedExtensions(serving.context);
   // 恢复完成之前，安装目录可能是更新到一半的
@@ -197,9 +248,10 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
     refuse(handler, FORBIDDEN);
     return;
   }
+  const csp = extensionPageCsp(manifest);
   const builtIn = hostedFile(url, access, serving.id, serving.files);
   if (builtIn !== undefined) {
-    handler.didReceiveResponse(accept(manifest, url.path, false));
+    handler.didReceiveResponse(accept(url.path, csp, false));
     sendText(builtIn, handler);
     handler.didFinish();
     return;
@@ -210,13 +262,63 @@ async function serve(url: ExtensionUrl, request: ResourceRequest, incognito: boo
     return;
   }
   try {
-    handler.didReceiveResponse(accept(manifest, url.path, access === 'page'));
-    sendText(request.expected ? serving.preface ?? '' : prologue, handler);
-    await sendFile(file, handler);
-    handler.didFinish();
+    // 网页的地址不能变，所以只有 HTML 仍由这里发送，通常只有几 KB
+    if (request.kind === 'main' || request.kind === 'sub') {
+      handler.didReceiveResponse(accept(url.path, csp, access === 'page'));
+      sendText(request.expected ? serving.preface ?? '' : '', handler);
+      await sendFile(file, handler);
+      handler.didFinish();
+      return;
+    }
+    const prepared: PreparedFile = {
+      location: folder + '/' + url.path, path: url.path, csp: csp, toPage: access === 'page',
+      content: prologue === '' ? undefined : await contentAfter(prologue, file)
+    };
+    moveTo(serving.prepared.add(address, prepared), prepared.toPage, handler);
   } finally {
     await fileIo.close(file);
   }
+}
+
+function moveTo(address: string, toPage: boolean, handler: webview.WebResourceHandler): void {
+  const response = answer(REDIRECT, 'text/plain');
+  response.setHeaderByName('Location', address, true);
+  if (toPage) {
+    setHeaders(response, PAGE_HEADERS);
+  }
+  handler.didReceiveResponse(response);
+  handler.didFinish();
+}
+
+function interceptAnswer(status: number, mimeType: string, headers: Header[], data: number | ArrayBuffer): WebResourceResponse {
+  const response = new WebResourceResponse();
+  response.setResponseCode(status);
+  response.setReasonMessage(reason(status));
+  response.setResponseMimeType(mimeType);
+  response.setResponseEncoding(UTF8);
+  response.setResponseHeader(COMMON_HEADERS.concat(headers));
+  response.setResponseData(data);
+  response.setResponseIsReady(true);
+  return response;
+}
+
+// 在 onInterceptRequest 里调用，它先于 WebSchemeHandler。不是一次性地址时返回 null，请求照常进行
+export function preparedResponse(files: PreparedFiles, address: string): WebResourceResponse | null {
+  if (!isPreparedAddress(address)) {
+    return null;
+  }
+  const file = files.take(address);
+  if (file === undefined) {
+    return interceptAnswer(FORBIDDEN, 'text/plain', [], new ArrayBuffer(0));
+  }
+  let data: number | ArrayBuffer;
+  try {
+    // 文件由系统读完后关闭；File 对象被回收时不会再关一次，两点都在模拟器上确认过
+    data = file.content ?? fileIo.openSync(file.location, fileIo.OpenMode.READ_ONLY | fileIo.OpenMode.NOFOLLOW).fd;
+  } catch {
+    return interceptAnswer(NOT_FOUND, 'text/plain', [], new ArrayBuffer(0));
+  }
+  return interceptAnswer(OK, contentType(file.path), fileHeaders(file.path, file.csp, file.toPage), data);
 }
 
 function fail(handler: webview.WebResourceHandler, error: Error): void {
@@ -236,8 +338,8 @@ function fail(handler: webview.WebResourceHandler, error: Error): void {
 function bellOf(handler: webview.WebResourceHandler): Bell {
   const bell: Bell = {
     open: (): void => {
-      const response = answer(200, 'application/octet-stream');
-      allowPages(response);
+      const response = answer(OK, 'application/octet-stream');
+      setHeaders(response, PAGE_HEADERS);
       handler.didReceiveResponse(response);
     },
     ring: (): void => handler.didReceiveResponseBody(new ArrayBuffer(RING_BYTES)),
@@ -263,6 +365,11 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
     refuse(handler, FORBIDDEN);
     return;
   }
+  if (isPreparedAddress(address)) {
+    // 有效的已经在 preparedResponse 里应答
+    refuse(handler, FORBIDDEN);
+    return;
+  }
   if (request.getRequestMethod().toUpperCase() !== 'GET') {
     refuse(handler, WRONG_METHOD);
     return;
@@ -283,7 +390,7 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
     opening: serving.id === undefined ? '' : serving.pages.opening,
     fetchSite: fetchSite(request)
   };
-  serve(url, asked, incognito, serving, handler).catch((error: Error): void => fail(handler, error));
+  serve(address, url, asked, incognito, serving, handler).catch((error: Error): void => fail(handler, error));
 }
 
 // 要在 onControllerAttached 里、加载网页之前调用。

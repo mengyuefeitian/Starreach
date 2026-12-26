@@ -20,7 +20,10 @@ import { Router, TabInfo } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
-import { Bells, createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
+import { PreparedFiles } from './PreparedFiles';
+import {
+  Bells, createModuleUrls, createPreparedFiles, preparedResponse, readManifestText, readPackaged, serveExtension
+} from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
 import { localeFolders, startData } from './ShimData';
 import { canRun, InstalledExtension } from './Registry';
@@ -112,6 +115,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readonly storage: preferences.Preferences | undefined;
   private readonly controllers: Map<string, webview.WebviewController> = new Map();
   private readonly expected: Map<string, ExpectedPage> = new Map();
+  private readonly prepared: Map<string, PreparedFiles> = new Map();
   // 每次启动后台时重新读取，握手时直接使用
   private readonly startTexts: Map<string, string> = new Map();
   private readonly builtIn: Map<string, string> = new Map();
@@ -157,6 +161,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       show: (pages: HostedPage[], control: string): void => this.show(pages, control),
       closeWeb: (webId: string): void => {
         this.controllers.delete(webId);
+        this.prepared.delete(webId);
         this.expected.get(webId)?.cancel();
         this.expected.delete(webId);
         this.sessions.closeWeb(webId);
@@ -336,8 +341,11 @@ export class ExtensionRuntime implements ExtensionWatcher {
       controller.registerJavaScriptProxy(new PageBridge(this.bridge, page.webId, controller), EXTENSION_BRIDGE,
         BRIDGE_METHODS);
       const expected = new ExpectedPage();
+      const prepared = createPreparedFiles();
+      this.prepared.set(page.webId, prepared);
       serveExtension(controller, {
-        context: this.context, bells: this.bells(page.webId), pages: expected, modules: createModuleUrls(), id: page.id, files: page.files, preface: page.preface
+        context: this.context, bells: this.bells(page.webId), pages: expected, modules: createModuleUrls(), prepared: prepared,
+        id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);
       this.expected.set(page.webId, expected);
@@ -363,6 +371,12 @@ export class ExtensionRuntime implements ExtensionWatcher {
     if (webId === this.control) {
       this.controllers.set(webId, controller);
     }
+  }
+
+  // 每个请求都会问，返回 null 时照常进行
+  intercept(webId: string, address: string): WebResourceResponse | null {
+    const prepared = this.prepared.get(webId);
+    return prepared === undefined ? null : preparedResponse(prepared, address);
   }
 
   // 主页面已显示，之后的请求都带有页面地址

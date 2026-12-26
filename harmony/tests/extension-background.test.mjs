@@ -627,11 +627,16 @@ test('the control view exists only while a background is shown', async () => {
 const cache = {}
 // 交给资源服务的设置
 const served = []
+// ArkUI 的 WebResourceResponse
+class FakeResponse {
+  setResponseCode(code) { this.code = code } setReasonMessage() {} setResponseMimeType(type) { this.mimeType = type }
+  setResponseEncoding() {} setResponseHeader(headers) { this.headers = headers } setResponseData(data) { this.data = data } setResponseIsReady() {}
+}
 function platform(name, deps) {
   const code = stripTypeScriptTypes(source('model/extensions/' + name)).replace(/^@Concurrent$/gm, '')
     .replace(/^import \{([^}]*)\} from '([^']+)';?$/gm, (all, names, from) => `const {${names}} = deps[${JSON.stringify(from)}];`)
   const names = [...code.matchAll(/^export (?:async )?(?:class|function|const) (\w+)/gm)].map(found => found[1])
-  return new Function('deps', 'setTimeout', code.replace(/^export /gm, '') + `\nreturn { ${names.join(', ')} }`)(deps, (run, ms) => setTimeout(run, ms).unref())
+  return new Function('deps', 'setTimeout', 'WebResourceResponse', code.replace(/^export /gm, '') + `\nreturn { ${names.join(', ')} }`)(deps, (run, ms) => setTimeout(run, ms).unref(), FakeResponse)
 }
 
 // 已安装扩展的文件：绝对路径 → 内容。目录由文件路径得出
@@ -656,7 +661,7 @@ const packaged = (id = A, manifest = PAGE_MANIFEST) => ({
 
 async function app(list = [item()], files = {}) {
   const pure = {}
-  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
+  for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Resources',
     'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
@@ -674,7 +679,7 @@ async function app(list = [item()], files = {}) {
   const manifest = JSON.stringify({ manifest_version: 3, name: 'x', version: '1.0', background: { service_worker: 'bg.js' } })
   const util = { generateRandomUUID: () => String(++count).padStart(32, '0'), TextDecoder: { create: () => ({ decodeToString: () => '(key => 0)' }) } }
   const i18n = { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } }
-  const schemes = { createModuleUrls: () => new pure['./Resources'].ModuleUrls(util.generateRandomUUID), serveExtension: (controller, given) => served.push(given),
+  const schemes = { createModuleUrls: () => new pure['./Resources'].ModuleUrls(util.generateRandomUUID), serveExtension: (controller, given) => served.push(given), createPreparedFiles: () => ({}), preparedResponse: (files, url) => [files, url],
     readManifestText: async () => manifest, readPackaged: async () => '' }
   const packages = platform('PagePackagePlatform', { ...pure, '@kit.CoreFileKit': diskOf(files) })
   const views = platform('TabViewsPlatform', {
@@ -792,12 +797,20 @@ test('alarms are dropped by a deletion or a finished update, kept by switching o
 async function serving(id) {
   const pure = await loadFile('Resources')
   const registry = await loadFile('Registry')
+  const prepared = await loadFile('PreparedFiles')
   let started, stopped
-  const state = { manifest: '{}', bells: [], accepts: true, stopped: [] }
+  // 打开着的文件：fd → 内容和读到哪里
+  const opened = new Map()
+  const openFile = path => {
+    const fd = opened.size + 100
+    opened.set(fd, { path, at: 0, bytes: new TextEncoder().encode(path.endsWith('manifest.json') ? state.manifest : 'FILE ' + path) })
+    return { fd }
+  }
+  const state = { manifest: '{}', bells: [], accepts: true, stopped: [], missing: false }
   const scheme = platform('SchemePlatform', {
-    './Resources': pure, './Registry': registry, './Mailbox': {}, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
+    './Resources': pure, './Registry': registry, './Mailbox': {}, './PreparedFiles': prepared, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
     './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
-    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: () => state.manifest }) },
+    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: bytes => new TextDecoder().decode(bytes) }) },
       TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
     '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
       WebSchemeHandler: class { onRequestStart(run) { started = run } onRequestStop(run) { stopped = run } },
@@ -805,26 +818,48 @@ async function serving(id) {
         setNetErrorCode() {} setStatus(status) { this.status = status } setStatusText() {} setMimeType() {} setEncoding() {} headers = {}; setHeaderByName(name, value) { this.headers[name.toLowerCase()] = value }
       }
     } },
-    '@kit.CoreFileKit': { fileIo: { OpenMode: {}, lstat: async path => ({ isDirectory: () => !/\.\w+$/.test(path), isFile: () => /\.\w+$/.test(path) }),
-      open: async () => ({ fd: 1 }), stat: async () => ({ size: 2 }), read: async (fd, bytes) => bytes.byteLength === 2 ? 2 : 0, close: async () => {} } }
+    '@kit.CoreFileKit': { fileIo: { OpenMode: {}, lstat: async path => ({ isDirectory: () => !/\.\w+$/.test(path), isFile: () => /\.\w+$/.test(path) && !path.includes('none') }),
+      open: async path => openFile(path), stat: async fd => ({ size: opened.get(fd).bytes.length }), close: async file => { opened.delete(file.fd) },
+      read: async (fd, buffer) => {
+        const file = opened.get(fd), part = file.bytes.subarray(file.at, file.at + buffer.byteLength)
+        new Uint8Array(buffer).set(part)
+        file.at += part.length
+        return part.length
+      },
+      openSync: path => { if (state.missing) throw new Error('gone'); return openFile(path) } } }
   })
   const pages = new pure.ExpectedPage()
   let number = 0
-  served.scheme = { modules: new pure.ModuleUrls(() => String(++number).padStart(32, '0')) }
+  const random = () => String(++number).padStart(32, '0')
+  served.scheme = { modules: new pure.ModuleUrls(random) }
+  const files = new prepared.PreparedFiles(random, () => () => {})
   scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
-    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, id,
+    context: { filesDir: '/f' }, pages, modules: served.scheme.modules, prepared: files, id,
     bells: { connect: (...given) => { state.bells.push(given); return state.accepts }, stopped: number => { state.stopped.push(number) } }, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
   })
-  const ask = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
-    const got = { status: 0, text: '' }
+  // 只问一次，不跟随到第二步
+  const first = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
+    const got = { status: 0, text: '', headers: {} }
     started({
       getRequestUrl: () => url, getRequestResourceType: () => type, getRequestMethod: () => 'GET', getFrameUrl: () => frame,
       getHeader: () => [{ headerKey: 'Accept', headerValue: '*/*' }].concat([site].flat().map(value => ({ headerKey: 'Sec-Fetch-Site', headerValue: value })))
     }, {
-      didReceiveResponse: response => { got.status = response.status }, didReceiveResponseBody: body => { got.text += new TextDecoder().decode(body) },
+      didReceiveResponse: response => { got.status = response.status; got.headers = response.headers }, didReceiveResponseBody: body => { got.text += new TextDecoder().decode(body) },
       didFinish: () => resolve(got), didFail: () => reject(new Error('failed'))
     })
   })
+  // 第二步，系统先问网页组件的 onInterceptRequest
+  const second = url => {
+    const found = scheme.preparedResponse(files, url)
+    if (found === null) return undefined
+    const headers = Object.fromEntries((found.headers ?? []).map(one => [one.headerKey.toLowerCase(), one.headerValue]))
+    const file = typeof found.data === 'number' ? opened.get(found.data) : undefined
+    return { status: found.code, text: new TextDecoder().decode(file?.bytes ?? found.data), headers, type: found.mimeType, isFile: file !== undefined }
+  }
+  const ask = async (url, how) => {
+    const one = await first(url, how)
+    return one.status === 307 ? second(one.headers.location) : one
+  }
   // 门铃请求：不等它结束
   const knock = (url, { type = 13, frame = '', method = 'GET' } = {}) => {
     const got = { status: 0, sizes: [], ended: 0 }
@@ -836,8 +871,80 @@ async function serving(id) {
     got.stop = () => stopped(request)
     return got
   }
-  return { state, pages, ask, knock, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+  return { state, pages, first, second, ask, knock, opened, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
 }
+
+test('a packaged file is checked first and then handed over as an open file', async () => {
+  const { state, first, second, opened } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  const one = await first(at('m.js?v=1'), { frame: PAGE, type: 13 })
+  assert.deepEqual([one.status, one.text], [307, ''])
+  assert.equal(one.headers['access-control-allow-origin'], '*')
+  assert.equal(one.headers['cache-control'], 'no-store')
+  // 检查用的都已关闭，第二步才打开
+  assert.equal(opened.size, 0)
+  const two = second(one.headers.location)
+  assert.deepEqual([two.status, two.text, two.type, two.isFile], [200, `FILE /f/extensions/${A}/m.js`, 'text/javascript', true])
+  for (const [name, value] of [['cache-control', 'no-store'], ['access-control-allow-origin', '*'], ['cross-origin-resource-policy', 'cross-origin'],
+    ['x-content-type-options', 'nosniff'], ['content-type', 'text/javascript; charset=utf-8']]) assert.equal(two.headers[name], value)
+  assert.match(two.headers['content-security-policy'], /script-src/)
+  // 只能用一次；网页自己拼的地址也不行
+  assert.equal(second(one.headers.location).status, 403)
+  assert.equal((await first(one.headers.location, { frame: PAGE })).status, 403)
+  assert.equal(second(at('m.js')), undefined)
+  assert.equal(second('https://a.test/'), undefined)
+})
+
+test('a file an extension page asks for is not opened to websites', async () => {
+  const { first, second } = await serving(A)
+  const one = await first(at('a.js'), { frame: at('off.html') })
+  const two = second(one.headers.location)
+  assert.equal(two.status, 200)
+  for (const { headers } of [one, two]) {
+    assert.equal(headers['access-control-allow-origin'], undefined)
+    assert.equal(headers['cross-origin-resource-policy'], undefined)
+  }
+})
+
+test('refused and missing files are answered in the first step', async () => {
+  const { first, state, opened } = await serving(undefined)
+  state.manifest = JSON.stringify({ ...PAGE_MANIFEST, web_accessible_resources: [{ resources: ['m.js', 'none.js'], matches: ['<all_urls>'] }] })
+  assert.equal((await first(at('bg.js'), { frame: PAGE })).status, 403)
+  assert.equal((await first(at('none.js'), { frame: PAGE })).status, 404)
+  assert.equal(opened.size, 0)
+})
+
+test('a file that disappears between the steps is reported as missing', async () => {
+  const { first, second, state } = await serving(A)
+  const one = await first(at('a.js'), { frame: at('off.html') })
+  state.missing = true
+  assert.equal(second(one.headers.location).status, 404)
+})
+
+test('documents keep their address', async () => {
+  const { first, state, open } = await serving(undefined)
+  state.manifest = JSON.stringify({ ...PAGE_MANIFEST, web_accessible_resources: [{ resources: ['panel.html'], matches: ['<all_urls>'] }] })
+  const frame = await first(at('panel.html'), { type: 1, frame: PAGE })
+  assert.deepEqual([frame.status, frame.text], [200, `FILE /f/extensions/${A}/panel.html`])
+  assert.equal(await open(), 200)
+})
+
+test('both web components hand over prepared files, and other requests go on as usual', async () => {
+  const { runtime, tab, view } = await browsing([risky()], packaged())
+  const pane = tab(), shown = view()
+  pane.view.attached(pane.controller)
+  const inTab = served.at(-1).prepared
+  await runtime.begin(shown.show)
+  await calm()
+  runtime.attach(shown.pages[0], { registerJavaScriptProxy() {}, loadUrl() {} })
+  const hosted = served.at(-1).prepared
+  assert.notEqual(inTab, hosted)
+  assert.deepEqual([pane.view.intercept('u'), runtime.intercept(shown.pages[0].webId, 'v')], [[inTab, 'u'], [hosted, 'v']])
+  assert.equal(runtime.intercept('gone', 'v'), null)
+  runtime.end(shown.show)
+  assert.match(source('components/WebPane'), /this\.extensions\?\.intercept\(/)
+  assert.match(source('components/extensions/ExtensionBackground'), /onInterceptRequest\([^\n]*\n?[^\n]*this\.runtime\.intercept\(this\.page\.webId/)
+})
 
 test('a page gets its shim although its first requests arrive before the browser knows its address', async () => {
   const { pages, ask, open } = await serving(A)
@@ -847,7 +954,7 @@ test('a page gets its shim although its first requests arrive before the browser
   // 判断时用请求到达那一刻的状态，读文件期间页面可能已经显示
   const early = ask(shim)
   pages.committed()
-  assert.deepEqual(await early, { status: 200, text: 'KEY' })
+  assert.partialDeepStrictEqual(await early, { status: 200, text: 'KEY' })
   assert.equal((await ask(shim)).status, 403)
   assert.equal((await ask(shim, { frame: at('off.html') })).status, 200)
 })
@@ -1347,7 +1454,7 @@ test('a module asked for before the browser knows the page is judged by the page
   assert.equal((await ask(url, { type: 13 })).status, 403)
   const got = await ask(url, { site: 'cross-site' })
   assert.equal(got.status, 200)
-  assert.match(got.text, /^PROLOGUE/)
+  assert.equal(got.text, `PROLOGUEFILE /f/extensions/${A}/m.js`)
   assert.equal((await ask(url, { site: 'cross-site' })).status, 403)
   assert.equal((await ask(at('m.js'), { site: 'cross-site' })).status, 403)
 })

@@ -14,9 +14,10 @@ import { TabsWork } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { moduleScriptsTask } from './PackageTasksPlatform';
 import { PagePackage, readPageManifest, readPagePackage } from './PagePackagePlatform';
+import { PreparedFiles } from './PreparedFiles';
 import { InstalledExtension } from './Registry';
 import { ExpectedPage, ModuleUrls } from './Resources';
-import { Bells, createModuleUrls, serveExtension } from './SchemePlatform';
+import { Bells, createModuleUrls, createPreparedFiles, preparedResponse, serveExtension } from './SchemePlatform';
 import { TabAccess, tabAccess, tabEvents, TabState, visibleTabs } from './TabEvents';
 
 const MODULES_KEY = 'modules:';
@@ -57,6 +58,7 @@ interface TabView {
   show: ShowScripts;
   injected: Injected[];
   modules: ModuleUrls;
+  prepared: PreparedFiles;
   controller: webview.WebviewController | undefined;
   // 桥在网页组件上；资源服务装上后不再去掉，停用的扩展由它自己拒绝
   hasBridge: boolean;
@@ -92,7 +94,7 @@ export class TabViews implements TabsWork {
   add(tabId: number, incognito: boolean, show: ShowScripts): TabView {
     const view: TabView = {
       webId: newWebId(), tabId: tabId, incognito: incognito, show: show, injected: [], modules: createModuleUrls(),
-      controller: undefined, hasBridge: false, isServing: false
+      prepared: createPreparedFiles(), controller: undefined, hasBridge: false, isServing: false
     };
     this.work.sessions.addWeb(view.webId, tabId, incognito);
     this.views = this.views.concat([view]);
@@ -254,7 +256,8 @@ export class TabViews implements TabsWork {
       if (isNeeded && !view.isServing) {
         // 标签页里不打开扩展自己的页面，所以不登记 id，也不会声明 pages
         serveExtension(view.controller, {
-          context: this.work.context, bells: this.work.bells(view.webId), pages: new ExpectedPage(), modules: view.modules
+          context: this.work.context, bells: this.work.bells(view.webId), pages: new ExpectedPage(), modules: view.modules,
+          prepared: view.prepared
         });
         view.isServing = true;
       }
@@ -359,6 +362,11 @@ export class ExtensionTab {
 
   navigated(url: string): void {
     this.sessions.navigated(this.view.webId, url, false);
+  }
+
+  // 每个请求都会问，返回 null 时照常进行
+  intercept(address: string): WebResourceResponse | null {
+    return preparedResponse(this.view.prepared, address);
   }
 
   // 主页面的跳转没有换成新文档：失败、停止，或变成下载。地址为空时表示全部
