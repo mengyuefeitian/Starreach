@@ -17,7 +17,7 @@ const exposing = (resources, matches) => manifest({ web_accessible_resources: [{
 const SHARED = exposing(['main.js', 'locales/*.json'], ['https://*.example.com/*'])
 const PAGE = 'https://www.example.com/a/b?c#d'
 
-const ask = extra => ({ url: at('main.js'), frameUrl: PAGE, kind: 'other', expected: false, ...extra })
+const ask = extra => ({ url: at('main.js'), frameUrl: PAGE, kind: 'other', expected: false, opening: '', fetchSite: 'same-origin', ...extra })
 const access = async (extra, text = SHARED) => {
   const { parseExtensionUrl, resourceAccess } = await load()
   const asked = ask(extra)
@@ -162,6 +162,51 @@ test('an unknown requester gets nothing', async () => {
   for (const frameUrl of ['', 'about:blank', 'about:srcdoc', `blob:${at('x')}`, `starreach-extension://${A}.evil/x`]) {
     assert.equal(await access({ frameUrl }), '', frameUrl)
   }
+})
+
+test('the first files of a page the app is opening are served although the frame address is still empty', async () => {
+  const early = { url: at('secret.js'), frameUrl: '', opening: A }
+  assert.equal(await access({ ...early, kind: 'script' }), 'extension')
+  assert.equal(await access({ ...early, kind: 'other' }), 'extension')
+})
+
+test('an empty frame address is refused unless every sign points to the page being opened', async () => {
+  const early = { url: at('main.js'), frameUrl: '', opening: A, kind: 'script' }
+  assert.equal(await access(early), 'extension')
+  // 没有正在打开的页面，或打开的是别的扩展
+  assert.equal(await access({ ...early, opening: '' }), '')
+  assert.equal(await access({ ...early, opening: B }), '')
+  // 网页的请求也会没有框架地址，模拟器上它带的是 cross-site
+  for (const fetchSite of ['', 'cross-site', 'same-site', 'none', 'Same-Origin', 'same-origin, same-origin']) {
+    assert.equal(await access({ ...early, fetchSite }), '', fetchSite)
+  }
+  for (const kind of ['main', 'sub']) assert.equal(await access({ ...early, kind }), '', kind)
+  // 有地址时只看地址
+  for (const frameUrl of [PAGE.replace('www.example.com', 'other.net'), 'about:blank', 'about:srcdoc', at('x.html', B)]) {
+    assert.equal(await access({ ...early, frameUrl }), '', frameUrl)
+  }
+})
+
+test('a page counts as being opened from its request until the browser shows it', async () => {
+  const { ExpectedPage } = await load()
+  const page = new ExpectedPage()
+  const open = () => { page.expect(at('popup.html')); return page.take(at('popup.html')) }
+  assert.equal(page.opening, '')
+  page.expect(at('popup.html'))
+  assert.equal(page.opening, '')
+  assert.equal(page.take(at('popup.html')), true)
+  assert.equal(page.opening, A)
+  page.committed()
+  assert.equal(page.opening, '')
+  for (const end of [() => page.cancel(), () => page.take(at('popup.html')), () => page.expect(at('a.html', B)), () => page.expect('https://a.test/')]) {
+    open()
+    assert.equal(page.opening, A)
+    end()
+    assert.equal(page.opening, '')
+  }
+  page.expect(at('popup.html'))
+  page.take(at('other.html'))
+  assert.equal(page.opening, '')
 })
 
 test('extension pages open in the main frame only when the app started it', async () => {

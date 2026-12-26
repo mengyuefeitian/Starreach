@@ -58,6 +58,11 @@ struct HostedWeb {
       .focusable(false)
       .onControllerAttached(() => this.runtime.attach(this.page, this.controller))
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.blocks(event.data))
+      .onNavigationEntryCommitted((details: LoadCommittedDetails): void => {
+        if (details.isMainFrame) {
+          this.runtime.committed(this.page.webId);
+        }
+      })
       .onPageBegin((event: OnPageBeginEvent): void => {
         this.opened = this.opened || sameAddress(event.url, this.page.address);
       })

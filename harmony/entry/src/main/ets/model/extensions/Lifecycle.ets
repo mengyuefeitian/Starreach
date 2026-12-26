@@ -1,7 +1,10 @@
 // 扩展后台和 offscreen 文档的启停、重建和检查。只管决定，网页组件由 HostWork 建立。
 //
 // 手机上所有网页共用一个渲染进程：一个标签页卡住、弹着 alert() 或崩溃，全部后台都会跟着没有反应或退出。
-// 所以另放一个空白的对照网页：它也没有反应时只等待，不重建；它也退出时，全部后台合起来只算一次。
+// 所以另放一个空白的对照网页：它也没有反应时只等待，不重建；它也退出时，每个后台都只算一次共同的退出。
+//
+// 重建不能没有尽头：失败和被系统结束各自累计，正常运行一段时间才清零，刚就绪不算。
+// 累计到上限就停止，之后只在回到前台时再试，隔的时间一次比一次长。
 //
 // 每个网页组件只用一次：重建时换新的 webId，旧组件迟到的通知找不到对应的页面，自然忽略。
 import type { OffscreenWork } from './NativeHandlers'
@@ -69,7 +72,12 @@ interface Run {
   waiting: (() => void)[] | undefined
   stopped: boolean
   stoppedAt: number
-  failures: Failures
+  // 上次正常运行一段时间之后，连续失败、被系统结束、因此停止的次数
+  failures: number
+  reclaims: number
+  halts: number
+  // 就绪以来通过的定时检查次数
+  healthy: number
   // 取消当前的启动时限或下一次检查
   cancel: () => void
   // 每次启动、检查和移除页面时加一，之前的作废
@@ -81,8 +89,6 @@ interface Run {
 interface Lost {
   run: Run
   probe: number
-  // 退出之前已经启动完成
-  wasStarted: boolean
   // 渲染进程自己崩溃为 true，被系统结束为 false；只知道会话没了时为 undefined
   isCrash: boolean | undefined
 }
@@ -92,26 +98,29 @@ interface InstalledDetails {
   previousVersion?: string
 }
 
-const CRASH_WINDOW = 60000
+// 连续失败这么多次就停止
 const MAX_FAILURES = 3
-// 停止之后隔这么久，回到前台时再试
+// 第几次连续被系统结束时，等多久再重建；用完就停止。多半是内存不够，马上重建又会被结束
+const RECLAIM_DELAYS = [0, 30000, 60000, 120000, 240000]
+// 停止之后隔这么久，回到前台时再试。每再停止一次加倍
 const COOL_DOWN = 5 * 60000
+const MAX_COOL_DOWN = 60 * 60000
 // 同一个进程退出时，各个网页组件的通知先后到达
 const EXIT_WINDOW = 1000
-// 系统在一分钟内再次结束进程，多半是内存不够，不马上重建
-const RECLAIM_DELAY = 30000
 // 时限按这么长一段一段地数。应用挂起时计时器不走，恢复后最多多算一段
 const STEP = 5000
 // 比 Messaging.ets 的 WAKE_LIMIT 短，等待的消息能赶上重建
 const START_STEPS = 5
 const CHECK_STEPS = 2
 const CHECK_INTERVAL = 30000
+// 连续通过这么多次定时检查，才算正常运行了一段时间。按次数而不看时间，应用挂起的时间就不会算进去
+const STABLE_CHECKS = 4
 // 应用刚恢复时，计时器可能先于网页的回答触发，所以不能只看一次
 const MAX_MISSES = 2
 const ON_INSTALLED = 'runtime.onInstalled'
 const ON_STARTUP = 'runtime.onStartup'
 
-// 更新不会出现在这里：替换文件之前已经用 PageHost.hold 停掉
+// 更新不会出现在这里：替换文件之前已经用 PageHost.stop 停掉
 export function plan(installed: InstalledExtension[], running: string[]): LifecyclePlan {
   const enabled = installed.filter((item: InstalledExtension): boolean => item.enabled)
     .map((item: InstalledExtension): string => item.id)
@@ -137,19 +146,6 @@ export function eventData(event: string, previousVersion: string): string {
   return JSON.stringify([details])
 }
 
-// 一分钟内失败 3 次，或连续 3 次没能启动，就不再重试
-export class Failures {
-  private times: number[] = []
-  private unstarted: number = 0
-
-  // started：这次失败之前已经启动完成。返回能否再次启动
-  record(now: number, started: boolean): boolean {
-    this.times = this.times.filter((time: number): boolean => now - time < CRASH_WINDOW).concat([now])
-    this.unstarted = started ? 0 : this.unstarted + 1
-    return this.times.length < MAX_FAILURES && this.unstarted < MAX_FAILURES
-  }
-}
-
 function nothing(): void {
 }
 
@@ -162,10 +158,6 @@ export class PageHost implements OffscreenWork {
   private controlLost: boolean = false
   private controlCrashed: boolean = false
   private cancelDecision: () => void = nothing
-  // 共用的进程自己崩溃的次数
-  private readonly shared: Failures = new Failures()
-  // 系统上次结束渲染进程的时间
-  private reclaimedAt: number = -CRASH_WINDOW
 
   constructor(work: HostWork) {
     this.work = work
@@ -179,8 +171,8 @@ export class PageHost implements OffscreenWork {
     for (const id of next.start) {
       const run: Run = {
         id: id, version: free.find((item: InstalledExtension): boolean => item.id === id)?.info.version ?? '',
-        page: undefined, token: '', waiting: undefined, stopped: false, stoppedAt: 0, failures: new Failures(), cancel: nothing,
-        probe: 0, offscreen: undefined
+        page: undefined, token: '', waiting: undefined, stopped: false, stoppedAt: 0,
+        failures: 0, reclaims: 0, halts: 0, healthy: 0, cancel: nothing, probe: 0, offscreen: undefined
       }
       this.runs.set(id, run)
       this.launch(run)
@@ -281,9 +273,10 @@ export class PageHost implements OffscreenWork {
   check(): void {
     const now = this.work.now()
     Array.from(this.runs.values()).forEach((run: Run): void => {
-      if (run.stopped && now - run.stoppedAt >= COOL_DOWN) {
+      if (run.stopped && now - run.stoppedAt >= Math.min(COOL_DOWN * Math.pow(2, run.halts - 1), MAX_COOL_DOWN)) {
         run.stopped = false
-        run.failures = new Failures()
+        run.failures = 0
+        run.reclaims = 0
         this.launch(run)
         this.work.changed()
       } else if (run.page !== undefined && run.waiting === undefined) {
@@ -478,6 +471,7 @@ export class PageHost implements OffscreenWork {
     const webId = run.page?.webId
     run.page = undefined
     run.token = ''
+    run.healthy = 0
     run.cancel()
     run.cancel = nothing
     run.probe++
@@ -487,21 +481,27 @@ export class PageHost implements OffscreenWork {
   }
 
   private restart(run: Run): void {
-    const wasStarted = run.waiting === undefined
     this.removePage(run)
     // 启动失败时不让消息继续等，重建后的消息重新等
     this.settle(run)
-    if (run.failures.record(this.work.now(), wasStarted)) {
+    this.retry(run)
+    this.show()
+  }
+
+  // 失败了一次，还没到上限就马上重建
+  private retry(run: Run): void {
+    run.failures++
+    if (run.failures < MAX_FAILURES) {
       this.launch(run)
     } else {
       this.halt(run)
     }
-    this.show()
   }
 
   private halt(run: Run): void {
     run.stopped = true
     run.stoppedAt = this.work.now()
+    run.halts++
     this.settle(run)
     this.dropOffscreen(run, new Error('The extension was stopped.'))
     this.work.changed()
@@ -514,10 +514,9 @@ export class PageHost implements OffscreenWork {
       this.cancelDecision = this.work.later((): void => this.decide(), EXIT_WINDOW)
     }
     if (run !== undefined) {
-      const wasStarted = run.waiting === undefined
       run.waiting = run.waiting ?? []
       this.removePage(run)
-      const item: Lost = { run: run, probe: run.probe, wasStarted: wasStarted, isCrash: isCrash }
+      const item: Lost = { run: run, probe: run.probe, isCrash: isCrash }
       this.lost.push(item)
       this.show()
     } else if (isCrash) {
@@ -533,31 +532,28 @@ export class PageHost implements OffscreenWork {
     this.controlLost = false
     this.controlCrashed = false
     this.cancelDecision = nothing
-    if (isShared && this.control !== '') {
-      this.newControl()
+    if (isShared) {
+      // 有后台重新显示时才换新的。等待期间也建立的话，它会一直被系统结束又重建
+      this.control = ''
     }
-    const now = this.work.now()
-    const isReclaimed = (item: Lost): boolean => isShared ? !hasCrashed : item.isCrash === false
-    const isAgain = now - this.reclaimedAt < CRASH_WINDOW
-    if (lost.some(isReclaimed)) {
-      this.reclaimedAt = now
-    }
-    // 是谁弄崩了共用的进程无法知道，记在一起，只记一次
-    const isAllowed = !isShared || !hasCrashed || this.shared.record(now, true)
     for (const item of lost) {
-      if (isReclaimed(item)) {
-        this.relaunch(item.run, isAgain ? RECLAIM_DELAY : 0)
-      } else if (isShared ? isAllowed : item.run.failures.record(now, item.wasStarted)) {
-        this.launch(item.run)
+      // 是谁弄崩了共用的进程无法知道，所以每个后台都算一次失败
+      if (isShared ? !hasCrashed : item.isCrash === false) {
+        this.reclaim(item.run)
       } else {
-        this.halt(item.run)
+        this.retry(item.run)
       }
     }
     this.show()
   }
 
-  private relaunch(run: Run, wait: number): void {
-    if (wait === 0) {
+  // 被系统结束不算失败，但连续发生时越等越久，直到停止
+  private reclaim(run: Run): void {
+    const wait: number | undefined = RECLAIM_DELAYS[run.reclaims]
+    run.reclaims++
+    if (wait === undefined) {
+      this.halt(run)
+    } else if (wait === 0) {
       this.launch(run)
     } else {
       run.cancel = this.work.later((): void => this.launch(run), wait)
@@ -591,11 +587,20 @@ export class PageHost implements OffscreenWork {
 
   private checkLater(run: Run): void {
     run.cancel()
-    run.cancel = this.work.later((): void => this.ask(run, 0), CHECK_INTERVAL)
+    run.cancel = this.work.later((): void => this.ask(run, 0, true), CHECK_INTERVAL)
   }
 
-  // 自己没有反应而对照网页有，连续两次才算
-  private ask(run: Run, misses: number): void {
+  private passed(run: Run): void {
+    run.healthy++
+    if (run.healthy >= STABLE_CHECKS) {
+      run.failures = 0
+      run.reclaims = 0
+      run.halts = 0
+    }
+  }
+
+  // 自己没有反应而对照网页有，连续两次才算。isTimed：定时检查，不是回到前台时加的
+  private ask(run: Run, misses: number, isTimed: boolean = false): void {
     run.cancel()
     run.probe++
     const probe = run.probe
@@ -605,9 +610,14 @@ export class PageHost implements OffscreenWork {
         return
       }
       if (alive) {
+        if (isTimed) {
+          this.passed(run)
+        }
         this.checkLater(run)
         return
       }
+      // 没有回答就不是一直正常
+      run.healthy = 0
       run.cancel = this.probe(this.control, (isOthersAlive: boolean): void => {
         if (!isCurrent()) {
           return

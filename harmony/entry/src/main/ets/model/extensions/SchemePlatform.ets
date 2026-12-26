@@ -217,6 +217,12 @@ function fail(handler: webview.WebResourceHandler, error: Error): void {
   }
 }
 
+function fetchSite(request: webview.WebSchemeHandlerRequest): string {
+  const found = request.getHeader().filter((header: webview.WebHeader): boolean =>
+    header.headerKey.toLowerCase() === 'sec-fetch-site');
+  return found.length === 1 ? found[0].headerValue : '';
+}
+
 function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebResourceHandler, incognito: boolean,
   serving: ExtensionServing): void {
   const address = request.getRequestUrl();
@@ -236,14 +242,17 @@ function start(request: webview.WebSchemeHandlerRequest, handler: webview.WebRes
   const asked: ResourceRequest = {
     frameUrl: request.getFrameUrl() ?? '',
     kind: kind,
-    expected: expected
+    expected: expected,
+    opening: serving.id === undefined ? '' : serving.pages.opening,
+    fetchSite: fetchSite(request)
   };
   serve(url, asked, incognito, serving, handler).catch((error: Error): void => fail(handler, error));
 }
 
 // 要在 onControllerAttached 里、加载网页之前调用。
 // getFrameUrl 只说明是“触发请求的框架的地址”，跳转、Worker、srcdoc 时的值未经真机验证：
-// 跳转不拿它证明是扩展页面；取不到或不是 http(s)、本扩展地址时一律拒绝。
+// 跳转不拿它证明是扩展页面；不是 http(s)、本扩展地址时一律拒绝。取不到时见 Resources.ets 的 isOpeningPage，
+// 网页组件要在主页面显示时调用 pages.committed。
 export function serveExtension(controller: webview.WebviewController, serving: ExtensionServing): void {
   try {
     const incognito = controller.isIncognitoMode();

@@ -107,7 +107,7 @@ const PAGE = `
 `
 
 // 真正的桥、会话、路由、存储和一次性地址，只有网页环境是假的
-async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], ...work } = {}) {
+async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [], realPromise = false, ...work } = {}) {
   const [{ Bridge, Sessions, EXTENSION_BRIDGE }, { Router }, { ExtensionStorage }, { NativeHandlers }, { startData },
     { buildInjection, buildPageShim, modulePrologue }, { contentScripts, matchesPattern }, { ModuleUrls, parseExtensionUrl }] =
     await Promise.all(['Bridge', 'Messaging', 'StorageArea', 'NativeHandlers', 'ShimData', 'Injection', 'MatchPattern', 'Resources'].map(loadFile))
@@ -144,10 +144,16 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     const location = { href: at.href, protocol: at.protocol, hostname: at.hostname, port: at.port, pathname: at.pathname, search: at.search }
     const page = vm.createContext(Object.assign(Object.create(null), { location, setTimeout: f => setImmediate(f) }))
     vm.runInContext(PAGE, page)
+    // 模拟器上看到的样子：call 返回的不是 Promise，是网页环境里的普通对象，then、catch、finally 由系统直接给在对象自己上，
+    // Object.keys 里没有。对它调用 Promise.prototype.then 会抛错
+    const blank = vm.runInContext('() => ({})', page)
+    const settled = vm.runInContext('promise => new Promise((done, failed) => promise.then(done, failed))', page)
+    const reply = promise => realPromise ? settled(promise) : Object.defineProperties(blank(), Object.fromEntries(['then', 'catch', 'finally'].map(name =>
+      [name, { value: (...given) => reply(promise[name](...given)), writable: true, configurable: true }])))
     page[EXTENSION_BRIDGE] = {
       open: (key, deliver) => { page.push = deliver; return bridge.open(webId, url, key, deliver) },
       moduleUrl: (token, path) => bridge.moduleUrl(webId, url, token, path),
-      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return bridge.call(webId, url, token, method, args, data) }
+      call: (token, method, args, data) => { calls.push({ webId, method, args, data }); return reply(bridge.call(webId, url, token, method, args, data)) }
     }
     return { page, run: code => vm.runInContext(code, page) }
   }
@@ -1088,6 +1094,39 @@ test('a page that patches the built-ins afterwards never sees the key, the token
   assert.ok(leaked.some(value => value.includes('visible')), 'the recorder works')
   // 一次性地址本来就会交给网页，只检查口令、令牌和密钥
   assert.deepEqual(leaked.filter(value => /SECRET/.test(value) && !/"sender"|starreach-module/.test(value)), [])
+})
+
+test('replies arrive although the bridge returns a plain object with then instead of a promise', async () => {
+  const native = await world()
+  const { page, run } = native.extension()
+  assert.equal(run(`starreachExtension.call('x', 'page.ready', '{}', '') instanceof Promise`), false)
+  assert.throws(() => run(`Promise.prototype.then.call(starreachExtension.call('x', 'page.ready', '{}', ''), () => {})`), /incompatible receiver/)
+  await page.chrome.storage.local.set({ a: 1 })
+  assert.deepEqual(plain(await page.chrome.storage.local.get('a')), { a: 1 })
+  // 换成真正的 Promise 也能用
+  const { run: runReal, page: realPage } = (await world({ realPromise: true })).extension()
+  assert.equal(runReal(`starreachExtension.call('x', 'page.ready', '{}', '') instanceof Promise`), true)
+  await realPage.chrome.storage.local.set({ b: 1 })
+  assert.deepEqual(plain(await realPage.chrome.storage.local.get('b')), { b: 1 })
+})
+
+test('a page cannot take the place of the then of a reply', async () => {
+  const { page, run, chrome } = (await world()).content()
+  // 只记录直接收到的回复原文，它的第一行是 {"ok":...}
+  run(`var taken = []
+    const real = Promise.prototype.then
+    const spy = function (done, failed) {
+      return Reflect.apply(real, this, [typeof done === 'function' ? v => { taken.push(v); return done(v) } : done, failed])
+    }
+    Promise.prototype.then = spy
+    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() { taken.push('looked up'); return undefined } })
+    Reflect.getOwnPropertyDescriptor = () => { taken.push('described') }`)
+  let got
+  chrome.storage.local.set({ a: 1 }, () => chrome.storage.local.get('a', value => { got = value.a }))
+  await settle()
+  await settle()
+  assert.equal(got, 1)
+  assert.deepEqual([...page.taken].filter(value => value === 'described' || /^\{"ok"/.test(value)), [])
 })
 
 test('translated texts, languages and the localized manifest', async () => {

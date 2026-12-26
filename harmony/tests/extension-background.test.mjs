@@ -101,20 +101,6 @@ test('install, update and ordinary start fire different events', async () => {
   assert.equal(eventData('runtime.onStartup', '1.0'), '[]')
 })
 
-test('three crashes within a minute stop the restarts, older ones do not count', async () => {
-  const { Failures } = await loadFile('Lifecycle')
-  const quick = new Failures()
-  assert.deepEqual([0, 20_000, 59_000].map(now => quick.record(now, true)), [true, true, false])
-  const slow = new Failures()
-  assert.deepEqual([0, 40_000, 80_000, 120_000].map(now => slow.record(now, true)), [true, true, true, true])
-  // 每次都要等满启动时限才失败的，不会落在同一分钟里，也不能一直重试
-  const stuck = new Failures()
-  assert.deepEqual([0, 100_000, 200_000].map(now => stuck.record(now, false)), [true, true, false])
-  const mixed = new Failures()
-  assert.deepEqual([[0, false], [100_000, false], [200_000, true], [300_000, false]].map(a => mixed.record(...a)),
-    [true, true, true, true])
-})
-
 test('nothing is shown and no timer runs without an enabled extension', async () => {
   const { host, state, time, log } = await fixture()
   host.sync([item(A, '1.0', false)])
@@ -393,29 +379,110 @@ test('one exit of the shared process is counted once however many backgrounds it
     assert.ok(state.pages.every(page => !before.includes(page.webId)))
     for (const page of state.pages) host.ready(page.webId, 't' + page.webId)
   }
-  // 几次之间不累加到某个扩展头上：一分钟后重新算
-  await time.advance(61_000)
+  // 正常运行一段时间之后重新数
+  await time.advance(125_000)
   for (const webId of [...state.pages.map(page => page.webId), state.control]) host.exited(webId, true)
   await time.advance(1000)
   assert.equal(host.isStopped(A) || host.isStopped(B), false)
 })
 
-test('an exit caused by the system is not counted, repeated ones are spaced out', async () => {
+// 对照网页和全部后台一起退出
+const exitAll = (host, state, isCrash) => {
+  for (const webId of [...state.pages.map(page => page.webId), state.control]) host.exited(webId, isCrash)
+}
+const readyAll = (host, state) => { for (const page of state.pages) host.ready(page.webId, 't' + page.webId) }
+
+test('repeated exits caused by the system wait longer each time and then stop', async () => {
   const { host, state, time, started } = await fixture()
   await started()
-  for (let i = 0; i < 6; i++) {
-    const webId = state.pages[0].webId
-    host.exited(webId, false)
-    host.exited(state.control, false)
+  for (const wait of [0, 30_000, 60_000, 120_000, 240_000]) {
+    exitAll(host, state, false)
     await time.advance(1000)
-    if (i > 0) {
-      assert.deepEqual(state.pages, [])
-      await time.advance(30_000)
+    if (wait > 0) {
+      // 等待期间一个网页组件都没有，包括对照网页，否则它会一直被系统结束又重建
+      assert.deepEqual([state.pages, state.control], [[], ''], String(wait))
+      host.check()
+      await time.advance(wait - 1)
+      assert.deepEqual(state.pages, [], String(wait))
+      await time.advance(1)
     }
-    assert.notEqual(state.pages[0].webId, webId)
-    host.ready(state.pages[0].webId, 't' + i)
+    assert.equal(state.pages.length, 1, String(wait))
+    readyAll(host, state)
+  }
+  exitAll(host, state, false)
+  await time.advance(1000)
+  assert.equal(host.isStopped(A), true)
+  assert.deepEqual([state.pages, state.control], [[], ''])
+  assert.equal(time.timers.size, 0)
+})
+
+test('a background that stayed up starts again at once after the system ends it', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  for (let i = 0; i < 12; i++) {
+    exitAll(host, state, false)
+    await time.advance(1000)
+    assert.equal(state.pages.length, 1, String(i))
+    readyAll(host, state)
+    await time.advance(125_000)
   }
   assert.equal(host.isStopped(A), false)
+})
+
+test('becoming ready or being checked by the foreground is not staying up', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 10; j++) { host.check(); await settle() }
+    await time.advance(50_000)
+    exitAll(host, state, true)
+    await time.advance(1000)
+    readyAll(host, state)
+  }
+  assert.equal(host.isStopped(A), true)
+})
+
+test('a shared process that crashes during every start is given up', async () => {
+  const { host, state, time } = await fixture()
+  // 整个进程先卡住再崩溃，所以每次启动都超过启动时限
+  state.alive = () => new Promise(() => {})
+  host.sync([item(A), item(B)])
+  await settle()
+  for (let i = 0; i < 3; i++) {
+    assert.equal(state.pages.length, 2, String(i))
+    await time.advance(40_000)
+    exitAll(host, state, true)
+    await time.advance(1000)
+  }
+  assert.deepEqual([host.isStopped(A), host.isStopped(B)], [true, true])
+  assert.deepEqual(state.pages, [])
+})
+
+test('retries in the foreground wait longer after each stop until the background stays up', async () => {
+  const { host, state, time, started } = await fixture()
+  await started()
+  const stop = async () => {
+    for (let i = 0; i < 3; i++) { host.failed(state.pages[0].webId); await settle() }
+    assert.equal(host.isStopped(A), true)
+  }
+  const retry = async minutes => {
+    await time.advance(minutes * 60_000 - 1)
+    host.check()
+    await settle()
+    assert.equal(host.isStopped(A), true, minutes + ' min')
+    await time.advance(1)
+    host.check()
+    await settle()
+    assert.equal(host.isStopped(A), false, minutes + ' min')
+  }
+  for (const minutes of [5, 10, 20, 40, 60, 60]) {
+    await stop()
+    await retry(minutes)
+  }
+  readyAll(host, state)
+  await time.advance(125_000)
+  await stop()
+  await retry(5)
 })
 
 test('a background with its own process is judged alone', async () => {
@@ -434,10 +501,11 @@ test('a background with its own process is judged alone', async () => {
 test('a session lost just before the process exit is reported counts as that exit', async () => {
   const { host, state, time, started } = await fixture()
   await started()
-  for (let i = 0; i < 4; i++) {
+  // 算作崩溃的话第三次就停止了
+  for (const [i, wait] of [1_000, 31_000, 61_000].entries()) {
     host.sessionEnded(i === 0 ? 'token-' + state.pages[0].webId : 't' + i)
     host.exited(state.control, false)
-    await time.advance(32_000)
+    await time.advance(wait)
     host.ready(state.pages[0].webId, 't' + (i + 1))
   }
   assert.equal(host.isStopped(A), false)
@@ -557,6 +625,8 @@ test('the control view exists only while a background is shown', async () => {
 
 // ---- 平台部分，只有系统接口是假的 ----
 const cache = {}
+// 交给资源服务的设置
+const served = []
 function platform(name, deps) {
   const code = stripTypeScriptTypes(source('model/extensions/' + name))
     .replace(/^import \{([^}]*)\} from '([^']+)';?$/gm, (all, names, from) => `const {${names}} = deps[${JSON.stringify(from)}];`)
@@ -589,7 +659,7 @@ async function app(list = [item()]) {
     '@kit.LocalizationKit': { i18n: { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } } },
     './ExtensionStoragePlatform': { connectStorageEvents: () => {}, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
     './PackagePlatform': { logFailure: () => {} },
-    './SchemePlatform': { createModuleUrls: () => ({}), serveExtension: () => {}, readManifestText: async () => manifest, readPackaged: async () => '' }
+    './SchemePlatform': { createModuleUrls: () => ({}), serveExtension: (controller, given) => served.push(given), readManifestText: async () => manifest, readPackaged: async () => '' }
   })
   const context = { filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } }
   const queue = shared.sharedExtensions(context).queue
@@ -684,6 +754,87 @@ test('alarms are dropped by a deletion or a finished update, kept by switching o
   assert.equal(await run(({ queue, state }) => { state.step = async () => { throw new Error('io') }; return queue.start(A) }), 1)
   assert.equal(await run(({ queue, state }) => { state.step = async () => true; return queue.start(A) }), 0)
   assert.equal(await run(({ queue, state }) => { state.step = async () => { state.list = []; return true }; return queue.remove(A) }), 0)
+})
+
+// 真正的 SchemePlatform，只有系统接口是假的。ask 发出一个请求，得到状态码和内容
+async function serving(id) {
+  const pure = await loadFile('Resources')
+  let started
+  const scheme = platform('SchemePlatform', {
+    './Resources': pure, '@kit.AbilityKit': {}, '@kit.BasicServicesKit': {}, './PackagePlatform': { CHUNK_BYTES: 1024, logFailure: (what, error) => { throw error } },
+    './SharedQueuePlatform': { sharedExtensions: () => ({ recovered: async () => {}, store: { read: () => [item(A), item(B)] } }) },
+    '@kit.ArkTS': { util: { TextDecoder: { create: () => ({ decodeToString: () => '{}' }) },
+      TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
+    '@kit.ArkWeb': { WebNetErrorList: {}, webview: {
+      WebSchemeHandler: class { onRequestStart(run) { started = run } },
+      WebSchemeHandlerResponse: class {
+        setNetErrorCode() {} setStatus(status) { this.status = status } setStatusText() {} setMimeType() {} setEncoding() {} setHeaderByName() {}
+      }
+    } },
+    '@kit.CoreFileKit': { fileIo: { OpenMode: {}, lstat: async path => ({ isDirectory: () => !/\.\w+$/.test(path), isFile: () => /\.\w+$/.test(path) }),
+      open: async () => ({ fd: 1 }), stat: async () => ({ size: 2 }), read: async (fd, bytes) => bytes.byteLength === 2 ? 2 : 0, close: async () => {} } }
+  })
+  const pages = new pure.ExpectedPage()
+  scheme.serveExtension({ isIncognitoMode: () => false, setWebSchemeHandler() {} }, {
+    context: { filesDir: '/f' }, pages, modules: {}, id, files: id === undefined ? undefined : new Map([['_starreach/shim.js', 'KEY']])
+  })
+  const ask = (url, { type = 3, frame = '', site = 'same-origin' } = {}) => new Promise((resolve, reject) => {
+    const got = { status: 0, text: '' }
+    started({
+      getRequestUrl: () => url, getRequestResourceType: () => type, getRequestMethod: () => 'GET', getFrameUrl: () => frame,
+      getHeader: () => [{ headerKey: 'Accept', headerValue: '*/*' }].concat([site].flat().map(value => ({ headerKey: 'Sec-Fetch-Site', headerValue: value })))
+    }, {
+      didReceiveResponse: response => { got.status = response.status }, didReceiveResponseBody: body => { got.text += new TextDecoder().decode(body) },
+      didFinish: () => resolve(got), didFail: () => reject(new Error('failed'))
+    })
+  })
+  return { pages, ask, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+}
+
+test('a page gets its shim although its first requests arrive before the browser knows its address', async () => {
+  const { pages, ask, open } = await serving(A)
+  const shim = at('_starreach/shim.js')
+  assert.equal((await ask(shim)).status, 403)
+  assert.equal(await open(), 200)
+  // 判断时用请求到达那一刻的状态，读文件期间页面可能已经显示
+  const early = ask(shim)
+  pages.committed()
+  assert.deepEqual(await early, { status: 200, text: 'KEY' })
+  assert.equal((await ask(shim)).status, 403)
+  assert.equal((await ask(shim, { frame: at('off.html') })).status, 200)
+})
+
+test('a web page that has no frame address yet is refused while an extension page is opening', async () => {
+  const { ask, open } = await serving(A)
+  const shim = at('_starreach/shim.js')
+  assert.equal(await open(), 200)
+  for (const site of ['cross-site', 'same-site', 'none', [], ['same-origin', 'cross-site'], ['same-origin', 'same-origin']]) {
+    assert.equal((await ask(shim, { site })).status, 403, String(site))
+  }
+  assert.equal((await ask(shim, { type: 1 })).status, 403)
+  assert.equal((await ask(at('a.js', B))).status, 403)
+  // 没有登记所属扩展的网页组件，即普通标签页
+  const tab = await serving(undefined)
+  const shown = await tab.open()
+  assert.equal(shown, 200)
+  assert.equal((await tab.ask(at('a.js'))).status, 403)
+})
+
+test('the web view reports when its page is shown', async () => {
+  assert.match(source('components/extensions/ExtensionBackground'),
+    /onNavigationEntryCommitted\(\(\w+: LoadCommittedDetails\): void => \{\s*if \(\w+\.isMainFrame\) \{\s*this\.runtime\.committed\(this\.page\.webId\)/)
+  const { runtime, view } = await app()
+  const shown = view()
+  await runtime.begin(shown.show)
+  await calm()
+  const page = shown.pages[0]
+  runtime.attach(page, { registerJavaScriptProxy() {}, loadUrl() {} })
+  const { pages } = served.at(-1)
+  assert.equal(pages.take(page.address), true)
+  assert.equal(pages.opening, A)
+  runtime.committed(page.webId)
+  assert.equal(pages.opening, '')
+  runtime.end(shown.show)
 })
 
 test('generated files are given only to the extension they were made for', async () => {

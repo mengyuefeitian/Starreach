@@ -21,7 +21,7 @@
   const bridge = W.starreachExtension
   if (!bridge) return undefined
   const openNative = bridge.open, moduleUrlNative = bridge.moduleUrl, callNative = bridge.call
-  const apply = Reflect.apply, define = Reflect.defineProperty
+  const apply = Reflect.apply, define = Reflect.defineProperty, describe = Reflect.getOwnPropertyDescriptor
   const parse = JSON.parse, stringify = JSON.stringify
   const keysOf = Object.keys, isArray = Array.isArray, isInteger = Number.isSafeInteger
   const Promise0 = Promise, then = Promise.prototype.then, Error0 = Error, TypeError0 = TypeError, String0 = String
@@ -84,14 +84,20 @@
     const head = parse(slice(text, 0, cut))
     return { __proto__: null, ok: head.ok === true, code: head.code, error: head.error, data: slice(text, cut + 1) }
   }
+  // ArkWeb 上 call 返回的不是 Promise，而是带 then 的普通对象，对它用 Promise 的 then 会抛错。
+  // 这个 then 由系统直接给在对象自己上，只从那里取：沿原型查找可能取到网页放的函数，回复就被它读走了。
+  const whenReplied = (reply, done, failed) => {
+    const own = describe(reply, 'then')
+    apply(own === undefined ? then : own.value, reply, [done, failed])
+  }
   const ask = (method, args, data) => new Promise0((resolve, reject) => {
     if (token === '') {
       resolve({ __proto__: null, ok: false, code: 'session', error: INVALIDATED, data: '' })
       return
     }
-    apply(then, apply(callNative, bridge, [token, method, stringify(args), data]), [text => {
+    whenReplied(apply(callNative, bridge, [token, method, stringify(args), data]), text => {
       try { resolve(readOutcome(text)) } catch (error) { reject(error) }
-    }, reject])
+    }, reject)
   })
   // 不关心结果的调用
   const tell = (method, args, data = '') => { apply(then, ask(method, args, data), [undefined, () => {}]) }

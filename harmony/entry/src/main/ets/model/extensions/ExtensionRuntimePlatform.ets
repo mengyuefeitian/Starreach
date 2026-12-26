@@ -100,6 +100,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readonly network: NetworkWork | undefined = undefined;
   private readonly storage: preferences.Preferences | undefined;
   private readonly controllers: Map<string, webview.WebviewController> = new Map();
+  private readonly expected: Map<string, ExpectedPage> = new Map();
   // 每次启动后台时重新读取，握手时直接使用
   private readonly startTexts: Map<string, string> = new Map();
   private readonly builtIn: Map<string, string> = new Map();
@@ -139,6 +140,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       show: (pages: HostedPage[], control: string): void => this.show(pages, control),
       closeWeb: (webId: string): void => {
         this.controllers.delete(webId);
+        this.expected.delete(webId);
         this.sessions.closeWeb(webId);
       },
       closeExtension: (id: string): void => this.sessions.closeExtension(id),
@@ -266,6 +268,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
         context: this.context, pages: expected, modules: createModuleUrls(), id: page.id, files: page.files, preface: page.preface
       });
       this.controllers.set(page.webId, controller);
+      this.expected.set(page.webId, expected);
       expected.expect(page.address);
       controller.loadUrl(page.address);
     } catch (error) {
@@ -279,6 +282,11 @@ export class ExtensionRuntime implements ExtensionWatcher {
     if (webId === this.control) {
       this.controllers.set(webId, controller);
     }
+  }
+
+  // 主页面已显示，之后的请求都带有页面地址
+  committed(webId: string): void {
+    this.expected.get(webId)?.committed();
   }
 
   failed(webId: string): void {

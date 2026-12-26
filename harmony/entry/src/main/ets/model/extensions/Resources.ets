@@ -13,11 +13,15 @@ export interface ExtensionUrl {
 export type RequestKind = 'main' | 'sub' | 'script' | 'other'
 
 export interface ResourceRequest {
-  // 平台给出的发起请求的框架地址，可能为空
+  // 平台给出的发起请求的框架地址，可能为空，见 isOpeningPage
   frameUrl: string
   kind: RequestKind
   // 主页面跳转是否由应用自己发起，取自 ExpectedPage.take
   expected: boolean
+  // 请求到达时 ExpectedPage.opening 的值。只有登记了所属扩展的网页组件才填，普通标签页为空
+  opening: string
+  // 请求头 Sec-Fetch-Site 的值，由系统填写，网页改不了。没有或重复时为空
+  fetchSite: string
 }
 
 // 按扩展页面放行、按网页放行、拒绝
@@ -53,6 +57,7 @@ const MAIN_TYPES = [0, 19]
 // 子框架、object/embed、子框架预加载
 const SUB_TYPES = [1, 7, 20]
 const SCRIPT_TYPE = 3
+const SAME_ORIGIN = 'same-origin'
 
 const PAGE_URL = /^(https?):\/\/(?:[^\/?#@\\]*@)?(\[[0-9a-f:.]+\]|[^\/?#:@\\\s]+)(?::(\d+))?(?:[\/?#]|$)/i
 // 声明里的路径只能是 /*，与 Chrome 一致
@@ -258,7 +263,17 @@ function isOwnPage(url: ExtensionUrl, request: ResourceRequest): boolean {
   if (request.kind === 'main') {
     return request.expected
   }
-  return request.kind !== 'sub' && parseExtensionUrl(request.frameUrl)?.id === url.id
+  if (request.kind === 'sub') {
+    return false
+  }
+  return request.frameUrl === '' ? isOpeningPage(url, request) : parseExtensionUrl(request.frameUrl)?.id === url.id
+}
+
+// 页面最早的几个请求可能先于“页面已显示”的通知到达浏览器进程，那时系统还不知道框架的地址，给出的是空，之后也不会补上。
+// 模拟器上约三分之一的扩展页面这样。网页的请求同样会没有地址，所以单凭空地址什么都不能给，要同时满足：
+// 应用刚打开了这个扩展的页面、它还没有显示、请求来自同一个扩展（网页的请求带的是 cross-site）。
+function isOpeningPage(url: ExtensionUrl, request: ResourceRequest): boolean {
+  return request.opening === url.id && request.fetchSite === SAME_ORIGIN
 }
 
 // 不检查扩展是否启用，先调用 isServed
@@ -330,11 +345,19 @@ export function hostedFile(url: ExtensionUrl, access: ResourceAccess, id: string
 // url 要用 extensionUrl 生成，查询参数按网址规则编码，因为按整个地址（不含 # 部分）比较。
 // 只对下一次扩展地址的主页面跳转有效一次：重新加载、崩溃重建、tabs.update 都要再声明一次。
 // 加载失败、改去别的网页或组件销毁时调用 cancel，免得留给网页发起的跳转。每个网页组件单独一个实例。
+// 主页面显示出来（onNavigationEntryCommitted）时调用 committed。
 export class ExpectedPage {
   private address: string = ''
+  private openingId: string = ''
+
+  // 已经请求、还没有显示的页面属于哪个扩展，没有时为空
+  get opening(): string {
+    return this.openingId
+  }
 
   // 不是扩展地址时返回 false，之前的声明也作废
   expect(url: string): boolean {
+    this.openingId = ''
     this.address = parseExtensionUrl(url) === undefined ? '' : withoutHash(url)
     return this.address !== ''
   }
@@ -343,11 +366,18 @@ export class ExpectedPage {
   take(url: string): boolean {
     const matched = sameAddress(url, this.address)
     this.address = ''
+    this.openingId = matched ? parseExtensionUrl(url)?.id ?? '' : ''
     return matched
+  }
+
+  // 主页面显示出来了，不管是哪个地址
+  committed(): void {
+    this.openingId = ''
   }
 
   cancel(): void {
     this.address = ''
+    this.openingId = ''
   }
 }
 
