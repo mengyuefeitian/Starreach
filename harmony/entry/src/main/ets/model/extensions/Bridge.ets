@@ -484,7 +484,9 @@ export class Sessions {
   }
 
   // 地址要在扩展声明的范围里。只在主页面里运行的脚本，框架的来源还要与主页面相同：平台不说明是不是主页面，
-  // 而同源的框架本来就能互相控制，分开也没有意义。
+  // 而同源的框架通常本来就能互相控制，分开没有意义。
+  // 例外是沙盒框架：它与主页面同一个网站，却不能互相控制，平台也不说明框架是不是沙盒。所以主页面连接之后，
+  // 同一网站的沙盒框架在扩展没有声明的路径上也能握手，得到的只是页面脚本的权限。
   // 网页可以用 pushState 改自己的地址，再返回它时要重新握手，所以握手成功过的来源记下来，之后不再看路径
   private reaches(web: WebView, grant: Grant, frameUrl: string, origin: string): boolean {
     const isMain = web.mainUrl === '' && web.pending.length === 0 || originOf(web.mainUrl) === origin ||
@@ -670,9 +672,21 @@ export class Bridge {
     const charge = isFree ? undefined :
       this.work.quota.charge(ownerOf(session), lengthOf(args) + lengthOf(data) + EXTRA_COST)
     // 不需要等待的部分在返回之前就做完，离开网页时最后几次保存靠这一点
-    const work = !isFree && charge === undefined ? Promise.resolve(busy()) : this.start(session, method, args, data, charge)
+    const work = !isFree && charge === undefined ? this.refuse(session, method, args) :
+      this.start(session, method, args, data, charge)
     this.finish(session, ticket, charge, work).catch((): void => {})
     return String(ticket)
+  }
+
+  // 额度用完了。消息和回复不能悄悄丢掉：连接断开，等回复的一方得到错误
+  private refuse(session: Session, method: Raw, args: Raw): Promise<Outcome> {
+    const values = parseArgs(args) ?? {}
+    if (method === 'port.post') {
+      this.router.refusePost(session, numberArg(values, 'port') ?? 0)
+    } else if (method === 'message.reply') {
+      this.router.refuseReply(session, numberArg(values, 'id') ?? 0)
+    }
+    return Promise.resolve(busy())
   }
 
   take(webId: string, frameUrl: string, token: Raw): string {
@@ -740,8 +754,10 @@ export class Bridge {
     }
     parcel.charges.set(owner, charge)
     const from = parcel.from === undefined ? 'app' : ownerOf(parcel.from)
+    // 自己的调用结果，和后台给它的回复，都是它自己要的，算自己的内容
+    const isOwn = ticket !== 0 && (parcel.from === to || parcel.from?.caller === 'extension')
     const isPushed = mailbox.push(ticket, head, data, {
-      from: ticket !== 0 && parcel.from === to ? '' : from, release: (): void => charge.release()
+      from: isOwn ? '' : from, release: (): void => charge.release()
     })
     if (!isPushed) {
       charge.release()

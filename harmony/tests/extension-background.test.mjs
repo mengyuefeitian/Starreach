@@ -693,7 +693,7 @@ async function app(list = [item()], files = {}) {
     '@kit.ArkTS': { util },
     '@kit.ArkWeb': {}, '@kit.ArkData': { preferences: { getPreferencesSync: () => kept } },
     '@kit.LocalizationKit': { i18n },
-    './ExtensionStoragePlatform': { connectStorageEvents: () => {}, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
+    './ExtensionStoragePlatform': { connectStorageEvents: emit => { state.storageChanged = emit }, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
     './PackagePlatform': { logFailure: () => {} },
     './FetchPlatform': { ExtensionNetwork: class { proxy = { closed: token => state.closed.push(token) }; forget = id => state.forgotten.push(id) } },
     './SchemePlatform': schemes
@@ -875,7 +875,7 @@ async function serving(id) {
     got.stop = () => stopped(request)
     return got
   }
-  return { state, pages, files, first, second, ask, knock, opened, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
+  return { state, serving, pages, files, first, second, ask, knock, opened, open: async () => { pages.expect(at('off.html')); return (await ask(at('off.html'), { type: 0, site: 'none' })).status } }
 }
 
 test('a packaged file is checked first and then handed over as an open file', async () => {
@@ -1338,11 +1338,11 @@ async function browsing(list, files, checked = [A, B]) {
   const made = await app(list, files)
   for (const id of checked) made.state.saved.set('modules:' + id, JSON.stringify({ version: '1.0', paths: ['m.js'] }))
   made.tab = (tabId = 7, incognito = false) => {
-    const pane = { scripts: [], names: [] }
+    const pane = { scripts: [], names: [], frame: PAGE }
     pane.view = made.runtime.openTab(tabId, incognito, scripts => { pane.scripts = scripts })
     pane.controller = { registerJavaScriptProxy: (object, name, methods) => { pane.names.push(name); pane.bridge = object; pane.methods = methods },
       deleteJavaScriptRegister: name => { pane.names = pane.names.filter(one => one !== name) },
-      getLastJavascriptProxyCallingFrameUrl: () => PAGE }
+      getLastJavascriptProxyCallingFrameUrl: () => pane.frame }
     pane.key = (at = 0) => pane.scripts[at].script.match(/\}\)\("(\w+)",\[/)[1]
     pane.open = key => {
       const text = pane.bridge.open(key ?? pane.key())
@@ -1451,6 +1451,46 @@ test('an unrelated change keeps the scripts and keys of an open tab', async () =
   queue.setSwitch(B, 'enabled', false)
   assert.equal(pane.scripts.length, 1)
   assert.equal(pane.scripts[0], first)
+})
+
+test('an extension for one site cannot be reached from another, even with its key', async () => {
+  const site = matches => ({ ...PAGE_MANIFEST, content_scripts: [{ matches, js: ['page.js'] }] })
+  const { tab } = await browsing([risky(), risky(B)], { ...packaged(A, site([PAGE + '*'])), ...packaged(B, site(['https://other.test/*'])) })
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  assert.notEqual(pane.open(pane.key(0)), undefined)
+  assert.equal(pane.open(pane.key(1)), undefined)
+  pane.view.navigated('https://other.test/')
+  pane.frame = 'https://other.test/x'
+  assert.equal(pane.open(pane.key(0)), undefined)
+  assert.notEqual(pane.open(pane.key(1)), undefined)
+  // 系统给不出框架地址时也不行
+  pane.controller.getLastJavascriptProxyCallingFrameUrl = () => { throw new Error('gone') }
+  assert.equal(pane.open(pane.key(1)), undefined)
+})
+
+test('a storage change is passed on together with the page that made it', async () => {
+  const { runtime, state } = await app()
+  const sent = []
+  runtime.router.emit = (...given) => { sent.push(given) }
+  const from = { token: 't' }
+  state.storageChanged(A, 'storage.onChanged', 'x', true, from)
+  assert.deepEqual(sent, [[A, 'storage.onChanged', 'x', true, from]])
+})
+
+test('incognito tabs cannot fetch the files of an extension that is not on there', async () => {
+  const { state, serving: work, first, second } = await serving(undefined)
+  state.manifest = JSON.stringify(PAGE_MANIFEST)
+  const address = (await first(at('m.js'), { frame: PAGE })).headers.location
+  work.incognito = true
+  assert.equal(second(address).status, 403)
+  state.list = [{ ...item(A), incognito: true }]
+  assert.equal(second(address).status, 200)
+  const { tab } = await browsing([risky(A, { incognito: true })], packaged())
+  const pane = tab(8, true)
+  pane.view.attached(pane.controller)
+  assert.equal(pane.view.intercept('u').incognito, true)
 })
 
 test('incognito tabs take only the extensions that are on there', async () => {
@@ -1681,6 +1721,28 @@ test('the never-ending request of a background ends when it is rebuilt, and only
   await calm()
   assert.equal(ring.calls.at(-1), 'finish')
   runtime.end(shown.show)
+})
+
+test('a refused never-ending request that stops does not end the accepted one', async () => {
+  const { tab } = await browsing([risky()], packaged())
+  const pane = tab()
+  pane.view.attached(pane.controller)
+  pane.view.navigated(PAGE)
+  const { bell: number, token } = pane.open(), { bells } = served.at(-1), mine = door()
+  assert.equal(bells.connect(A, PAGE, number, mine), true)
+  assert.equal(bells.connect(A, PAGE, number, door()), false)
+  bells.refused(number)
+  const rings = async () => {
+    const before = mine.calls.length
+    pane.bridge.take(token)
+    pane.bridge.call(token, 'unknown', '{}', '')
+    await calm()
+    return mine.calls.length - before
+  }
+  bells.stopped(number)
+  assert.equal(await rings(), 1)
+  bells.stopped(number)
+  assert.equal(await rings(), 0)
 })
 
 test('a cancelled never-ending request does not end the session', async () => {

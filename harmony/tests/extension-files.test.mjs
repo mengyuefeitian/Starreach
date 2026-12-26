@@ -14,7 +14,7 @@ async function setup() {
   const { PreparedFiles } = await load()
   const timers = new Set()
   let count = 0
-  const files = new PreparedFiles(() => String(++count).padStart(32, '0'), run => { timers.add(run); return () => timers.delete(run) })
+  const files = new PreparedFiles(() => String(++count).padStart(32, '0'), (run, ms) => { run.ms = ms; timers.add(run); return () => timers.delete(run) })
   return { files, timers }
 }
 const file = (name = 'a.js') => ({ location: '/f/' + name, path: name, csp: '', toPage: true })
@@ -132,6 +132,35 @@ test('a file is given only to the page that was checked, and a shared one only t
   assert.notEqual(take(files, shared, { destination: '', origin: '' }), undefined)
   const unknown = add(files, at('a.js'), file(), '')
   assert.notEqual(take(files, unknown), undefined)
+})
+
+test('requests without an origin do not use up what the checked page is waiting for', async () => {
+  const { files, timers } = await setup()
+  const read = async () => body(1)
+  // 沙盒框架先来取，网页自己的那一次还在
+  const shared = await share(files, BODY, read)
+  await share(files, BODY, read, '')
+  assert.notEqual(take(files, shared, { origin: 'null' }), undefined)
+  assert.notEqual(take(files, shared), undefined)
+  assert.equal(files.size, 0)
+  // 没有经过检查就来取的
+  await share(files, BODY, read)
+  assert.notEqual(take(files, shared, { origin: '' }), undefined)
+  assert.equal(take(files, shared, { origin: '' }), undefined)
+  assert.equal(take(files, shared, { origin: 'https://evil.test' }), undefined)
+  assert.notEqual(take(files, shared), undefined)
+  assert.equal(take(files, shared), undefined)
+  // 普通脚本从不带来源，不会长时间占着内存
+  await share(files, BODY, read)
+  take(files, shared, { origin: '' })
+  assert.equal(timers.size, 1)
+  assert.ok([...timers][0].ms <= 2000)
+  ;[...timers][0]()
+  assert.deepEqual([files.size, timers.size], [0, 0])
+  // 其他文件的地址猜不到，仍然只给一次
+  const once = add(files, at('a.js'), file())
+  assert.notEqual(take(files, once, { origin: '' }), undefined)
+  assert.equal(files.size, 0)
 })
 
 test('files of an extension that was switched off or replaced are gone, also those still being read', async () => {

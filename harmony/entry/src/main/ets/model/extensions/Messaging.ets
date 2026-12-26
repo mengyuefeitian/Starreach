@@ -228,6 +228,14 @@ export class Router {
     return true
   }
 
+  // 额度用完，回复没有放进去：发送方得到错误，而不是“没有回复”
+  refuseReply(session: Session, id: number): void {
+    const item = this.pending.get(id)
+    if (item !== undefined && item.receivers.some((one: Receiver): boolean => one.token === session.token)) {
+      this.settle(item, busy())
+    }
+  }
+
   // target 为空时是 runtime.connect，否则是 tabs.connect。成功时数据为连接编号
   async connect(from: Session, name: string, ref: number, target: TabTarget | undefined): Promise<Outcome> {
     const sender = this.sender(from)
@@ -272,11 +280,21 @@ export class Router {
     const parcel = parcelOf(from)
     const others = port.opener.token === from.token ? port.receivers.slice() : [port.opener.token]
     others.filter((one: string): boolean => !this.deliver(one, this.portHead(port, one, 'port'), data, parcel))
-      .forEach((one: string): void => {
-        this.deliver(one, this.portHead(port, one, 'disconnect'), '')
-        this.leavePort(port, one)
-      })
+      .forEach((one: string): void => this.cut(port, one))
     return this.ports.has(port.id)
+  }
+
+  // 额度用完，from 发的一条没有放进去：断开它自己，对方也会知道
+  refusePost(from: Session, id: number): void {
+    const port = this.portOf(from, id)
+    if (port !== undefined) {
+      this.cut(port, from.token)
+    }
+  }
+
+  private cut(port: Port, token: string): void {
+    this.deliver(token, this.portHead(port, token, 'disconnect'), '')
+    this.leavePort(port, token)
   }
 
   closePort(from: Session, id: number): boolean {

@@ -32,6 +32,8 @@ interface Entry {
   file: PreparedFile
   // 每项可以取一次：通过检查的来源，不知道时为空
   origins: string[]
+  // 被不带来源的请求取走的：分不清是不是通过检查的那个网页，所以它还能再取一次
+  spent: string[]
   cancel: () => void
 }
 
@@ -41,6 +43,8 @@ const PREPARED = /^starreach-extension:\/\/[^#]*[?&]starreach-file=[A-Za-z0-9]{1
 const EXTENSION_ID = /^starreach-extension:\/\/([^\/]*)\//
 // 浏览器收到新地址后马上就会来取
 const KEEP_MS = 30000
+// 只剩被取走过的，不带来源的脚本请求很多，不能都占到 KEEP_MS
+const SPENT_MS = 2000
 const MAX_FILES = 128
 // 读进内存的内容合计。沉浸式翻译的页面脚本约 5 MB
 const MAX_BYTES = 32 * 1024 * 1024
@@ -66,6 +70,12 @@ function addressOf(url: string, number: string): string {
 
 function isFixed(address: string): boolean {
   return address.endsWith('=' + FIXED_NUMBER)
+}
+
+// 去掉一项，其余相同的保留
+function without(list: string[], value: string): string[] {
+  const at = list.indexOf(value)
+  return list.filter((item: string, index: number): boolean => index !== at)
 }
 
 export class PreparedFiles {
@@ -118,7 +128,7 @@ export class PreparedFiles {
   release(address: string, origin: string): void {
     const entry = this.find(address)
     if (entry !== undefined) {
-      this.use(entry, entry.origins.indexOf(origin))
+      this.use(entry, origin, false)
     }
   }
 
@@ -130,12 +140,19 @@ export class PreparedFiles {
       return undefined
     }
     // 沙盒框架的来源是 null，普通的脚本和图片请求没有来源，都无法比较
-    const isKnown = request.origin !== '' && request.origin !== 'null'
-    const at = isKnown ? entry.origins.findIndex((origin: string): boolean => origin === '' || origin === request.origin) : 0
-    if (at < 0) {
+    if (request.origin === '' || request.origin === 'null') {
+      const at = entry.origins.indexOf('') >= 0 ? '' : entry.origins[0]
+      if (at === undefined) {
+        return undefined
+      }
+      this.use(entry, at, at !== '' && isFixed(entry.address))
+      return entry.file
+    }
+    const known = [request.origin, ''].find((origin: string): boolean => entry.origins.indexOf(origin) >= 0)
+    if (known === undefined && entry.spent.indexOf(request.origin) < 0) {
       return undefined
     }
-    this.use(entry, at)
+    this.use(entry, known ?? request.origin, false)
     return entry.file
   }
 
@@ -176,6 +193,7 @@ export class PreparedFiles {
     const known = this.find(address)
     const entry: Entry = {
       address: address, file: file, origins: (known?.origins ?? []).concat([origin]).slice(-MAX_FILES),
+      spent: known?.spent ?? [],
       cancel: this.later((): void => this.drop([entry]), KEEP_MS)
     }
     this.drop(known === undefined ? [] : [known])
@@ -187,10 +205,21 @@ export class PreparedFiles {
     return address
   }
 
-  private use(entry: Entry, at: number): void {
-    entry.origins = entry.origins.filter((origin: string, index: number): boolean => index !== at)
+  // 用掉一次。isUnsure：不知道是不是 origin 来取的，留着让它还能再取
+  private use(entry: Entry, origin: string, isUnsure: boolean): void {
+    if (entry.origins.indexOf(origin) >= 0) {
+      entry.origins = without(entry.origins, origin)
+      entry.spent = isUnsure ? entry.spent.concat([origin]) : entry.spent
+    } else {
+      entry.spent = without(entry.spent, origin)
+    }
     if (entry.origins.length === 0) {
-      this.drop([entry])
+      entry.cancel()
+      if (entry.spent.length === 0) {
+        this.drop([entry])
+      } else {
+        entry.cancel = this.later((): void => this.drop([entry]), SPENT_MS)
+      }
     }
   }
 

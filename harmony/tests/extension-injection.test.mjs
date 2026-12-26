@@ -116,6 +116,10 @@ const CASES = [
   ['https://a.com/w?v=*', 'https://a.com/wxv=1', false],
   ['https://a.com/a.b', 'https://a.com/aXb', false],
   ['https://a.com/*#x', 'https://a.com/#x', false],
+  // 查询参数和 # 后面可以有反斜杠，浏览器原样保留
+  ['https://a.com/x*', 'https://a.com/x?q=a\\b', true],
+  ['https://a.com/x', 'https://a.com/x#a\\b', true],
+  ['https://a.com/*', 'https://evil.com/?\\@a.com/', false],
   ['file:///*', 'https://a.com/', false],
   // 写错的模式
   ['', 'https://a.com/', false],

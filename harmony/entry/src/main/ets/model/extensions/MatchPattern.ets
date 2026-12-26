@@ -79,8 +79,11 @@ function parsePattern(pattern: string): SitePattern | undefined {
   return parsed
 }
 
+// 反斜杠在 ? 和 # 之前等于 /，规范化的地址里不会有；在后面是普通字符，浏览器原样保留
+const UNSAFE_URL = /[\s\x00-\x1F]|^[^?#]*\\/
+
 function parseAddress(url: string): PageAddress | undefined {
-  const found = /[\\\s\x00-\x1F]/.test(url) ? null : WEB_URL.exec(url)
+  const found = UNSAFE_URL.test(url) ? null : WEB_URL.exec(url)
   if (found === null) {
     return undefined
   }

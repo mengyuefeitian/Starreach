@@ -904,6 +904,17 @@ test('installing keeps the data of a listed extension and clears what an interru
   assert.equal(await app.get(), stored)
 })
 
+test('a storage change carries the session that made it', async () => {
+  const native = await world()
+  native.extension()
+  const page = native.content().chrome
+  const seen = []
+  native.router.emit = (id, event, data, toPages, from) => { seen.push(from?.webId) }
+  await page.storage.local.set({ a: 1 })
+  await page.storage.local.remove('a')
+  assert.deepEqual(seen, ['t1', 't1'])
+})
+
 test('content written directly to the bridge cannot break readers or forge changes', async () => {
   const native = await world()
   const bg = native.extension().page.chrome
