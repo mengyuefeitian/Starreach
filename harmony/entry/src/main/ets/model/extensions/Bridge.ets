@@ -725,10 +725,14 @@ export class Bridge {
   // 记账并放进队列。放不下时返回 false
   private load(to: Session, ticket: number, head: string, data: string, parcel: Parcel): boolean {
     const mailbox = this.mailboxes.get(to.token)
+    // 会话已结束，先于记账判断：记了账却没有地方放，就不会有人释放
+    if (mailbox === undefined) {
+      return false
+    }
     const owner = ownerOf(parcel.from?.caller === 'page' ? parcel.from : to)
     const known = parcel.charges.get(owner)
     const charge = known ?? this.work.quota.charge(owner, head.length + data.length + EXTRA_COST)
-    if (mailbox === undefined || charge === undefined) {
+    if (charge === undefined) {
       return false
     }
     if (known !== undefined) {

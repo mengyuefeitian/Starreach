@@ -49,6 +49,7 @@ function memoryFiles(initial = {}) {
     },
     replace: async (id, parts) => {
       files.log.push('replace')
+      files.parts = parts
       await files.gate
       if (files.fail === 'replace') throw new Error('io')
       files.texts.set(id, parts.join(''))
@@ -691,6 +692,26 @@ test('clearing the session data gives its whole quota back', async () => {
   }
 })
 
+test('a rewrite never writes an empty piece', async () => {
+  const files = memoryFiles()
+  const { local } = (await world({ files })).extension().page.chrome.storage
+  const rewritten = async change => {
+    files.log.length = 0
+    for (let i = 0; i < 20 && !files.log.includes('replace'); i++) await change(i)
+    assert.ok(files.log.includes('replace'))
+    return files.parts
+  }
+  // 最后一个值正好填满一段
+  const parts = await rewritten(i => local.set({ big: 'x'.repeat(300 * 1024) + i }))
+  assert.equal(parts.length, 1)
+  for (let i = 0; i < 4; i++) await local.set({ big: 'y'.repeat(300 * 1024) + i })
+  // 全部清空后文件也变空
+  assert.deepEqual(await rewritten(() => local.clear()), [])
+  assert.equal(files.texts.get(A), '')
+  await local.set({ a: 1 })
+  assert.deepEqual(plain(await local.get()), { a: 1 })
+})
+
 test('a damaged file is copied before it is rewritten', async () => {
   const text = '[["local","a",1]]\n1\n[["local","b",1]]\nXX\n[["local","c",1]]\n3\n'
   const files = memoryFiles({ [A]: text })
@@ -761,7 +782,9 @@ test('removing an extension removes its data for good', async () => {
 async function installer(folder, prefs) {
   const kits = {
     '@kit.AbilityKit': {}, '@kit.ArkWeb': { webview: {} }, '@kit.BasicServicesKit': { zlib: {} }, '@kit.NetworkKit': { http: {} },
-    '@kit.ArkTS': { taskpool: {}, util: { TextEncoder: class { encodeInto(text) { return new TextEncoder().encode(text) } } } },
+    '@kit.ArkTS': { taskpool: {}, util: {
+      // 系统的 encodeInto 对空文本返回 undefined
+      TextEncoder: class { encodeInto(text) { return text === '' ? undefined : new TextEncoder().encode(text) } } } },
     '@kit.ArkData': { preferences: { getPreferencesSync: () => ({ getSync: (key, none) => prefs.text ?? none, putSync: (key, text) => { prefs.text = text }, flushSync() {} }) } },
     '@kit.CoreFileKit': {
       fileIo: {
@@ -793,7 +816,10 @@ async function installer(folder, prefs) {
   const made = new ExtensionInstaller(context)
   const session = { extensionId: A, caller: 'extension' }
   const storage = extensionStorage(context)
+  const call = async (method, data = '') => (await storage.handle(session, method, { area: 'local' }, data)).ok
   return {
+    files: storage.files,
+    clear: () => call('storage.clear'),
     install: async () => {
       const staged = join(folder, 'staged')
       fs.mkdirSync(staged, { recursive: true })
@@ -805,6 +831,29 @@ async function installer(folder, prefs) {
     get: async () => (await storage.handle(session, 'storage.get', { area: 'local' }, '')).data
   }
 }
+
+test('data that was cleared or filled its last piece is saved and can be read after a restart', async t => {
+  const folder = fs.mkdtempSync(join(tmpdir(), 'starreach-'))
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }))
+  const prefs = {}
+  const big = i => JSON.stringify('x'.repeat(300 * 1024) + i)
+  let app = await installer(folder, prefs)
+  assert.equal(await app.install(), true)
+  for (let i = 0; i < 12; i++) assert.equal(await app.set(big(i)), true, String(i))
+  app = await installer(folder, prefs)
+  assert.equal(await app.get(), `[["a",${big(11).length}]]\n${big(11)}`)
+  for (let i = 0; i < 5; i++) assert.equal(await app.set(big(i)), true, String(i))
+  assert.equal(await app.clear(), true)
+  app = await installer(folder, prefs)
+  assert.equal(await app.get(), '[]\n')
+  assert.equal(await app.set('1'), true)
+  app = await installer(folder, prefs)
+  assert.equal(await app.get(), '[["a",1]]\n1')
+  // 平台侧自己也认得空文本
+  await app.files.replace(A, ['', 'x', ''])
+  await app.files.append(A, '')
+  assert.equal(await app.files.read(A), 'x')
+})
 
 test('installing keeps the data of a listed extension and clears what an interrupted removal left', async t => {
   const folder = fs.mkdtempSync(join(tmpdir(), 'starreach-'))

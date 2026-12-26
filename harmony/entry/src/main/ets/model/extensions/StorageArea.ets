@@ -28,7 +28,7 @@ export interface StorageFiles {
   // 从没存过时返回空文本；读不出来必须抛错，不能当作没有
   read: (id: string) => Promise<string>
   append: (id: string, text: string) => Promise<void>
-  // 先写临时文件再改名，中断时保留原来的内容
+  // 先写临时文件再改名，中断时保留原来的内容。parts 里没有空文本，全部清空时 parts 为空
   replace: (id: string, parts: string[]) => Promise<void>
   // 把现在的文件另存一份副本，替换上一份
   keep: (id: string) => Promise<void>
@@ -573,6 +573,6 @@ export class ExtensionStorage {
         }
       })
     }
-    return parts.concat([part])
+    return part === '' ? parts : parts.concat([part])
   }
 }

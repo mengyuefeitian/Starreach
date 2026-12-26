@@ -13,6 +13,10 @@ const DAMAGED_SUFFIX = '.damaged';
 const FILE_NAME = /^[a-p]{32}$/;
 
 async function writeText(fd: number, text: string): Promise<void> {
+  // 系统的 encodeInto 对空文本返回 undefined
+  if (text === '') {
+    return;
+  }
   const bytes = new util.TextEncoder().encodeInto(text);
   let at = 0;
   while (at < bytes.length) {

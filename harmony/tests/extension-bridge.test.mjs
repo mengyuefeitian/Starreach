@@ -743,6 +743,18 @@ test('results nobody collects are limited for all frames of a page together', as
   assert.equal(native.quota.used, 0)
 })
 
+test('a large result that comes after its session ended is not counted', async () => {
+  let answer
+  const native = await setup({ handle: () => new Promise(resolve => { answer = resolve }) })
+  const page = native.frame('t1', SITE, native.tabKey)
+  page.call('storage.get')
+  await flush()
+  page.call('session.close')
+  answer({ ok: true, code: '', error: '', data: 'x'.repeat(2000) })
+  await flush()
+  assert.equal(native.quota.used, 0)
+})
+
 test('one frame that collects nothing gets busy for its own calls, not a reset', async () => {
   const native = await setup({ handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(4 * MB) }) })
   const lazy = native.frame('t1', SITE, native.tabKey, { connects: false })
