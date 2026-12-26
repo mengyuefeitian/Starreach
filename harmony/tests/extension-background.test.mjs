@@ -1934,7 +1934,7 @@ test('a tab without extensions lets every request pass without looking at it', a
 })
 
 test('a discarded tab frees everything it held, stays in the list with its id and is not reported as removed', async () => {
-  const { runtime, tab } = await browsing([risky()], packaged())
+  const { runtime, tab, view } = await browsing([risky()], packaged())
   const states = [{ id: 7, active: false, incognito: false, loading: false, url: PAGE, title: 'P' }, { id: 8, active: true, incognito: false, loading: false, url: '', title: 'N' }]
   runtime.tabs.use({ states: () => states.map(state => ({ ...state })), open: () => 9 })
   const events = []
@@ -1946,14 +1946,31 @@ test('a discarded tab frees everything it held, stays in the list with its id an
   pane.view.navigated(PAGE)
   const { token } = pane.open()
   const session = runtime.sessions.sessions.find(one => one.token === token)
-  runtime.router.join(session, () => true)
   runtime.router.listen(session, 'runtime.onMessage', true)
   assert.equal(runtime.bridge.mailboxes.size, 1)
   assert.equal(runtime.router.endpoints.size, 1)
+  // 后台连着它，还有一条它没有取走的大消息
+  const shown = view()
+  await runtime.begin(shown.show)
+  await calm()
+  const [page] = shown.pages
+  const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+  const background = runtime.sessions.open(key, page.webId, page.address)
+  const heard = []
+  runtime.router.join(background, (...given) => { heard.push(JSON.stringify(given)); return true })
+  runtime.router.listen(session, 'runtime.onConnect', true)
+  const { quota } = runtime.bridge.work
+  const port = Number((await runtime.router.connect(background, '', 1, { tabId: 7 })).data)
+  runtime.router.post(background, port, 'x'.repeat(1024 * 1024))
+  assert.equal(runtime.router.ports.size, 1)
+  assert.ok(quota.used > 1024 * 1024)
   // 界面只去掉了网页组件，标签页还在
   pane.view.closed()
   runtime.tabs.tabsChanged()
-  assert.deepEqual([runtime.sessions.sessions.length, runtime.bridge.mailboxes.size, runtime.router.endpoints.size, runtime.tabs.views.length], [0, 0, 0, 0])
+  assert.equal(runtime.sessions.sessions.some(one => one.token === token), false)
+  assert.equal(runtime.router.endpoints.has(token), false)
+  assert.deepEqual([runtime.bridge.mailboxes.size, runtime.router.ports.size, quota.used, runtime.tabs.views.length], [0, 0, 0, 0])
+  assert.match(heard.at(-1), /disconnect/)
   assert.deepEqual(events, [])
   assert.deepEqual(runtime.tabs.list(A).map(one => [one.id, one.url, one.status]), [[7, PAGE, 'complete'], [8, 'about:blank', 'complete']])
   assert.equal(runtime.tabs.tab(A, 7).id, 7)
@@ -1962,6 +1979,7 @@ test('a discarded tab frees everything it held, stays in the list with its id an
   again.view.attached(again.controller)
   assert.notEqual(again.key(), pane.key())
   assert.notEqual(again.open(), undefined)
+  runtime.end(shown.show)
 })
 
 test('the scrollbar does not lie over the button of an extension, and stays on pages without one', () => {
