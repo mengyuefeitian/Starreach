@@ -164,7 +164,7 @@ async function world({ files = memoryFiles(), manifest = MANIFEST, modules = [],
     sessions.navigated(webId, url, true)
     const made = context(webId, url)
     made.run('var chrome = { system: true }')
-    made.run(buildPageShim(SHIM, sessions.grant(webId, id), kind))
+    made.run(buildPageShim(SHIM, '(network => { window.network = network })', sessions.grant(webId, id), kind))
     return made
   }
   // 网页里的页面脚本，经过真正的注入脚本。out 是网页和测试都看得到的对象
@@ -212,9 +212,9 @@ test('the shim replaces the built-in chrome of an extension page and does nothin
   const { buildPageShim } = await loadFile('Injection')
   const other = native.extension('other')
   other.run('chrome = { system: true }')
-  other.run(buildPageShim(SHIM, 'x'.repeat(32), ''))
+  other.run(buildPageShim(SHIM, '(() => { throw new Error() })', 'x'.repeat(32), ''))
   assert.equal(other.page.chrome.system, true)
-  assert.equal(buildPageShim(SHIM, '");alert(1);("', ''), '')
+  assert.equal(buildPageShim(SHIM, '(() => {})', '");alert(1);("', ''), '')
   assert.deepEqual(Object.keys(native.extension('off', { kind: 'offscreen' }).page.chrome), ['runtime'])
 })
 
@@ -1361,7 +1361,44 @@ test('a proxied request reaches the network part with its session, malformed one
   assert.deepEqual(seen, [])
   assert.equal((await handlers.handle(session, 'fetch.cancel', { id: '1' }, '')).ok, true)
   assert.deepEqual(seen, [['T', 'cancel', '1']])
-  // Task 7 之前没有接入
   const none = new NativeHandlers({ storage: async () => {}, now: () => 0 })
   assert.equal((await none.handle(session, 'fetch', { id: '1' }, JSON.stringify(good))).ok, false)
+})
+
+test('extension pages get the way to proxy requests, content scripts never do', async () => {
+  const cancelled = []
+  let pushing
+  const native = await world({ network: {
+    fetch: async (session, request) => {
+      pushing = (type, data) => native.router.push(session.token, type, request.id, data)
+      pushing('fetch.data', 'AA==')
+      return { status: 200, statusText: '', url: request.url, headers: [] }
+    },
+    cancel: (token, id) => cancelled.push(id), closed: () => {}
+  } })
+  for (const kind of ['background', 'offscreen', '']) {
+    const { run, page } = native.extension('page' + kind, { kind })
+    run(`var got = []; network.receive({ data: (...a) => got.push(['data', ...a]), end: (...a) => got.push(['end', ...a]), lost: () => got.push(['lost']) })
+      var answer; network.ask('fetch', { id: '1' }, ${JSON.stringify(JSON.stringify({ url: SITE, method: 'GET', headers: [], redirect: 'follow' }))}).then(value => { answer = value })`)
+    await settle()
+    await settle()
+    assert.equal(JSON.parse(page.answer.data).url, SITE)
+    pushing('fetch.end', '')
+    run(`network.tell('fetch.cancel', { id: '1' })`)
+    page.push('{"type":"fetch.data"}', 'x')
+    page.push('{"type":"fetch.end","id":5}', 'x')
+    await settle()
+    assert.deepEqual(plain(page.got), [['data', '1', 'AA=='], ['end', '1', '']])
+    run('hide()')
+    assert.deepEqual(plain(page.got).at(-1), ['lost'])
+    assert.equal(Object.keys(page.chrome).includes('network'), false)
+  }
+  assert.deepEqual(cancelled, ['1', '1', '1'])
+
+  const content = native.content('t1')
+  content.page.push('{"type":"fetch.data","id":"1"}', 'AA==')
+  assert.deepEqual(plain(content.page.errors), [])
+  content.run(`var made = (${SHIM})(${JSON.stringify(native.sessions.grant('t1', A))}, '')`)
+  assert.equal(typeof content.page.made.chrome, 'object')
+  assert.equal(content.page.made.network, undefined)
 })

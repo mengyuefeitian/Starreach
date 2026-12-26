@@ -247,10 +247,11 @@ export function buildInjection(scripts: InjectionSource[], shim: string, key: st
 // - 用 runJavaScriptOnDocumentStart 注入。扩展页面的 CSP 不允许内联脚本，但不限制这种注入。
 // - 作为页面的第一个 <script src> 普通脚本。只能应答给 resourceAccess 为 extension 的请求，不能让网页读到。
 // 只有应用用 ExpectedPage 打开的扩展页面能握手成功，其他地方运行它没有作用。系统自带的 window.chrome 可以赋值替换。
+// network 是 network.js 的内容，把页面的 fetch 和 XMLHttpRequest 换成代发的，只在这里使用，网页的注入脚本里没有。
 // kind 为 offscreen 时只有 runtime。background、offscreen 会发 page.ready，其余页面传空。密钥格式不对时返回空。
-export function buildPageShim(shim: string, key: string, kind: '' | 'background' | 'offscreen'): string {
+export function buildPageShim(shim: string, network: string, key: string, kind: '' | 'background' | 'offscreen'): string {
   return SECRET.test(key) ?
-    '{const made=(' + shim + '\n)("' + key + '","' + kind + '");if(made)window.chrome=made.chrome}' : ''
+    '{const made=(' + shim + '\n)("' + key + '","' + kind + '");if(made){window.chrome=made.chrome;(' + network + '\n)(made.network)}}' : ''
 }
 
 // 加在一次性模块开头的一行，交给 ModuleUrls.issue。参数不合格时返回空，此时不要发出地址

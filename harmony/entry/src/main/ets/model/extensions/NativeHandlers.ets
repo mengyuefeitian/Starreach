@@ -21,12 +21,13 @@
 //   page.ready                 后台和 offscreen 的脚本都执行过了，用 others 接入
 // i18n.detectLanguage 由垫片自己回答“无法识别”，不会到这里。
 //
-// 代发请求（NetworkWork 和垫片这一侧由 Task 7 实现，在此之前扩展页面用网页自己的 fetch，受 CORS 限制）：
-//   1. 垫片编一个本页内不重复的 id，调用 fetch。headers 是 [名字, 值] 的数组，body 是 base64，没有时不写。
+// 代发请求（原生侧见 ProxyFetch.ets，网页侧见 rawfile/extension/network.js，shim.js 只转交推送）：
+//   1. 网页侧编一个本页内不重复的 id，调用 fetch。headers 是 [名字, 值] 的数组，body 是 base64，没有时不写。
 //   2. 收到响应头后应答 ProxyResponse；连不上、地址不允许等情况应答失败，网页得到 TypeError。
 //   3. 内容用 Router.push(token, 'fetch.data', id, base64) 分块送达，最后一次是 push(token, 'fetch.end', id, 错误)，
-//      正常结束时错误为空。push 返回 false 表示会话已结束，应停止读取。分块可能早于第 2 步的应答到达，垫片要先存着。
-//   4. 垫片在 shim.js 的 pushes 里加 'fetch.data'、'fetch.end'，按 head.id 找到请求。中止时调用 fetch.cancel。
+//      正常结束时错误为空。push 返回 false 表示会话已结束，应停止读取。分块甚至 fetch.end 都可能早于第 2 步的应答到达，网页侧要先存着。
+//   4. 中止时调用 fetch.cancel，之后不再有推送。
+//   redirect 为 manual 且遇到重定向时，应答的 status 为 0，没有响应头和内容，也没有推送。
 //
 // 原生侧触发的事件用 Router.emit(id, 事件名, JSON 数组, false)：
 //   runtime.onInstalled  [{reason, previousVersion?}]    runtime.onStartup  []

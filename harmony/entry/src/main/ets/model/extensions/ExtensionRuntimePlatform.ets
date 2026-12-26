@@ -2,7 +2,6 @@
 // 第一次显示 ExtensionBackground 时建立；没有启用的扩展时不建立任何网页组件。
 //
 // 标签页接入时（Task 8）用 sessions、bridge 登记自己的网页组件，并补上 tabs、moduleUrl 和页面脚本要用的 modules。
-// 代发请求（Task 7）实现 NativeHandlers.ets 的 NetworkWork，交给下面的 network。
 import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { webview } from '@kit.ArkWeb';
@@ -14,11 +13,12 @@ import {
 } from './BackgroundPage';
 import { Args, Bridge, EXTENSION_BRIDGE, Outcome, Raw, Session, Sessions } from './Bridge';
 import { connectStorageEvents, extensionStorage } from './ExtensionStoragePlatform';
+import { ExtensionNetwork } from './FetchPlatform';
 import { buildPageShim } from './Injection';
 import { HostedPage, PageHost, PageKind } from './Lifecycle';
 import { defaultLocale } from './Manifest';
 import { Router } from './Messaging';
-import { AlarmInfo, ContextInfo, Handler, NativeHandlers, NetworkWork } from './NativeHandlers';
+import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
 import { createModuleUrls, readManifestText, readPackaged, serveExtension } from './SchemePlatform';
@@ -97,7 +97,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readonly shared: SharedExtensions;
   private readonly host: PageHost;
   private readonly alarms: AlarmClock;
-  private readonly network: NetworkWork | undefined = undefined;
+  private readonly network: ExtensionNetwork;
   private readonly storage: preferences.Preferences | undefined;
   private readonly controllers: Map<string, webview.WebviewController> = new Map();
   private readonly expected: Map<string, ExpectedPage> = new Map();
@@ -120,9 +120,11 @@ export class ExtensionRuntime implements ExtensionWatcher {
       gone: (token: string): void => this.sessions.close(token),
       later: later
     });
+    this.network = new ExtensionNetwork(context, (token: string, type: string, id: string, text: string): boolean =>
+      this.router.push(token, type, id, text));
     this.sessions = new Sessions(random, (session: Session): void => {
       this.router.leave(session.token);
-      this.network?.closed(session.token);
+      this.network.proxy.closed(session.token);
       this.host.sessionEnded(session.token);
     });
     this.alarms = new AlarmClock({
@@ -147,6 +149,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       ended: (id: string): void => {
         data.endSession(id);
         this.startTexts.delete(id);
+        this.network.forget(id);
       },
       alive: (webId: string): Promise<void> => this.isAlive(webId),
       seen: (id: string): string => this.saved(VERSION_KEY + id),
@@ -172,7 +175,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       contexts: (id: string): ContextInfo[] => this.contexts(id),
       offscreen: this.host,
       alarms: this.alarms,
-      network: this.network,
+      network: this.network.proxy,
       others: others,
       now: (): number => Date.now()
     });
@@ -347,7 +350,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
     const webId = kind + ':' + random();
     this.sessions.addWeb(webId, -1, false);
     this.sessions.navigated(webId, address, true);
-    files.set(SHIM_FILE, buildPageShim(this.rawFile('shim.js'), this.sessions.grant(webId, id), kind));
+    files.set(SHIM_FILE, buildPageShim(this.rawFile('shim.js'), this.rawFile('network.js'), this.sessions.grant(webId, id), kind));
     const page: HostedPage = {
       webId: webId, id: id, kind: kind, address: address, preface: preface, files: files
     };

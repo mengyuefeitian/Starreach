@@ -638,7 +638,7 @@ async function app(list = [item()]) {
   const pure = {}
   for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Manifest', 'Messaging', 'NativeHandlers', 'Resources',
     'Registry', 'ShimData', 'InstallQueue']) pure['./' + name] = await (cache[name] ??= loadFile(name))
-  const state = { list, saved: new Map(), step: undefined, ended: [] }
+  const state = { list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
     ...pure, '@kit.AbilityKit': {},
     './ExtensionInstaller': { ExtensionInstaller: class { cleanUp = async () => {}; remove = () => state.step() } },
@@ -659,6 +659,7 @@ async function app(list = [item()]) {
     '@kit.LocalizationKit': { i18n: { System: { getPreferredLanguageList: () => ['zh-Hans-CN'] } } },
     './ExtensionStoragePlatform': { connectStorageEvents: () => {}, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
     './PackagePlatform': { logFailure: () => {} },
+    './FetchPlatform': { ExtensionNetwork: class { proxy = { closed: token => state.closed.push(token) }; forget = id => state.forgotten.push(id) } },
     './SchemePlatform': { createModuleUrls: () => ({}), serveExtension: (controller, given) => served.push(given), readManifestText: async () => manifest, readPackaged: async () => '' }
   })
   const context = { filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } }
@@ -1069,4 +1070,19 @@ test('the platform side stops an extension before its files change and only runs
   const browser = source('components/Browser')
   assert.equal(browser.match(/ExtensionBackground\(/g).length, 1)
   assert.match(browser, /if \(BuildProfile\.DEBUG\) \{\s*(\/\/[^\n]*\s*)*ExtensionBackground\(\)/)
+})
+
+test('stopping an extension cancels its proxied requests and forgets its permissions', async () => {
+  const { runtime, state, view } = await app()
+  const shown = view()
+  await runtime.begin(shown.show)
+  await calm()
+  const [page] = shown.pages
+  const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+  const { token } = runtime.sessions.open(key, page.webId, page.address)
+  assert.deepEqual([state.closed, state.forgotten], [[], []])
+  state.list = [item(A, '1.0', false)]
+  runtime.changed()
+  assert.deepEqual([state.closed, state.forgotten], [[token], [A]])
+  runtime.end(shown.show)
 })

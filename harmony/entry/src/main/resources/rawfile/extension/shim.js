@@ -309,7 +309,8 @@
   }
 
   const portOf = head => head.ref !== undefined ? portsByRef[head.ref] : portsById[head.port]
-  // 代发请求等新的推送类型加在这里
+  // 代发请求的接收方，只有扩展自己的页面有，见 network.js
+  let requests
   const pushes = {
     __proto__: null,
     message: (head, text) => {
@@ -347,7 +348,9 @@
         const args = decode(text)
         if (isArray(args)) fire(events[head.event], args)
       }
-    }
+    },
+    'fetch.data': (head, text) => { if (requests !== undefined && typeof head.id === 'string') requests.data(head.id, text) },
+    'fetch.end': (head, text) => { if (requests !== undefined && typeof head.id === 'string') requests.end(head.id, text) }
   }
   function deliver(head, text) {
     try {
@@ -799,6 +802,7 @@
     gather(portsById)
     portsByRef = { __proto__: null }
     portsById = { __proto__: null }
+    if (requests !== undefined) requests.lost()
   }
   const comeBack = () => {
     if (!leaving) return
@@ -841,5 +845,7 @@
   if (!isPage && kind === 'background') apply(listen, W, ['DOMContentLoaded', ready, { __proto__: null, once: true }])
   if (!isPage && kind === 'offscreen') apply(listen, W, ['load', () => W.setTimeout(ready), { __proto__: null, once: true }])
 
-  return { chrome, moduleName, modulePassword }
+  // 代发请求只给扩展自己的页面。原生侧同样只接受它们调用
+  const network = isPage ? undefined : { ask, tell, receive: events => { requests = events } }
+  return { chrome, moduleName, modulePassword, network }
 })
