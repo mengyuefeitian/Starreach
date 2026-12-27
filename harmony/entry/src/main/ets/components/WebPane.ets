@@ -100,6 +100,7 @@ export struct WebPane {
   onPopupBlocked: (tab: BrowserTab, address: string) => void = () => {};
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
+  private beganAddress: string = '';
   onWindowExit: (tab: BrowserTab) => void = () => {};
   onExternalApp: (tab: BrowserTab, address: string) => void = () => {};
   @Prop passwordMode: string = 'local';
@@ -609,6 +610,7 @@ export struct WebPane {
           return;
         }
         this.hasNavigated = true;
+        this.beganAddress = event.url;
         this.clearPendingError();
         this.tab.navigationVersion++;
         this.tab.adReportReady = false;
@@ -663,11 +665,14 @@ export struct WebPane {
         if (this.isStale()) {
           return;
         }
+        // 网页在加载时可能已经用 pushState 换了地址，但这里报告的仍是开始时的地址
+        if (!this.tab.error && (event.url === this.beganAddress || this.isCurrentPage(event.url))) {
+          this.tab.adReportReady = true;
+        }
         if (this.tab.error) {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
           this.clearPendingError();
-          this.tab.adReportReady = true;
           this.tab.progress = 100;
           this.tab.address = event.url;
           try {

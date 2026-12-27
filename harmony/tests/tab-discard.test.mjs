@@ -805,6 +805,41 @@ test('a tab opened again announces its page before restoring it', async () => {
   assert.equal(calls.at(-1), 'load ' + SITE)
 })
 
+test('the ad count is ready also when the page changed its address while loading', async () => {
+  const START = SITE, MOVED = 'https://site.test/moved'
+  for (const [ended, now, isReady] of [[START, START, true], [START, MOVED, true], [MOVED, MOVED, true], ['https://site.test/older', MOVED, false]]) {
+    const tab = await tabOf({ adReportReady: true })
+    tab.controller.getUrl = () => now
+    tab.controller.getTitle = () => 'title'
+    const loaded = []
+    const pane = { tab, isStale: () => false, isCurrentPage: url => url === now, clearPendingError() {}, onPasswordField() {}, onNavigating() {}, updateNavigation() {},
+      updateConnection() {}, onLoaded() { loaded.push(tab.address) }, injectPasswordScript() {}, adBlocking: false }
+    inPane('onPageBegin', pane, ENUMS)({ url: START })
+    assert.equal(tab.adReportReady, false)
+    inPane('onPageEnd', pane, ENUMS)({ url: ended })
+    assert.equal(tab.adReportReady, isReady, ended + ' ' + now)
+    // 标题和地址只跟着现在的网页
+    assert.equal(loaded.length, ended === now ? 1 : 0)
+  }
+})
+
+test('the toolbar can reload a page whose renderer is gone, like the button on the page', async () => {
+  const went = []
+  const navigate = method('components/Browser.ets', 'navigate', ENUMS)
+  const run = (tab, command) => navigate.call({ inlineSearch: () => false, selected: () => tab, go: url => { went.push(url) }, returnTabToHome() {} }, command)
+  const gone = await tabOf({ attached: false, rendererExited: true, error: '网页暂不可用' })
+  assert.equal(run(gone, 'refresh'), true)
+  assert.deepEqual(went, [SITE])
+  assert.equal(run(gone, 'forward'), false)
+  // 首页和还没打开的标签页没有可以刷新的
+  assert.equal(run(await tabOf({ attached: false }), 'refresh'), false)
+  assert.deepEqual(went, [SITE])
+  // 按钮在没有网页时是禁用的
+  const buttons = source('components/Browser.ets').match(/LoadAction\(\{[^}]*\}/g)
+  assert.equal(buttons.length, 2)
+  for (const button of buttons) assert.match(button, /attached: this\.selected\(\)\.attached \|\| this\.selected\(\)\.rendererExited,/)
+})
+
 test('opening the file picker counts as input, even when the page never shows its file field', async () => {
   const tab = await tabOf()
   const pick = method('components/Browser.ets', 'handleFileSelector', ENUMS)
