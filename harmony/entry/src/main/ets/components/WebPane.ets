@@ -7,7 +7,7 @@ import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
 import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
-import { INPUT_BRIDGE, INPUT_WATCH, UNLOAD_WATCH } from '../model/TabDiscard';
+import { INPUT_BRIDGE, INPUT_WATCH, MEDIA_WATCH, PageWork, UNLOAD_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { Field, originOf, parseField } from '../model/PasswordPolicy';
@@ -19,6 +19,7 @@ import BuildProfile from 'BuildProfile';
 import { extensionRuntime } from '../model/extensions/ExtensionRuntimePlatform';
 import { ExtensionTab } from '../model/extensions/TabViewsPlatform';
 
+const FRAME_NAME_LENGTH = 20;
 const PASSWORD_BRIDGE: string = 'starreachPasswordBridge';
 
 // 网页只能调用这两个方法；没有本页令牌的调用一律丢弃。
@@ -41,21 +42,46 @@ class PasswordBridge {
   }
 }
 
-// 只报告用户改过网页里的内容，没有参数和返回值
+// 网页里有什么会丢失，只进不出。网页也能自己调用，最多让自己多保留一会儿
 class InputBridge {
-  private readonly onEdited: () => void;
+  // 组件已经被替换时没有
+  private readonly work: () => PageWork | undefined;
 
-  constructor(onEdited: () => void) {
-    this.onEdited = onEdited;
+  // 这样的网页只保留几个，多了一个就要再检查。不等到下次打开网页：那时内存最紧张
+  private readonly onMarked: () => void;
+
+  constructor(work: () => PageWork | undefined, onMarked: () => void) {
+    this.work = work;
+    this.onMarked = onMarked;
   }
 
   edited(): void {
-    this.onEdited();
+    this.work()?.edited();
+  }
+
+  warned(): void {
+    const work = this.work();
+    if (work) {
+      work.warned();
+      this.onMarked();
+    }
+  }
+
+  played(frame: string, isPartway: boolean): void {
+    const work = this.work();
+    if (!work) {
+      return;
+    }
+    work.played(String(frame).slice(0, FRAME_NAME_LENGTH), isPartway === true);
+    if (isPartway === true) {
+      this.onMarked();
+    }
   }
 }
 
 const INPUT_SCRIPT: ScriptItem = { script: INPUT_WATCH, scriptRules: ['*'] };
 const UNLOAD_SCRIPT: ScriptItem = { script: UNLOAD_WATCH, scriptRules: ['*'] };
+const MEDIA_SCRIPT: ScriptItem = { script: MEDIA_WATCH, scriptRules: ['*'] };
 // 恢复之后这么久还没有打开任何网页，就按地址打开
 const RESTORE_TIMEOUT_MS = 3000;
 
@@ -84,7 +110,7 @@ export struct WebPane {
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
   // 按顺序在网页脚本之前运行
-  @State private documentScripts: ScriptItem[] = BuildProfile.DEBUG ? [INPUT_SCRIPT, UNLOAD_SCRIPT] : [];
+  @State private documentScripts: ScriptItem[] = BuildProfile.DEBUG ? [INPUT_SCRIPT, UNLOAD_SCRIPT, MEDIA_SCRIPT] : [];
   @State private hasExtensionScripts: boolean = false;
   private extensions?: ExtensionTab;
   // 创建时的控制器。标签页换了控制器之后，这个组件迟到的事件不能再改标签页
@@ -103,7 +129,7 @@ export struct WebPane {
       this.extensions = context && extensionRuntime(context).openTab(this.tab.id, this.tab.privateMode,
         (scripts: ScriptItem[]): void => {
           this.hasExtensionScripts = scripts.length > 0;
-          this.documentScripts = [INPUT_SCRIPT].concat(scripts, [UNLOAD_SCRIPT]);
+          this.documentScripts = [INPUT_SCRIPT].concat(scripts, [UNLOAD_SCRIPT, MEDIA_SCRIPT]);
         });
     }
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
@@ -329,6 +355,8 @@ export struct WebPane {
   onAdsBlocked: (tab: BrowserTab, details: AdsBlockedDetails) => void = () => {};
   onAdSlotsHidden: (tab: BrowserTab, address: string, count: number) => void = () => {};
   onLoaded: (tab: BrowserTab) => void = () => {};
+  // 可能有内容会丢失的网页多了一个
+  onMarked: () => void = () => {};
   onChanged: () => void = () => {};
   onHistoryChanged: (tabId: number, canBack: boolean, canForward: boolean) => void = () => {};
   onScrollPosition: (tab: BrowserTab, y: number) => void = () => {};
@@ -360,11 +388,9 @@ export struct WebPane {
   // 没有启用扩展时也要知道有没有输入：扩展可能在网页打开之后才启用
   private watchInput(): void {
     try {
-      this.tab.controller.registerJavaScriptProxy(new InputBridge((): void => {
-        if (!this.isStale()) {
-          this.tab.work.edited();
-        }
-      }), INPUT_BRIDGE, ['edited']);
+      this.tab.controller.registerJavaScriptProxy(new InputBridge(
+        (): PageWork | undefined => this.isStale() ? undefined : this.tab.work,
+        (): void => this.onMarked()), INPUT_BRIDGE, ['edited', 'warned', 'played']);
     } catch {
       // 不知道有没有输入，就当作有
       this.tab.work.unwatched();

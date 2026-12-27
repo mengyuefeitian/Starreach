@@ -22,6 +22,7 @@ import {
 import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
 import { webview } from '@kit.ArkWeb';
+import { hidebug } from '@kit.PerformanceAnalysisKit';
 import { window } from '@kit.ArkUI';
 import { image } from '@kit.ImageKit';
 import { ConfigurationConstant } from '@kit.AbilityKit';
@@ -34,7 +35,7 @@ import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
 import { canAddTab, expiredTabIds, newestFirst, nextTabActivation, retainRecentTabs, restoreTabs, serializeTabs, tabExpiryDays } from '../model/TabSession';
-import { IDLE_CHECK, LIVE_TAB_LIMIT, LiveTab, MAX_STATE_BYTES, PageWork, TabKeeper } from '../model/TabDiscard';
+import { IDLE_CHECK, LiveTab, MAX_STATE_BYTES, PageWork, TabKeeper, tabLimit } from '../model/TabDiscard';
 import { ExtensionRuntime, extensionRuntime } from '../model/extensions/ExtensionRuntimePlatform';
 import { glassMenuOptions, settingsGlass } from '../model/ChromeMaterial';
 import { GlassAction, GlassSurface, GlassSymbol, GlassToolbar } from './GlassChrome';
@@ -229,7 +230,7 @@ export struct Browser {
   private extensionRuntime?: ExtensionRuntime;
   // 只在扩展启用时生效，见 TabDiscard.ets
   private readonly keeper: TabKeeper = new TabKeeper({
-    limit: LIVE_TAB_LIMIT,
+    limit: (): number => this.liveLimit(),
     isOn: (): boolean => this.extensionRuntime?.isOn() === true,
     tabs: (): LiveTab[] => this.tabs.map((tab: BrowserTab): LiveTab => this.liveTab(tab)),
     active: (): number => this.active,
@@ -1536,6 +1537,14 @@ export struct Browser {
     this.keeper.soon();
   }
 
+  private liveLimit(): number {
+    try {
+      return tabLimit(Number(hidebug.getSystemMemInfo().availableMem));
+    } catch {
+      return tabLimit(0);
+    }
+  }
+
   private liveTab(tab: BrowserTab): LiveTab {
     let hasMedia = false;
     try {
@@ -1550,7 +1559,8 @@ export struct Browser {
       isDownloading: Array.from(this.downloadTabs.values()).includes(tab.id),
       hasPrompt: this.askingTab === tab.id || this.passwordTab === tab.id || this.externalLink?.tabId === tab.id ||
         tab.blockedThreatUrl !== '',
-      isBusy: tab.work.isBusy(tab.progress), canReload: isWebAddress(tab.address)
+      isBusy: tab.work.isBusy(tab.progress), canReload: isWebAddress(tab.address),
+      isWarned: tab.work.isWarned, hasPlayed: tab.work.hasPlayed()
     };
     return live;
   }
@@ -1565,7 +1575,16 @@ export struct Browser {
       return true;
     }
     // 显示的不是标签页的地址：正在打开别的网页，或没有打开成功
-    return tab.attached && tab.controller.getUrl() === tab.address && await tab.controller.runJavaScript(IDLE_CHECK) === '1';
+    if (!tab.attached || tab.controller.getUrl() !== tab.address) {
+      return false;
+    }
+    const work = tab.work;
+    const answer = await tab.controller.runJavaScript(IDLE_CHECK);
+    if (answer === '2') {
+      // 能不能丢弃还要看这样的网页有几个
+      work.warned();
+    }
+    return answer === '1' || answer === '2';
   }
 
   // 去掉网页组件，标签页的编号、地址、标题和预览图都不变。切回去时由 activate 恢复
@@ -3653,7 +3672,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.117',
+              detail: '1.11.119',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3917,7 +3936,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.117',
+              detail: '1.11.119',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4900,7 +4919,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.117')
+            Text('版本 1.11.119')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6028,7 +6047,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.117',
+          detail: '1.11.119',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6365,6 +6384,7 @@ export struct Browser {
                 onAdSlotsHidden: (item, address, count) => this.accumulateAdSite(item, address, 0, count),
                 onAdsBlocked: (item, details) => this.recordBlockedAds(item, details),
                 onChanged: () => this.changed(), onLoaded: item => this.loaded(item),
+                onMarked: (): void => this.keeper.soon(),
                 onFavicon: (item, address, pixels) => this.saveFavicon(item, address, pixels),
                 onHistoryChanged: (id, canBack, canForward) => {
                   if (id === this.active) {

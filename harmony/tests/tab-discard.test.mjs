@@ -10,7 +10,8 @@ const load = async () => import('data:text/javascript,' + encodeURIComponent(str
 
 // 编号越小越久没用
 const page = (id, extra = {}) => ({ id, lastUsedAt: id * 10, isLive: true, version: 'v' + id, openerId: 0, hasUnsaved: false, isPosted: false,
-  isPlaying: false, isDownloading: false, hasPrompt: false, isBusy: false, canReload: true, ...extra })
+  isPlaying: false, isDownloading: false, hasPrompt: false, isBusy: false, canReload: true,
+  isWarned: false, hasPlayed: false, ...extra })
 const pages = (count, extra = {}) => Array.from({ length: count }, (_, i) => page(i + 1, extra[i + 1]))
 const order = async (tabs, active, limit = 2) => (await load()).discardable(tabs, active, limit)
 
@@ -51,6 +52,40 @@ for (const [name, extra] of [
   })
 }
 
+// 只因为登记了 beforeunload 又被点过而保留的，和播放到一半的，都有数量上限：TED、必应的每个网页都会是前一种
+const each = (ids, extra) => Object.fromEntries(ids.map(id => [id, extra]))
+const upTo = count => Array.from({ length: count }, (_, i) => i + 1)
+test('only the three most recently used pages that ask to be warned stay, the older ones go like any other', async () => {
+  assert.deepEqual(await order(pages(6, { 1: { isWarned: true } }), 6), [2, 3])
+  assert.deepEqual(await order(pages(9, each(upTo(9), { isWarned: true })), 9), [1, 2, 3, 4, 5, 6], 'the current and the latest pages count too')
+  assert.deepEqual(await order(pages(9, each([1, 2, 3, 5], { isWarned: true })), 9), [1, 4, 6])
+  // 按最近使用，不按编号
+  const mixed = [50, 30, 40, 60, 70, 80, 90].map((lastUsedAt, i) => page(i + 1, { lastUsedAt, isWarned: true }))
+  assert.deepEqual(await order(mixed, 7), [2, 3, 1, 4])
+})
+
+test('only the two most recently used pages with media played partway stay', async () => {
+  assert.deepEqual(await order(pages(6, { 1: { hasPlayed: true } }), 6), [2, 3])
+  assert.deepEqual(await order(pages(8, each(upTo(8), { hasPlayed: true })), 8), [1, 2, 3, 4, 5])
+  assert.deepEqual(await order(pages(8, each([1, 2, 7], { hasPlayed: true })), 8), [1, 3, 4, 5])
+  // 正在播放的也占位置
+  assert.deepEqual(await order(pages(8, { ...each([1, 2], { hasPlayed: true }), 7: { hasPlayed: true, isPlaying: true } }), 8), [1, 3, 4, 5])
+})
+
+test('pages kept for another reason do not use up those places', async () => {
+  const both = { isWarned: true, hasPlayed: true }
+  assert.deepEqual(await order(pages(8, { 1: { isWarned: true }, ...each([2, 3, 4], { isWarned: true, hasUnsaved: true }), 5: { isWarned: true } }), 8), [])
+  // 两种都有的，有一种留得下就留下
+  assert.deepEqual(await order(pages(9, each(upTo(9), both)), 9), [1, 2, 3, 4, 5, 6])
+  assert.deepEqual(await order(pages(9, { ...each(upTo(6), { isWarned: true }), 1: both, 2: both }), 9), [3])
+})
+
+test('input and other strong reasons have no cap', async () => {
+  for (const name of ['hasUnsaved', 'isPosted', 'isPlaying', 'isDownloading', 'hasPrompt']) {
+    assert.deepEqual(await order(pages(20, each(upTo(20), { [name]: true, isWarned: true, hasPlayed: true })), 20, 10), [], name)
+  }
+})
+
 test('a page opened by window.open and the page that opened it both stay, until one of them is closed', async () => {
   const opened = page(2, { openerId: 1 })
   const rest = [page(3), page(4), page(5), page(6)]
@@ -70,7 +105,7 @@ const keeper = async (tabs, { active = tabs.length, limit = 2, ask = async () =>
   const { TabKeeper } = await load()
   const made = { tabs, active, asked: [], gone: [], timers: [] }
   made.keeper = new TabKeeper({
-    limit, isOn, tabs: () => made.tabs, active: () => made.active,
+    limit: typeof limit === 'function' ? limit : () => limit, isOn, tabs: () => made.tabs, active: () => made.active,
     isIdle: id => { made.asked.push(id); return ask(id, made) },
     discard: id => { made.gone.push(id); made.tabs = made.tabs.map(tab => tab.id === id ? { ...tab, isLive: false } : tab) },
     later: (run, ms) => { made.timers.push(ms); const timer = setTimeout(run, ms > 100 ? 20 : 0); return () => clearTimeout(timer) }
@@ -112,6 +147,37 @@ test('what happens while a page is asked counts', async () => {
     await made.keeper.check()
     assert.equal(made.gone.includes(1), false, String(change))
   }
+})
+
+test('a page found to ask to be warned stays while there is room for it, and goes once there is not', async () => {
+  const mark = (id, state) => { state.tabs = state.tabs.map(tab => tab.id === id ? { ...tab, isWarned: true } : tab); return Promise.resolve(true) }
+  const room = await keeper(pages(5), { limit: 4, ask: (id, state) => id === 1 ? mark(id, state) : Promise.resolve(true) })
+  await room.keeper.check()
+  assert.deepEqual(room.gone, [2])
+  const full = await keeper(pages(7, each([2, 3, 4], { isWarned: true })), { limit: 6, ask: mark })
+  await full.keeper.check()
+  assert.deepEqual(full.gone, [1])
+})
+
+test('ten pages stay open while memory is plentiful, five while it is short or not known', async () => {
+  const { tabLimit } = await load()
+  const GB = 1024 * 1024
+  assert.deepEqual([4 * GB, 2.1 * GB, 1.8 * GB, 0.6 * GB, 0, NaN].map(tabLimit), [10, 10, 5, 5, 5, 5])
+})
+
+test('pages go only until there is enough memory again', async () => {
+  let limit = 5
+  const made = await keeper(pages(12), { limit: () => limit, ask: async id => { if (id === 4) limit = 10; return true } })
+  await made.keeper.check()
+  assert.deepEqual(made.gone, [1, 2, 3])
+})
+
+test('pages that only might hold something stay within the caps even when memory is short', async () => {
+  const tabs = pages(50).map(tab => ({ ...tab, isWarned: tab.id % 2 === 0, hasPlayed: tab.id % 3 === 0 }))
+  const made = await keeper(tabs, { limit: 5 })
+  await made.keeper.check()
+  // 最近的 3 个 48 49 50，等待提醒的 46 48 50，播放过的 45 48
+  assert.deepEqual(made.tabs.filter(tab => tab.isLive).map(tab => tab.id), [45, 46, 48, 49, 50])
 })
 
 test('checks do not run side by side, and one asked for meanwhile runs afterwards', async () => {
@@ -171,6 +237,33 @@ test('going back to pages after input marks them again, for as long as the web v
   clean.committed(NEW, true)
   clean.committed(OLD, true)
   assert.equal(clean.hasUnsaved, false)
+})
+
+test('asking to be warned is a mark of its own, and comes back when going back', async () => {
+  const { page } = await work()
+  page.warned()
+  assert.deepEqual([page.isWarned, page.hasUnsaved], [true, false])
+  page.committed(NEW, true)
+  assert.equal(page.isWarned, false)
+  page.committed(OLD, true)
+  assert.deepEqual([page.isWarned, page.hasUnsaved], [true, false])
+})
+
+test('media played partway in any frame counts until every frame says otherwise or another page is opened', async () => {
+  const { page } = await work()
+  assert.equal(page.hasPlayed(), false)
+  page.played('a', true)
+  page.played('b', true)
+  page.played('a', false)
+  assert.equal(page.hasPlayed(), true)
+  page.played('b', false)
+  assert.equal(page.hasPlayed(), false)
+  page.played('a', true)
+  page.committed(NEW, true)
+  assert.equal(page.hasPlayed(), false)
+  // 网页也能调用，不能让它占用很多内存
+  for (let i = 0; i < 1000; i++) page.played('x' + i, true)
+  assert.ok(page.frames.size <= 32)
 })
 
 test('the result of a POST request is known, also after going back to it', async () => {
@@ -303,8 +396,8 @@ test('drawing on a canvas is input, moving over it or scrolling elsewhere is not
 // TED、必应等在每个网页都登记，只为统计。与浏览器自己的规则相同：用户没有操作过的网页不算
 const unloading = async hasBeenActive => {
   const { INPUT_BRIDGE, UNLOAD_WATCH } = await load()
-  const page = vm.createContext({ calls: [], added: [], navigator: hasBeenActive === undefined ? {} : { userActivation: { hasBeenActive } } })
-  vm.runInContext(`var window = globalThis; window.${INPUT_BRIDGE} = { edited() { calls.push(1) } };
+  const page = vm.createContext({ calls: [], edits: [], added: [], navigator: hasBeenActive === undefined ? {} : { userActivation: { hasBeenActive } } })
+  vm.runInContext(`var window = globalThis; window.${INPUT_BRIDGE} = { edited() { edits.push(1) }, warned() { calls.push(1) } };
     class EventTarget { addEventListener(...given) { added.push([this, ...given]); return 'made' } }
     globalThis.EventTarget = EventTarget; var target = new EventTarget(); var native = EventTarget.prototype.addEventListener;
     window.addEventListener = native; ${UNLOAD_WATCH}`, page)
@@ -325,7 +418,7 @@ test('a page that asks to be warned before it closes is kept once the user has u
     assert.equal(page.calls.length, 0)
     fire(type)
     fire(type)
-    assert.equal(page.calls.length, 1)
+    assert.deepEqual([page.calls.length, page.edits.length], [1, 0], 'not input')
   }
   // 操作之后才登记；不知道有没有操作过
   for (const active of [true, undefined]) {
@@ -365,22 +458,115 @@ test('a page is asked before it goes, and so are its frames', async () => {
   const frame = (extra = {}, frames = []) => ({ onbeforeunload: null, length: frames.length, ...frames, ...extra })
   const main = (extra, frames = []) => { const made = frame(extra, frames); made.window = made; return made }
   assert.equal(ask(main()), 1)
-  assert.equal(ask(main({ onbeforeunload: () => {} })), 0)
+  // 0 不能丢弃，1 可以，2 用户操作过而且登记了 beforeunload
+  assert.equal(ask(main({ onbeforeunload: () => {} })), 2)
   const used = hasBeenActive => ({ onbeforeunload: () => {}, navigator: { userActivation: { hasBeenActive } } })
-  assert.deepEqual([ask(main(used(true))), ask(main(used(false)))], [0, 1])
+  assert.deepEqual([ask(main(used(true))), ask(main(used(false)))], [2, 1])
   // 用 addEventListener 登记的，由 UNLOAD_WATCH 记在网页上
   const warned = hasBeenActive => ({ starreachWarns: true, navigator: { userActivation: { hasBeenActive } } })
-  assert.deepEqual([ask(main(warned(true))), ask(main(warned(false)))], [0, 1])
-  assert.equal(ask(main({}, [frame(), frame({}, [frame({ onbeforeunload: () => {} })])])), 0)
+  assert.deepEqual([ask(main(warned(true))), ask(main(warned(false)))], [2, 1])
+  assert.equal(ask(main({}, [frame(), frame({}, [frame({ onbeforeunload: () => {} })])])), 2)
   // 空白框架里不运行监听输入的脚本，里面有能编辑的内容就当作改过
   const doc = (designMode, found) => ({ designMode, querySelector: () => found ? {} : null })
   assert.equal(ask(main({}, [frame({ document: doc('on', false) })])), 0)
+  assert.equal(ask(main(used(true), [frame({ document: doc('on', false) })])), 0, 'the stronger reason')
   assert.equal(ask(main({}, [frame({}, [frame({ document: doc('off', true) })])])), 0)
   assert.equal(ask(main({}, [frame({ document: doc('off', false) })])), 1)
   assert.equal(ask(main({}, [frame({ document: doc('on', true), starreachWatched: true })])), 1)
   // 别的网站的框架读不到，由框架自己的脚本报告
   const foreign = new Proxy({}, { get: () => { throw new Error('cross-origin') } })
   assert.equal(ask(main({}, [foreign, frame()])), 1)
+  assert.equal(ask(main({}, [foreign, frame({ onbeforeunload: () => {} })])), 2)
+})
+
+// ---- 播放到一半的媒体 ----
+const playing = async (extra = {}) => {
+  const { INPUT_BRIDGE, MEDIA_WATCH } = await load()
+  const page = vm.createContext({ told: [] })
+  vm.runInContext(`var window = globalThis;
+    class EventTarget {
+      constructor() { this.heard = [] }
+      addEventListener(name, run, capture) { this.heard.push({ name, run, capture }) }
+      emit(name) { for (const item of [...this.heard]) if (item.name === name) item.run({ type: name, target: this }) }
+    }
+    class HTMLMediaElement extends EventTarget {
+      constructor(set) { super(); Object.assign(this, { currentTime: 0, ended: false, loop: false, muted: false, isConnected: true, played: { length: 1 } }, set) }
+      play() { return 'promise' }
+    }
+    globalThis.EventTarget = EventTarget; globalThis.HTMLMediaElement = HTMLMediaElement;
+    var root = new EventTarget(); window.addEventListener = (...given) => root.addEventListener(...given);
+    var native = HTMLMediaElement.prototype.play;
+    var make = set => new HTMLMediaElement(set);
+    // 事件先经过窗口，再到元素；不在网页里的元素只有后一步
+    var emit = (media, name) => { if (media.isConnected) for (const item of [...root.heard]) if (item.name === name && item.capture) item.run({ type: name, target: media }); media.emit(name) };
+    window.${INPUT_BRIDGE} = { played: (frame, isPartway) => told.push([frame, isPartway]) };
+    ${MEDIA_WATCH}`, page)
+  const media = page.make(extra)
+  return { page, media, told: () => page.told.map(([, isPartway]) => isPartway),
+    at: (time, name = 'timeupdate', on = media) => { on.currentTime = time; page.emit(on, name) } }
+}
+
+test('media played past a few seconds is reported once, and not any more when it ends or is replaced', async () => {
+  for (const end of [run => { run.media.ended = true; run.at(90, 'ended') }, run => run.at(0, 'emptied'), run => run.at(0, 'seeked')]) {
+    const run = await playing()
+    run.at(0, 'playing')
+    run.at(2.9)
+    assert.deepEqual(run.told(), [])
+    run.at(3.5)
+    run.at(4)
+    run.at(4, 'pause')
+    assert.deepEqual(run.told(), [true])
+    end(run)
+    assert.deepEqual(run.told(), [true, false])
+    assert.equal(new Set(run.page.told.map(([frame]) => frame)).size, 1)
+  }
+})
+
+test('a silent loop, and media the page only moved to a position, do not count', async () => {
+  for (const extra of [{ loop: true, muted: true }, { played: { length: 0 } }]) {
+    const run = await playing(extra)
+    run.at(0, 'playing')
+    run.at(8)
+    assert.deepEqual(run.told(), [])
+  }
+  for (const extra of [{ loop: true }, { muted: true }]) {
+    const run = await playing(extra)
+    run.at(0, 'playing')
+    run.at(8)
+    assert.deepEqual(run.told(), [true])
+  }
+})
+
+test('media that was never put into the page is seen when it is played', async () => {
+  const run = await playing({ isConnected: false })
+  assert.equal(run.media.play(), 'promise')
+  run.at(5)
+  assert.deepEqual(run.told(), [true])
+  assert.equal(vm.runInContext('HTMLMediaElement.prototype.play.name === native.name', run.page), true)
+})
+
+test('media taken out of the page does not count, others in it still do', async () => {
+  const run = await playing()
+  run.at(0, 'playing')
+  run.at(5)
+  const other = run.page.make({})
+  run.at(5, 'playing', other)
+  run.media.isConnected = false
+  run.at(5, 'pause')
+  assert.deepEqual(run.told(), [true])
+  other.isConnected = false
+  run.at(5, 'pause', other)
+  run.at(5, 'timeupdate', other)
+  assert.deepEqual(run.told(), [true, false])
+})
+
+test('a frame that goes away takes its media with it, and brings it back when shown again', async () => {
+  const run = await playing()
+  run.at(5, 'playing')
+  run.page.root.emit('pagehide')
+  assert.deepEqual(run.told(), [true, false])
+  run.page.root.emit('pageshow')
+  assert.deepEqual(run.told(), [true, false, true])
 })
 
 test('a frame that is watched says so, without showing up in lists', async () => {
@@ -388,10 +574,9 @@ test('a frame that is watched says so, without showing up in lists', async () =>
   assert.equal(vm.runInContext('window.starreachWatched === true && !Object.keys(window).includes("starreachWatched")', page), true)
 })
 
-test('the script does nothing without its bridge', async () => {
-  const { INPUT_WATCH } = await load()
-  const page = vm.createContext({})
-  vm.runInContext('var window = globalThis;' + INPUT_WATCH, page)
+test('the scripts do nothing without their bridge', async () => {
+  const { INPUT_WATCH, MEDIA_WATCH } = await load()
+  for (const script of [INPUT_WATCH, MEDIA_WATCH]) vm.runInContext('var window = globalThis;' + script, vm.createContext({}))
 })
 
 // ---- 接到界面上 ----
@@ -437,6 +622,28 @@ const tabOf = async (extra = {}) => {
 const browserOf = tab => ({ tabs: [tab], active: 9, screen: 'web', askingTab: 0, passwordTab: 0, downloadTabs: new Map(),
   setPasswordField() {}, changed() {}, secureOrigin: () => '', defaultSiteDecision: () => 'allow', siteDecision: () => 'allow', sitePermissions: [] })
 
+test('what the page reports reaches the tab, unless its web view was replaced', async () => {
+  const text = source('components/WebPane.ets')
+  const InputBridge = new Function(stripTypeScriptTypes(cut(text, text.indexOf('class InputBridge')).slice(text.indexOf('class InputBridge'))) + ';const FRAME_NAME_LENGTH = 20;return InputBridge')()
+  for (const isStale of [false, true]) {
+    const tab = await tabOf()
+    let bridge, names, checks = 0
+    tab.controller.registerJavaScriptProxy = (made, name, methods) => { bridge = made; names = methods }
+    method('components/WebPane.ets', 'watchInput', { InputBridge, INPUT_BRIDGE: 'x' }).call({ tab, isStale: () => isStale, onMarked: () => { checks++ } })
+    assert.deepEqual(names, ['edited', 'warned', 'played'])
+    bridge.warned()
+    bridge.played('a', true)
+    bridge.played('b', false)
+    // 超出数量的旧网页现在就丢弃，不等到下次打开网页、内存最紧张的时候
+    assert.equal(checks, isStale ? 0 : 2)
+    assert.deepEqual([tab.work.isWarned, tab.work.hasPlayed(), tab.work.hasUnsaved], [!isStale, !isStale, false])
+    const shown = await live(tab)
+    assert.deepEqual([shown.isWarned, shown.hasPlayed], [!isStale, !isStale])
+    bridge.edited()
+    assert.equal(tab.work.hasUnsaved, !isStale)
+  }
+})
+
 test('opening the file picker counts as input, even when the page never shows its file field', async () => {
   const tab = await tabOf()
   const pick = method('components/Browser.ets', 'handleFileSelector', ENUMS)
@@ -473,8 +680,20 @@ test('a page that shows another address than its tab, or does not agree, stays',
   assert.equal(await idle(tab), false)
   const warned = await tabOf()
   warned.controller.runJavaScript = async () => '0'
-  assert.equal(await idle(warned), false)
+  assert.deepEqual([await idle(warned), warned.work.isWarned], [false, false])
+  // 可以丢弃，但要记下来，由数量上限决定
+  warned.controller.runJavaScript = async () => '2'
+  assert.deepEqual([await idle(warned), warned.work.isWarned], [true, true])
   assert.equal(await idle(await tabOf({ attached: false, rendererExited: true })), true)
+})
+
+test('the limit follows the memory the system has left', async () => {
+  const globals = await load()
+  const limitWith = getSystemMemInfo => method('components/Browser.ets', 'liveLimit', { ...globals, hidebug: { getSystemMemInfo } }).call({})
+  assert.equal(limitWith(() => ({ availableMem: 3000000n })), 10)
+  assert.equal(limitWith(() => ({ availableMem: 1000000n })), 5)
+  assert.equal(limitWith(() => { throw new Error() }), 5)
+  assert.match(source('components/Browser.ets'), /limit: \(\): number => this\.liveLimit\(\),/)
 })
 
 const discard = async tab => { method('components/Browser.ets', 'discard', { webview, ...await load() }).call(browserOf(tab), 1) }
@@ -562,10 +781,10 @@ test('late events of a web view that was replaced do not touch the tab', async (
 
 test('each fact about a page is recorded where it happens', () => {
   const pane = flat('components/WebPane.ets'), browser = flat('components/Browser.ets')
-  assert.match(pane, /new InputBridge\(\(\): void => \{ if \(!this\.isStale\(\)\) \{ this\.tab\.work\.edited\(\); \} \}\)/)
   assert.match(pane, /this\.tab\.work\.starting\(request\.getRequestMethod\(\) === 'POST'\)/)
   assert.match(pane, /catch \{[^}]*this\.tab\.work\.unwatched\(\); \}/)
   assert.match(pane, /aboutToAppear\(\): void \{ this\.ownController = this\.tab\.controller;/)
+  assert.match(browser, /onMarked: \(\): void => this\.keeper\.soon\(\),/)
   assert.match(browser, /tab\.pendingWindow = true; tab\.openerId = source\.id;/)
   assert.match(browser, /this\.downloadTabs\.set\(record\.id, tab\.id\); item\.start/)
   assert.match(browser, /if \(record\.status !== 'active'\) \{ this\.downloadTabs\.delete\(record\.id\); \}/)
@@ -593,8 +812,8 @@ test('the limit works only with an extension that is on, in debug builds', () =>
   assert.match(browser, /if \(BuildProfile\.DEBUG\) \{[^}]*\{[^}]*\}[^}]*this\.extensionRuntime = extensionRuntime\(/)
   assert.match(browser, /this\.extensionRuntime\.onRunnable = \(\): void => this\.keeper\.soon\(\);/)
   const pane = flat('components/WebPane.ets')
-  assert.match(pane, /documentScripts: ScriptItem\[\] = BuildProfile\.DEBUG \? \[INPUT_SCRIPT, UNLOAD_SCRIPT\] : \[\]/)
+  assert.match(pane, /documentScripts: ScriptItem\[\] = BuildProfile\.DEBUG \? \[INPUT_SCRIPT, UNLOAD_SCRIPT, MEDIA_SCRIPT\] : \[\]/)
   // 登记监听的脚本在扩展之后：扩展用的是改写之前的
-  assert.match(pane, /this\.documentScripts = \[INPUT_SCRIPT\]\.concat\(scripts, \[UNLOAD_SCRIPT\]\);/)
+  assert.match(pane, /this\.documentScripts = \[INPUT_SCRIPT\]\.concat\(scripts, \[UNLOAD_SCRIPT, MEDIA_SCRIPT\]\);/)
   assert.match(pane, /if \(BuildProfile\.DEBUG\) \{ this\.watchInput\(\); \} this\.restore\(\);/)
 })

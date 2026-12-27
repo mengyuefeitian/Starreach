@@ -1,9 +1,16 @@
 // 扩展启用时，每个打开着的网页都多占内存，太多时应用会被系统结束。所以只保留一定数量的网页，
 // 超出时丢弃最久没用的：标签页还在，切回去时恢复。会丢失用户内容的网页不丢弃，宁可超出。
+// 只是可能有内容的（isWarned、hasPlayed）只保留最近用过的几个。
 
-export const LIVE_TAB_LIMIT = 10;
+const LIVE_TAB_LIMIT = 10;
+// 内存紧张时少留几个。TED、必应这样的网页每个多占约 170 MB，10 个网页时系统日志里的可用内存最低只有约 800 MB，
+// 600 MB 就开始结束应用。这里读到的数比系统日志里的多约 300 MB，打开新网页时还会一下子少 100 多 MB，所以要早一点
+const SHORT_TAB_LIMIT = 5;
+const SHORT_MEMORY_KB = 2000 * 1024;
 // 最近用过的几个不丢弃：不能丢弃的网页很多时，来回切换的两个网页不会每次都重新加载
 const RECENT_KEPT = 3;
+const WARNED_KEPT = 3;
+const PLAYED_KEPT = 2;
 // 系统建议恢复的状态不超过这个大小，再大可能出错。网页能用 pushState 把它变得很大
 export const MAX_STATE_BYTES = 512 * 1024;
 // 一直加载不完的网页、没有结果的提交，过了这么久就不再当作正在进行
@@ -14,6 +21,8 @@ const SILENCE_MS = 60000;
 // 切换标签页后等一下再检查，让刚离开的网页先存好预览图，也避免连续切换时反复检查
 const CHECK_DELAY_MS = 1500;
 const ANSWER_TIMEOUT_MS = 2000;
+// 一个网页里最多记住这么多个有媒体的框架
+const FRAMES_KEPT = 32;
 
 export interface LiveTab {
   id: number;
@@ -35,10 +44,24 @@ export interface LiveTab {
   isBusy: boolean;
   // 能按地址重新打开。about:blank 里由别的网页写入的内容不能
   canReload: boolean;
+  // 登记了 beforeunload，用户也操作过。TED、必应、GitHub 点一下就是这样，不一定有内容
+  isWarned: boolean;
+  // 视频或音频播放到一半
+  hasPlayed: boolean;
 }
 
 function isLinked(tab: LiveTab, live: LiveTab[]): boolean {
   return live.some((item: LiveTab): boolean => item.id !== tab.id && (item.id === tab.openerId || item.openerId === tab.id));
+}
+
+// availableKb：系统可用的内存。不知道时当作紧张，会丢失内容的网页反正不丢弃
+export function tabLimit(availableKb: number): number {
+  return availableKb > SHORT_MEMORY_KB ? LIVE_TAB_LIMIT : SHORT_TAB_LIMIT;
+}
+
+// 一定要保留。正在播放的另算
+function isHeld(tab: LiveTab, live: LiveTab[]): boolean {
+  return tab.hasUnsaved || tab.isPosted || tab.isDownloading || tab.hasPrompt || tab.isBusy || !tab.canReload || isLinked(tab, live);
 }
 
 // 可以丢弃的标签页，最久没用的在前。没有超出时为空
@@ -47,15 +70,19 @@ export function discardable(tabs: LiveTab[], active: number, limit: number): num
   if (live.length <= limit) {
     return [];
   }
-  return live.sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id)
-    .slice(0, -RECENT_KEPT)
-    .filter((tab: LiveTab): boolean => tab.id !== active && !tab.hasUnsaved && !tab.isPosted && !tab.isPlaying &&
-      !tab.isDownloading && !tab.hasPrompt && !tab.isBusy && tab.canReload && !isLinked(tab, live))
+  live.sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id);
+  // 正在用的、最近用过的和正在播放的也占数量：这些网页大多很大，另算时加起来仍会让内存不够
+  const loose = live.filter((tab: LiveTab): boolean => !isHeld(tab, live));
+  const played = loose.filter((tab: LiveTab): boolean => tab.hasPlayed).slice(-PLAYED_KEPT);
+  const warned = loose.filter((tab: LiveTab): boolean => tab.isWarned).slice(-WARNED_KEPT);
+  const recent = live.slice(-RECENT_KEPT);
+  return loose.filter((tab: LiveTab): boolean => tab.id !== active && !tab.isPlaying && !recent.includes(tab) &&
+    !played.includes(tab) && !warned.includes(tab))
     .map((tab: LiveTab): number => tab.id);
 }
 
 export interface KeeperWork {
-  limit: number;
+  limit: () => number;
   // 有启用的扩展
   isOn: () => boolean;
   tabs: () => LiveTab[];
@@ -112,7 +139,7 @@ export class TabKeeper {
   }
 
   private next(kept: Set<number>): number | undefined {
-    return this.work.isOn() ? discardable(this.work.tabs(), this.work.active(), this.work.limit)
+    return this.work.isOn() ? discardable(this.work.tabs(), this.work.active(), this.work.limit())
       .find((id: number): boolean => !kept.has(id)) : undefined;
   }
 
@@ -137,10 +164,14 @@ export class TabKeeper {
 export class PageWork {
   hasUnsaved: boolean = false;
   isPosted: boolean = false;
+  isWarned: boolean = false;
   private readonly now: () => number;
   // 这个组件里有过这样的网页。后退回去时，网页可能带着之前的内容，但不会再有输入事件
   private hadUnsaved: boolean = false;
   private hadPosted: boolean = false;
+  private hadWarned: boolean = false;
+  // 有播放到一半的媒体的框架
+  private readonly frames: Set<string> = new Set();
   private cannotWatch: boolean = false;
   private isPosting: boolean = false;
   private startedAt: number = 0;
@@ -154,6 +185,23 @@ export class PageWork {
   edited(): void {
     this.hasUnsaved = true;
     this.hadUnsaved = true;
+  }
+
+  warned(): void {
+    this.isWarned = true;
+    this.hadWarned = true;
+  }
+
+  played(frame: string, isPartway: boolean): void {
+    if (!isPartway) {
+      this.frames.delete(frame);
+    } else if (this.frames.size < FRAMES_KEPT) {
+      this.frames.add(frame);
+    }
+  }
+
+  hasPlayed(): boolean {
+    return this.frames.size > 0;
   }
 
   // 不能知道有没有输入
@@ -173,6 +221,8 @@ export class PageWork {
     this.isPosted = this.isPosting || (isReturning && this.hadPosted);
     this.hadPosted = this.hadPosted || this.isPosted;
     this.isPosting = false;
+    this.isWarned = isReturning && this.hadWarned;
+    this.frames.clear();
     this.hasUnsaved = this.cannotWatch || !isWatchable || (isReturning && this.hadUnsaved);
   }
 
@@ -195,7 +245,7 @@ export class PageWork {
   }
 }
 
-// 丢弃之前问网页。返回 1 才能丢弃；弹出了对话框或没有反应时没有回答。
+// 丢弃之前问网页。返回 0 不能丢弃，1 可以，2 是用户操作过而且登记了 beforeunload；弹出了对话框或没有反应时没有回答。
 // 这里还要查两种别处看不到的：
 // - 登记了 beforeunload 的网页，用户后来有没有操作过。拖动、网页拦下的触摸没有 click，UNLOAD_WATCH 收不到。
 //   用 onbeforeunload 属性或标签写的，也只能在这里看到。
@@ -204,17 +254,18 @@ const WATCHED = 'starreachWatched';
 const WARNS = 'starreachWarns';
 export const IDLE_CHECK = `(() => {
   const editable = 'textarea,select,input:not([type=hidden]),[contenteditable]:not([contenteditable=false])';
-  const asks = view => {
+  let isWarned = false;
+  const holds = view => {
     try {
       if ((typeof view.onbeforeunload === 'function' || view.${WARNS}) &&
-        view.navigator?.userActivation?.hasBeenActive !== false) return true;
+        view.navigator?.userActivation?.hasBeenActive !== false) isWarned = true;
       if (view !== window && !view.${WATCHED} && view.document &&
         (view.document.designMode === 'on' || view.document.querySelector(editable))) return true;
-      for (let i = 0; i < view.length; i++) if (asks(view[i])) return true;
+      for (let i = 0; i < view.length; i++) if (holds(view[i])) return true;
     } catch {}
     return false;
   };
-  return asks(window) ? 0 : 1;
+  return holds(window) ? 0 : isWarned ? 2 : 1;
 })()`;
 
 // ---- 用户输入 ----
@@ -242,7 +293,7 @@ export const INPUT_WATCH = `(() => {
     window.addEventListener(name, seen, true);
 })()`;
 
-// 网页登记了 beforeunload，表示离开时可能丢失内容。
+// 网页登记了 beforeunload，表示离开时可能丢失内容。只是可能，所以与输入分开报告。
 // - 用户点过或按过键才算，与浏览器自己的规则相同。很多网站（TED、必应）在每个网页都登记，只为统计，都算上就丢弃不了。
 // - 放在扩展的脚本之后：扩展用的是改写之前的 addEventListener，沉浸式翻译在每个网页登记的不算。
 export const UNLOAD_WATCH = `(() => {
@@ -253,7 +304,7 @@ export const UNLOAD_WATCH = `(() => {
   const report = () => {
     if (isDone) return;
     isDone = true;
-    bridge.edited();
+    bridge.warned();
   };
   const used = event => { if (isAsked && event.isTrusted) report(); };
   window.addEventListener('click', used, true);
@@ -267,6 +318,49 @@ export const UNLOAD_WATCH = `(() => {
         if (navigator.userActivation?.hasBeenActive !== false) report();
       }
       return apply(add, self, given);
+    }
+  });
+})()`;
+
+// 播放到一半的视频和音频，丢弃后会从头开始。
+// - 播放超过几秒、没有播放完才算；没有声音的循环播放多半是装饰，不算。
+// - 在每个框架里运行，各自报告自己的，别的网站的框架也一样。
+// - 没有放进网页的 Audio 不经过窗口，调用 play 时才知道。放在 shadow root 里又不是由脚本开始播放的看不到。
+export const MEDIA_WATCH = `(() => {
+  const bridge = window.${INPUT_BRIDGE};
+  if (!bridge) return;
+  const START_SECONDS = 3;
+  const frame = Math.random().toString(36).slice(2);
+  const met = new WeakSet(), placed = new WeakSet(), partway = new Set();
+  let isReported = false;
+  const tell = value => {
+    if (value === isReported) return;
+    isReported = value;
+    bridge.played(frame, value);
+  };
+  const look = event => {
+    const media = event.target;
+    if (media.isConnected) placed.add(media);
+    if (media.currentTime > START_SECONDS && !media.ended && media.played.length > 0 && !(media.loop && media.muted)) partway.add(media);
+    else partway.delete(media);
+    // 从网页里去掉的，用户已经看不到
+    for (const item of partway) if (!item.isConnected && placed.has(item)) partway.delete(item);
+    tell(partway.size > 0);
+  };
+  const meet = media => {
+    if (!(media instanceof HTMLMediaElement) || met.has(media)) return;
+    met.add(media);
+    for (const name of ['playing', 'timeupdate', 'pause', 'seeked', 'emptied', 'ended']) media.addEventListener(name, look);
+  };
+  for (const name of ['play', 'playing', 'timeupdate']) window.addEventListener(name, event => meet(event.target), true);
+  window.addEventListener('pagehide', () => tell(false));
+  window.addEventListener('pageshow', () => tell(partway.size > 0));
+  const proto = HTMLMediaElement.prototype, apply = Reflect.apply;
+  proto.play = new Proxy(proto.play, {
+    __proto__: null,
+    apply: (play, self, given) => {
+      meet(self);
+      return apply(play, self, given);
     }
   });
 })()`;
