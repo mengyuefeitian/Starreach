@@ -105,6 +105,7 @@ const keeper = async (tabs, { active = tabs.length, limit = 2, ask = async () =>
   const { TabKeeper } = await load()
   const made = { tabs, active, asked: [], gone: [], timers: [] }
   made.keeper = new TabKeeper({
+    asking: () => made.onAsking?.(),
     limit: typeof limit === 'function' ? limit : () => limit, isOn, tabs: () => made.tabs, active: () => made.active,
     isIdle: id => { made.asked.push(id); return ask(id, made) },
     discard: id => { made.gone.push(id); made.tabs = made.tabs.map(tab => tab.id === id ? { ...tab, isLive: false } : tab) },
@@ -216,6 +217,23 @@ test('pages that only might hold something stay within the caps even when memory
   assert.deepEqual(made.tabs.filter(tab => tab.isLive).map(tab => tab.id), [45, 46, 48, 49, 50])
 })
 
+test('a page that no longer holds an editor is asked again at the next check', async () => {
+  const holding = new Set()
+  let hasEditor = true
+  const made = await keeper(pages(5), { limit: 4, ask: async id => {
+    if (id === 1 && hasEditor) { holding.add(1); made.tabs = made.tabs.map(tab => tab.id === 1 ? { ...tab, hasUnsaved: true } : tab); return false }
+    return true
+  } })
+  made.onAsking = () => { if (holding.delete(1)) made.tabs = made.tabs.map(tab => tab.id === 1 ? { ...tab, hasUnsaved: false } : tab) }
+  await made.keeper.check()
+  assert.deepEqual(made.gone, [2])
+  hasEditor = false
+  made.tabs = made.tabs.concat([page(6)])
+  made.active = 6
+  await made.keeper.check()
+  assert.deepEqual(made.gone, [2, 1])
+})
+
 test('checks do not run side by side, and one asked for meanwhile runs afterwards', async () => {
   let release
   const made = await keeper(pages(4), { limit: 3, ask: () => new Promise(resolve => { release = resolve }) })
@@ -246,7 +264,7 @@ test('a page that keeps reporting does not put the check off, switching tabs doe
   const { TabKeeper } = await load()
   const timers = []
   const asks = []
-  const made = new TabKeeper({ limit: () => 2, isOn: () => true, tabs: () => { asks.push(1); return [] }, active: () => 1,
+  const made = new TabKeeper({ asking() {}, limit: () => 2, isOn: () => true, tabs: () => { asks.push(1); return [] }, active: () => 1,
     isIdle: async () => true, discard() {}, later: run => { const timer = { run, isOff: false }; timers.push(timer); return () => { timer.isOff = true } } })
   made.marked()
   made.marked()
@@ -271,7 +289,7 @@ const work = async () => {
   const clock = { now: 1e12 }
   return { clock, page: new PageWork(() => clock.now) }
 }
-const NEW = false, OLD = true
+const NEW = 'new', OLD = 'returning', AGAIN = 'reloaded'
 
 test('input marks a page until another page is opened', async () => {
   const { page } = await work()
@@ -369,6 +387,63 @@ test('a page opened while nothing was watching stays until the next one, and cou
   assert.equal(page.hasUnsaved, false)
   page.committed(OLD, true)
   assert.equal(page.hasUnsaved, true)
+})
+
+test('refreshing releases a page, whatever it held before', async () => {
+  // 没有启用扩展时打开，启用时又标记了一次
+  const { page } = await work()
+  page.committed(NEW, false)
+  page.edited()
+  page.committed(AGAIN, true)
+  assert.equal(page.hasUnsaved, false)
+  page.warned()
+  page.committed(AGAIN, true)
+  assert.equal(page.isWarned, false)
+  // 仍没有启用
+  page.committed(AGAIN, false)
+  assert.equal(page.hasUnsaved, true)
+})
+
+test('refreshing one page does not release the unwatched one behind it', async () => {
+  const { page } = await work()
+  page.committed(NEW, false)
+  page.committed(NEW, false)
+  page.committed(AGAIN, true)
+  assert.equal(page.hasUnsaved, false)
+  page.committed(OLD, true)
+  assert.equal(page.hasUnsaved, true)
+})
+
+test('a refreshed page with no other in its history is not marked again when going back to it', async () => {
+  const { page } = await work()
+  page.committed(NEW, false, true)
+  page.edited()
+  page.warned()
+  page.committed(AGAIN, true, true)
+  page.committed(NEW, true)
+  page.committed(OLD, true)
+  assert.deepEqual([page.hasUnsaved, page.isWarned], [false, false])
+})
+
+test('refreshing the result of a POST request does not make it an ordinary page', async () => {
+  const { page } = await work()
+  page.starting(true)
+  page.committed(NEW, true)
+  page.starting(false)
+  page.committed(AGAIN, true, true)
+  assert.equal(page.isPosted, true)
+})
+
+test('what a page answers counts only until it is asked again', async () => {
+  const { page } = await work()
+  page.held()
+  assert.equal(page.isHolding, true)
+  assert.equal(page.hasUnsaved, false)
+  page.asking()
+  assert.equal(page.isHolding, false)
+  page.held()
+  page.committed(OLD, true)
+  assert.deepEqual([page.isHolding, page.hasUnsaved], [false, false])
 })
 
 test('a page that loads or sends a form is busy, but not for ever', async () => {
@@ -811,8 +886,8 @@ test('the ad count is ready also when the page changed its address while loading
     const tab = await tabOf({ adReportReady: true })
     tab.controller.getUrl = () => now
     tab.controller.getTitle = () => 'title'
-    const loaded = []
-    const pane = { tab, isStale: () => false, isCurrentPage: url => url === now, clearPendingError() {}, onPasswordField() {}, onNavigating() {}, updateNavigation() {},
+    const loaded = [], redrawn = []
+    const pane = { tab, isStale: () => false, isCurrentPage: url => url === now, clearPendingError() {}, onPasswordField() {}, onNavigating() {}, updateNavigation() {}, onChanged() { redrawn.push(tab.adReportReady) },
       updateConnection() {}, onLoaded() { loaded.push(tab.address) }, injectPasswordScript() {}, adBlocking: false }
     inPane('onPageBegin', pane, ENUMS)({ url: START })
     assert.equal(tab.adReportReady, false)
@@ -820,6 +895,7 @@ test('the ad count is ready also when the page changed its address while loading
     assert.equal(tab.adReportReady, isReady, ended + ' ' + now)
     // 标题和地址只跟着现在的网页
     assert.equal(loaded.length, ended === now ? 1 : 0)
+    if (isReady && ended !== now) assert.deepEqual(redrawn, [true])
   }
 })
 
@@ -889,13 +965,13 @@ test('a page that says no is remembered until it changes, and so is one that ask
     const tab = await tabOf()
     tab.controller.runJavaScript = async () => answer
     await idle(tab)
-    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], before)
+    assert.deepEqual([tab.work.isHolding, tab.work.isWarned], before)
     tab.work.committed(NEW, true)
-    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], [false, false])
+    assert.deepEqual([tab.work.isHolding, tab.work.hasUnsaved, tab.work.isWarned], [false, false, false])
     // 回答说的是上一个网页
     tab.controller.runJavaScript = async () => { tab.navigationVersion++; return answer }
     await idle(tab)
-    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], [false, false])
+    assert.deepEqual([tab.work.isHolding, tab.work.hasUnsaved, tab.work.isWarned], [false, false, false])
   }
   const silent = await tabOf()
   silent.controller.runJavaScript = async () => ''
@@ -958,7 +1034,10 @@ test('a page that does not come back from its saved state is opened by its addre
 
 test('going back is told apart from opening a new page, and hash changes are neither', async () => {
   const tab = await tabOf()
-  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, isWatching: true, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
+  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, isWatching: true, entryIndex: -1, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
+  const history = { currentIndex: 0, size: 1 }
+  tab.controller.getBackForwardEntries = () => history
+  pane.arrivedBy = method('components/WebPane.ets', 'arrivedBy', ENUMS)
   const commit = (navigationType, extra = {}) => inPane('onNavigationEntryCommitted', pane, ENUMS)({ isMainFrame: true, isSameDocument: false, url: SITE, navigationType, ...extra })
   tab.work.edited()
   commit(1, { isSameDocument: true })
@@ -967,6 +1046,7 @@ test('going back is told apart from opening a new page, and hash changes are nei
   commit(1)
   assert.equal(tab.work.hasUnsaved, false)
   assert.equal(pane.hasNavigated, true)
+  history.currentIndex = 1
   commit(2)
   assert.equal(tab.work.hasUnsaved, true)
   commit(1)
@@ -978,6 +1058,35 @@ test('going back is told apart from opening a new page, and hash changes are nei
   pane.isWatching = false
   commit(1)
   assert.equal(tab.work.hasUnsaved, true)
+})
+
+// 模拟器上确认过：刷新和后退都报告为 2（已有的一项），只有刷新时在历史里的位置不变，而且刷新后没有之前输入的内容
+test('refreshing is told apart from going back by the place in the history', async () => {
+  const tab = await tabOf()
+  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, isWatching: false, entryIndex: -1, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
+  pane.arrivedBy = method('components/WebPane.ets', 'arrivedBy', ENUMS)
+  let entries
+  tab.controller.getBackForwardEntries = () => { if (!entries) throw new Error('gone'); return entries }
+  const commit = (navigationType, currentIndex, size, extra = {}) => {
+    entries = currentIndex < 0 ? undefined : { currentIndex, size }
+    inPane('onNavigationEntryCommitted', pane, ENUMS)({ isMainFrame: true, isSameDocument: false, url: SITE, navigationType, ...extra })
+    return tab.work.hasUnsaved
+  }
+  assert.equal(commit(1, 0, 1), true)
+  assert.equal(commit(1, 1, 2), true)
+  pane.isWatching = true
+  assert.equal(commit(2, 1, 2), false)
+  assert.equal(commit(2, 0, 2), true, 'back to a page that was never watched')
+  assert.equal(commit(2, 0, 2), false)
+  // pushState 和子框架也会增加历史
+  commit(1, 1, 2, { isSameDocument: true })
+  commit(4, 2, 3, { isMainFrame: false })
+  tab.work.edited()
+  assert.equal(commit(2, 2, 3), false)
+  assert.equal(commit(2, 0, 3), true)
+  // 不知道位置时当作后退
+  assert.equal(commit(2, -1), true)
+  assert.equal(commit(2, 0, 3), true)
 })
 
 test('late events of a web view that was replaced do not touch the tab', async () => {

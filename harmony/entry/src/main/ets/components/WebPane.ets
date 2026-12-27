@@ -7,7 +7,7 @@ import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
 import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
-import { INPUT_BRIDGE, INPUT_WATCH, MEDIA_WATCH, PageWork, UNLOAD_WATCH } from '../model/TabDiscard';
+import { Arrival, INPUT_BRIDGE, INPUT_WATCH, MEDIA_WATCH, PageWork, UNLOAD_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
 import { ThreatMatch } from '../model/ThreatPolicy';
 import { Field, originOf, parseField } from '../model/PasswordPolicy';
@@ -101,6 +101,8 @@ export struct WebPane {
   onNewWindow: (tab: BrowserTab, event: OnWindowNewEvent, committed: string) => void = (_, event) => event.handler.setWebController(null);
   private committedAddress: string = '';
   private beganAddress: string = '';
+  // 现在是历史里的第几项，不清楚时为 -1
+  private entryIndex: number = -1;
   onWindowExit: (tab: BrowserTab) => void = () => {};
   onExternalApp: (tab: BrowserTab, address: string) => void = () => {};
   @Prop passwordMode: string = 'local';
@@ -460,6 +462,17 @@ export struct WebPane {
     this.tab.controller.setDownloadDelegate(this.downloadDelegate);
   }
 
+  // 系统把刷新和后退都报告成已有的一项，但只有刷新时位置不变（模拟器上确认过）。
+  // pushState 和子框架也会改变位置，所以每次都要记下来
+  private arrivedBy(type: WebNavigationType, entry: number): Arrival {
+    const isSame = entry >= 0 && entry === this.entryIndex;
+    this.entryIndex = entry;
+    if (type === WebNavigationType.MAIN_FRAME_NEW_ENTRY) {
+      return 'new';
+    }
+    return isSame && type === WebNavigationType.MAIN_FRAME_EXISTING_ENTRY ? 'reloaded' : 'returning';
+  }
+
   private updateNavigation(): void {
     try {
       this.tab.canBack = this.tab.controller.accessBackward();
@@ -665,14 +678,11 @@ export struct WebPane {
         if (this.isStale()) {
           return;
         }
-        // 网页在加载时可能已经用 pushState 换了地址，但这里报告的仍是开始时的地址
-        if (!this.tab.error && (event.url === this.beganAddress || this.isCurrentPage(event.url))) {
-          this.tab.adReportReady = true;
-        }
         if (this.tab.error) {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
           this.clearPendingError();
+          this.tab.adReportReady = true;
           this.tab.progress = 100;
           this.tab.address = event.url;
           try {
@@ -686,6 +696,10 @@ export struct WebPane {
           if (this.adBlocking && this.activePage) {
             this.countAdSlots();
           }
+        } else if (event.url === this.beganAddress) {
+          // 网页在加载时已经用 pushState 换了地址，但这里报告的仍是开始时的地址
+          this.tab.adReportReady = true;
+          this.onChanged();
         }
         this.updateNavigation();
       })
@@ -693,12 +707,22 @@ export struct WebPane {
         if (this.isStale()) {
           return;
         }
+        let entry = -1;
+        let size = 0;
+        try {
+          const entries = this.tab.controller.getBackForwardEntries();
+          entry = entries.currentIndex;
+          size = entries.size;
+        } catch {
+          // 不知道位置，当作后退
+        }
+        const arrival = this.arrivedBy(event.navigationType, entry);
         if (event.isMainFrame && !event.isSameDocument) {
           this.extensions?.navigated(event.url);
           this.hasNavigated = true;
           // 网页脚本关闭，或没有启用扩展时，看不到有没有输入
-          this.tab.work.committed(event.navigationType !== WebNavigationType.MAIN_FRAME_NEW_ENTRY,
-            this.javaScriptEnabled && this.navigationJavaScript && this.isWatching);
+          this.tab.work.committed(arrival, this.javaScriptEnabled && this.navigationJavaScript && this.isWatching,
+            size === 1);
         }
         if (event.isMainFrame) {
           this.updateNavigation();

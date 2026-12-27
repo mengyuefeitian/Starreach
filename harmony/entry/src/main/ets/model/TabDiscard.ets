@@ -97,6 +97,8 @@ export function discardable(tabs: LiveTab[], active: number, limit: number): num
 }
 
 export interface KeeperWork {
+  // 又要开始问了，上次网页回答的不再算
+  asking: () => void;
   limit: () => number;
   // 有启用的扩展
   isOn: () => boolean;
@@ -153,6 +155,7 @@ export class TabKeeper {
   private async run(): Promise<void> {
     do {
       this.isAgain = false;
+      this.work.asking();
       const kept: Set<number> = new Set();
       const asked: Set<number> = new Set();
       let id = this.next(kept);
@@ -210,9 +213,14 @@ export class TabKeeper {
 }
 
 // ---- 网页里有什么会丢失 ----
+// 主页面怎样换了网页：打开新的一项；刷新，之前输入的内容不会回来；后退、前进、从丢弃恢复，或不清楚，内容可能回来
+export type Arrival = 'new' | 'reloaded' | 'returning';
+
 // 每个网页组件一份，丢弃或换组件时换新的。拿不准时当作有，多留一个网页好过丢掉用户的内容
 export class PageWork {
   hasUnsaved: boolean = false;
+  // 网页自己回答不能丢弃。只算到下次再问：空白框架里的编辑器可能只是临时的
+  isHolding: boolean = false;
   isPosted: boolean = false;
   isWarned: boolean = false;
   private readonly now: () => number;
@@ -235,6 +243,14 @@ export class PageWork {
   edited(): void {
     this.hasUnsaved = true;
     this.hadUnsaved = true;
+  }
+
+  held(): void {
+    this.isHolding = true;
+  }
+
+  asking(): void {
+    this.isHolding = false;
   }
 
   warned(): void {
@@ -266,12 +282,20 @@ export class PageWork {
     this.startedAt = this.now();
   }
 
-  // 主页面换了网页。isReturning：历史里已有的一项，或不清楚；isWatchable：监听输入的脚本能运行
-  committed(isReturning: boolean, isWatchable: boolean): void {
-    this.isPosted = this.isPosting || (isReturning && this.hadPosted);
+  // 主页面换了网页。isWatchable：监听输入的脚本能运行；isOnly：历史里只有这一项
+  committed(arrival: Arrival, isWatchable: boolean, isOnly: boolean = false): void {
+    const isReturning = arrival === 'returning';
+    // 刷新 POST 得到的网页，还是 POST 得到的
+    this.isPosted = this.isPosting || (isReturning && this.hadPosted) || (arrival === 'reloaded' && this.isPosted);
     this.hadPosted = this.hadPosted || this.isPosted;
     this.isPosting = false;
+    if (arrival === 'reloaded' && isOnly) {
+      // 没有别的网页可以后退回去
+      this.hadUnsaved = false;
+      this.hadWarned = false;
+    }
     this.isWarned = isReturning && this.hadWarned;
+    this.isHolding = false;
     this.frames.clear();
     // 没有监听的网页可能有过输入，后退回去时也要当作有
     this.hadUnsaved = this.hadUnsaved || !isWatchable;

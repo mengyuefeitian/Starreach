@@ -230,6 +230,7 @@ export struct Browser {
   private extensionRuntime?: ExtensionRuntime;
   // 只在扩展启用时生效，见 TabDiscard.ets
   private readonly keeper: TabKeeper = new TabKeeper({
+    asking: (): void => this.tabs.forEach((tab: BrowserTab): void => tab.work.asking()),
     limit: (): number => this.liveLimit(),
     isOn: (): boolean => this.extensionRuntime?.isOn() === true,
     tabs: (): LiveTab[] => this.tabs.map((tab: BrowserTab): LiveTab => this.liveTab(tab)),
@@ -1554,7 +1555,8 @@ export struct Browser {
     }
     const live: LiveTab = {
       id: tab.id, lastUsedAt: tab.lastUsedAt, isLive: tab.source !== '',
-      version: tab.rendererVersion + ':' + tab.navigationVersion, openerId: tab.openerId, hasUnsaved: tab.work.hasUnsaved,
+      version: tab.rendererVersion + ':' + tab.navigationVersion, openerId: tab.openerId,
+      hasUnsaved: tab.work.hasUnsaved || tab.work.isHolding,
       isPosted: tab.work.isPosted, isPlaying: tab.work.isPlaying(hasMedia),
       isDownloading: Array.from(this.downloadTabs.values()).includes(tab.id),
       hasPrompt: this.askingTab === tab.id || this.passwordTab === tab.id || this.externalLink?.tabId === tab.id ||
@@ -1586,7 +1588,7 @@ export struct Browser {
     }
     if (answer === '0') {
       // 一定要保留，不占可能有内容的网页的位置
-      work.edited();
+      work.held();
     } else if (answer === '2') {
       // 能不能丢弃还要看这样的网页有几个
       work.warned();
@@ -3684,7 +3686,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.130',
+              detail: '1.11.133',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3948,7 +3950,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.130',
+              detail: '1.11.133',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4931,7 +4933,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.130')
+            Text('版本 1.11.133')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6059,7 +6061,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.130',
+          detail: '1.11.133',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

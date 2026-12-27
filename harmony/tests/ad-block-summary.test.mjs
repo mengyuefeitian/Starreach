@@ -18,7 +18,7 @@ test('the count is ready when the page has ended, failed or was stopped', () => 
   const part = (from, to) => pane.split(from)[1].split(to)[0]
   assert.match(part('.onPageBegin(', '.onProgressChange('), /this\.tab\.adReportReady = false;/)
   const end = part('.onPageEnd(', '.onNavigationEntryCommitted(')
-  assert.match(end, /this\.isCurrentPage\(event\.url\)\)\) \{[^}]*this\.tab\.adReportReady = true;/)
+  assert.match(end, /this\.isCurrentPage\(event\.url\)\) \{[^}]*this\.tab\.adReportReady = true;/)
   assert.ok(end.indexOf('adReportReady = true') < end.indexOf('this.onLoaded('))
   assert.doesNotMatch(part('.onLoadFinished(', '.onPageEnd('), /adReportReady/)
   assert.match(source('components/Browser.ets'), /adBlockSummary\(this\.selected\(\)\.adsBlocked, this\.selected\(\)\.adsHidden,\s*this\.selected\(\)\.adReportReady \|\| this\.selected\(\)\.loadStopped \|\| !!this\.selected\(\)\.error\)/)
