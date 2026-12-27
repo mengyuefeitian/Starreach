@@ -104,16 +104,24 @@ export class Mailbox {
       return false
     }
     if (stamp === undefined && this.ownSize + cost(item) > MAX_QUEUE) {
-      this.clear()
-      this.isReset = true
-      this.overflowed()
-      this.ring()
+      this.startOver()
       return false
     }
     this.items.push(item)
     this.count(item, cost(item))
     this.ring()
     return true
+  }
+
+  // 全部丢掉，由网页重新开始
+  startOver(): void {
+    if (this.isClosed || this.isReset) {
+      return
+    }
+    this.clear()
+    this.isReset = true
+    this.overflowed()
+    this.ring()
   }
 
   private hasRoom(from: string, size: number): boolean {

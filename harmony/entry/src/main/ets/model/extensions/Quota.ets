@@ -11,6 +11,8 @@ const OWNER_LIMIT = 96 * MB
 const APP_LIMIT = 256 * MB
 // 总数用完之后，用得少的仍能得到这么多，免得几个恶意网页让所有标签页的扩展都停下
 const SHARE = 8 * MB
+// 额度用完之后，每个网页还能放这么多很短的调用结果，见 Bridge.ets 的 result
+const SHORT_SPARE = 8 * MB
 
 export class Charge {
   private readonly quota: Quota
@@ -56,6 +58,11 @@ export class Quota {
     const wanted = (this.owners.get(owner) ?? 0) + size
     return wanted > OWNER_LIMIT || (this.total + size > APP_LIMIT && wanted > SHARE) ? undefined :
       new Charge(this, owner, size)
+  }
+
+  // 很短的调用结果，额度用完之后还能放一些
+  chargeShort(owner: string, size: number): Charge | undefined {
+    return (this.owners.get(owner) ?? 0) + size > OWNER_LIMIT + SHORT_SPARE ? undefined : new Charge(this, owner, size)
   }
 
   // 只由 Charge 调用

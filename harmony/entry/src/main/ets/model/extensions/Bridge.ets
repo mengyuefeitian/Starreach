@@ -765,17 +765,34 @@ export class Bridge {
     return isPushed
   }
 
-  // 每次调用都要有结果：放不下时换成 busy。很短的总是照常给出，免得已经保存的内容被说成没有保存
+  // 每次调用都要有结果：放不下时换成 busy。很短的仍照常给出，免得已经保存的内容被说成没有保存。
+  // 短的也要记账：网页可以开很多会话，一直调用而从不来取。多得连它们也放不下时，这个会话重新开始
   private result(session: Session, ticket: number, outcome: Outcome): void {
     const head = this.headOf(outcome)
-    if (outcome.data.length > SMALL_RESULT) {
-      const parcel: Parcel = { from: outcome.payer ?? session, charges: new Map() }
-      if (!this.load(session, ticket, head, outcome.data, parcel)) {
-        this.mailboxes.get(session.token)?.push(ticket, this.headOf(busy()), '')
-      }
+    const parcel: Parcel = { from: outcome.payer ?? session, charges: new Map() }
+    if (this.load(session, ticket, head, outcome.data, parcel)) {
       return
     }
-    this.mailboxes.get(session.token)?.push(ticket, head, outcome.data)
+    const isShort = outcome.data.length <= SMALL_RESULT
+    this.loadShort(session, ticket, isShort ? head : this.headOf(busy()), isShort ? outcome.data : '')
+  }
+
+  private loadShort(session: Session, ticket: number, head: string, data: string): void {
+    const mailbox = this.mailboxes.get(session.token)
+    if (mailbox === undefined) {
+      return
+    }
+    const charge = this.work.quota.chargeShort(ownerOf(session), head.length + data.length + EXTRA_COST)
+    if (charge === undefined) {
+      mailbox.startOver()
+      return
+    }
+    const release = (): void => charge.release()
+    if (!mailbox.push(ticket, head, data, { from: '', release: release })) {
+      release()
+      // 队列里留给短内容的地方
+      mailbox.push(ticket, head, data)
+    }
   }
 
   private headOf(outcome: Outcome): string {

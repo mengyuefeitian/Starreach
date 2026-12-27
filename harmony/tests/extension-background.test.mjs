@@ -1651,6 +1651,31 @@ test('tab changes are only compared for extensions that listen, and the first ch
   runtime.end(shown.show)
 })
 
+test('the first tab change after the start, or after an extension is enabled, is reported', async () => {
+  const { runtime, queue, tab } = await browsing([risky()], packaged())
+  tab()
+  const state = { id: 7, active: true, incognito: false, loading: false, url: PAGE, title: 'one' }
+  runtime.router.isHeard = () => true
+  const told = []
+  runtime.router.emit = (id, name, data) => { told.push(JSON.parse(data)[1]?.title) }
+  runtime.tabs.use({ states: () => [{ ...state }], open: () => 9 })
+  state.title = 'two'
+  runtime.tabs.tabsChanged()
+  assert.deepEqual(told, ['two'])
+  queue.setSwitch(A, 'enabled', false)
+  await calm()
+  // 停用期间的变化不用补报
+  state.title = 'three'
+  runtime.tabs.tabsChanged()
+  queue.setSwitch(A, 'enabled', true)
+  await calm()
+  state.title = 'four'
+  // 别的原因引起的刷新不能吞掉还没报告的变化
+  tab(8)
+  runtime.tabs.tabsChanged()
+  assert.deepEqual(told, ['two', 'four'])
+})
+
 test('extensions see, open and follow tabs within their permissions', async () => {
   const { runtime, tab } = await browsing([risky()], packaged())
   tab()

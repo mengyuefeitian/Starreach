@@ -790,6 +790,21 @@ test('a page open while watching starts or stops is kept until another page is o
   assert.deepEqual([old.calls, old.tab.work.hasUnsaved], [[], false])
 })
 
+test('a tab opened again announces its page before restoring it', async () => {
+  const calls = []
+  const tab = await tabOf({ savedState: new Uint8Array(1), isRestoring: true })
+  tab.work.starting = isPost => { calls.push('work ' + isPost) }
+  tab.controller.restoreWebState = () => { calls.push('restore') }
+  tab.controller.loadUrl = url => { calls.push('load ' + url) }
+  let late
+  const pane = { tab, hasNavigated: false, isStale: () => false, extensions: { starting: url => { calls.push('starting ' + url) } } }
+  method('components/WebPane.ets', 'restore', { RESTORE_TIMEOUT_MS: 1, setTimeout: run => { late = run } }).call(pane)
+  assert.deepEqual(calls, ['starting ' + SITE, 'work false', 'restore'])
+  // 没有恢复成时仍要直接打开
+  late()
+  assert.equal(calls.at(-1), 'load ' + SITE)
+})
+
 test('opening the file picker counts as input, even when the page never shows its file field', async () => {
   const tab = await tabOf()
   const pick = method('components/Browser.ets', 'handleFileSelector', ENUMS)

@@ -194,6 +194,7 @@ export class TabViews implements TabsWork {
       runnable.forEach((item: InstalledExtension): void => this.load(item));
     }
     this.views.forEach((view: TabView): void => this.inject(view));
+    this.remember();
   }
 
   // 握手时的内容，没有时返回 undefined
@@ -344,6 +345,16 @@ export class TabViews implements TabsWork {
   use(source: TabSource): void {
     this.source = source;
     this.known = undefined;
+    this.remember();
+  }
+
+  // 有扩展能运行时才比较标签页的变化，第一次变化也要有得比。已经记下的不更新，免得漏报
+  private remember(): void {
+    if (this.work.runnable().length === 0) {
+      this.known = undefined;
+    } else if (this.known === undefined) {
+      this.known = this.source?.states();
+    }
   }
 
   // 新界面可能先于旧界面销毁出现，只去掉自己

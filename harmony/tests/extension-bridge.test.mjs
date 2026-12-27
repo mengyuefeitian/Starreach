@@ -839,6 +839,36 @@ test('results nobody collects are limited for all frames of a page together', as
   assert.equal(native.quota.used, 0)
 })
 
+test('short results count too, and a page that collects none starts over instead of filling the memory', async () => {
+  const native = await setup({ reach: ALL, handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(1000) }) })
+  const lazy = Array.from({ length: 2 }, () => native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false }))
+  lazy[0].call('storage.get')
+  await flush()
+  assert.ok(native.quota.used > 1000)
+  lazy[0].connect(lazy[0].opened.bell)
+  await flush()
+  assert.equal(native.quota.used, 0)
+  // 这个网页的额度已经用完，短的结果仍能放下一些
+  const rest = native.quota.charge('t1 ' + A, 96 * MB)
+  assert.equal(native.quota.charge('t1 ' + A, 1), undefined)
+  for (let i = 0; i < 100; i++) lazy[1].call('storage.get')
+  await flush()
+  assert.deepEqual(native.reset, [])
+  assert.ok(native.quota.used > 96 * MB)
+  for (let i = 0; i < 40000 && native.reset.length === 0; i++) {
+    lazy[1].call('storage.get')
+    if (i % 100 === 0) await flush()
+  }
+  assert.deepEqual(native.reset, [lazy[1].token])
+  assert.ok(native.quota.used <= 104 * MB)
+  rest.release()
+  lazy[1].connect(lazy[1].opened.bell)
+  await flush()
+  assert.equal(lazy[1].resets, 1)
+  assert.equal((await lazy[1].call('storage.get')).data.length, 1000)
+  assert.equal(native.quota.used, 0)
+})
+
 test('a large result that comes after its session ended is not counted', async () => {
   let answer
   const native = await setup({ handle: () => new Promise(resolve => { answer = resolve }) })

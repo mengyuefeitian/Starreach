@@ -434,6 +434,9 @@ export struct WebPane {
       if (!state) {
         throw new Error('No saved state');
       }
+      // 恢复时不一定有 onLoadIntercept，而新网页的握手可能比换网页的通知早到，见 Bridge.ets 的 starting
+      this.extensions?.starting(this.tab.address);
+      this.tab.work.starting(false);
       this.tab.controller.restoreWebState(state);
       this.restoreTimer = setTimeout((): void => {
         if (!this.hasNavigated && !this.isStale()) {
