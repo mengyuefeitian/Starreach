@@ -4,7 +4,7 @@
 
 ## 构建
 
-首次检出时，从 `build-profile.template.json5` 复制生成本机的 `build-profile.json5`。随后用 DevEco Studio 打开本目录，选择 `entry` 模块和 `default` 产品。当前工程使用 HarmonyOS API 26。可在 DevEco Studio 中构建 HAP，或在已配置 DevEco SDK 和 Java 环境的终端执行以下命令。
+首次检出时，分别从 `build-profile.template.json5` 和 `entry/build-profile.template.json5` 复制生成本机的 `build-profile.json5` 和 `entry/build-profile.json5`（两者都不入库）。随后用 DevEco Studio 打开本目录，选择 `entry` 模块和 `default` 产品。当前工程使用 HarmonyOS API 26。可在 DevEco Studio 中构建 HAP，或在已配置 DevEco SDK 和 Java 环境的终端执行以下命令。
 
 ```sh
 hvigorw --mode module -p module=entry@default -p product=default assembleHap --no-daemon

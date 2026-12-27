@@ -8,7 +8,7 @@ local.properties
 *.p7b
 *.cer
 
-/harmony/build-profile.json5
+**/build-profile.json5
 
 # local signing config and build-profile backups
 /harmony/.sign/
