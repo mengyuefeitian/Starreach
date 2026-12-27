@@ -7,9 +7,11 @@ local.properties
 *.p12
 *.p7b
 *.cer
+*.csr
+.sign/
 
-**/build-profile.json5
-
-# local signing config and build-profile backups
-/harmony/.sign/
-/harmony/build-profile.json5.*
+# DevEco Studio writes signing material into every build profile, so all copies
+# and backups stay local. Only the two templates without it are tracked.
+*build-profile*.json5*
+!/harmony/build-profile.template.json5
+!/harmony/entry/build-profile.template.json5
