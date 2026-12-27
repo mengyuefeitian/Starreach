@@ -1579,8 +1579,15 @@ export struct Browser {
       return false;
     }
     const work = tab.work;
+    const version = tab.navigationVersion;
     const answer = await tab.controller.runJavaScript(IDLE_CHECK);
-    if (answer === '2') {
+    if (tab.navigationVersion !== version) {
+      return false;
+    }
+    if (answer === '0') {
+      // 一定要保留，不占可能有内容的网页的位置
+      work.edited();
+    } else if (answer === '2') {
       // 能不能丢弃还要看这样的网页有几个
       work.warned();
     }
@@ -3672,7 +3679,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.119',
+              detail: '1.11.122',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3936,7 +3943,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.119',
+              detail: '1.11.122',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4919,7 +4926,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.119')
+            Text('版本 1.11.122')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6047,7 +6054,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.119',
+          detail: '1.11.122',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
@@ -6384,7 +6391,7 @@ export struct Browser {
                 onAdSlotsHidden: (item, address, count) => this.accumulateAdSite(item, address, 0, count),
                 onAdsBlocked: (item, details) => this.recordBlockedAds(item, details),
                 onChanged: () => this.changed(), onLoaded: item => this.loaded(item),
-                onMarked: (): void => this.keeper.soon(),
+                onMarked: (): void => this.keeper.marked(),
                 onFavicon: (item, address, pixels) => this.saveFavicon(item, address, pixels),
                 onHistoryChanged: (id, canBack, canForward) => {
                   if (id === this.active) {

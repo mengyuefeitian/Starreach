@@ -64,20 +64,35 @@ function isHeld(tab: LiveTab, live: LiveTab[]): boolean {
   return tab.hasUnsaved || tab.isPosted || tab.isDownloading || tab.hasPrompt || tab.isBusy || !tab.canReload || isLinked(tab, live);
 }
 
+// 只是可能有内容的，最近用过的几个占着位置，不丢弃。loose：没有别的理由保留的，最久没用的在前
+function placed(loose: LiveTab[]): LiveTab[] {
+  return loose.filter((tab: LiveTab): boolean => tab.hasPlayed).slice(-PLAYED_KEPT)
+    .concat(loose.filter((tab: LiveTab): boolean => tab.isWarned).slice(-WARNED_KEPT));
+}
+
+function byUse(tabs: LiveTab[]): LiveTab[] {
+  return tabs.filter((tab: LiveTab): boolean => tab.isLive)
+    .sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id);
+}
+
+// 占着位置的标签页
+export function placeHolders(tabs: LiveTab[]): number[] {
+  const live = byUse(tabs);
+  return placed(live.filter((tab: LiveTab): boolean => !isHeld(tab, live))).map((tab: LiveTab): number => tab.id);
+}
+
 // 可以丢弃的标签页，最久没用的在前。没有超出时为空
 export function discardable(tabs: LiveTab[], active: number, limit: number): number[] {
-  const live = tabs.filter((tab: LiveTab): boolean => tab.isLive);
+  const live = byUse(tabs);
   if (live.length <= limit) {
     return [];
   }
-  live.sort((a: LiveTab, b: LiveTab): number => a.lastUsedAt - b.lastUsedAt || a.id - b.id);
   // 正在用的、最近用过的和正在播放的也占数量：这些网页大多很大，另算时加起来仍会让内存不够
   const loose = live.filter((tab: LiveTab): boolean => !isHeld(tab, live));
-  const played = loose.filter((tab: LiveTab): boolean => tab.hasPlayed).slice(-PLAYED_KEPT);
-  const warned = loose.filter((tab: LiveTab): boolean => tab.isWarned).slice(-WARNED_KEPT);
+  const places = placed(loose);
   const recent = live.slice(-RECENT_KEPT);
   return loose.filter((tab: LiveTab): boolean => tab.id !== active && !tab.isPlaying && !recent.includes(tab) &&
-    !played.includes(tab) && !warned.includes(tab))
+    !places.includes(tab))
     .map((tab: LiveTab): number => tab.id);
 }
 
@@ -87,7 +102,8 @@ export interface KeeperWork {
   isOn: () => boolean;
   tabs: () => LiveTab[];
   active: () => number;
-  // 网页有回应。弹出了对话框或没有反应的网页不回应，不能丢弃
+  // 网页有回应，也没有说不能丢弃。弹出了对话框或没有反应的网页不回应，不能丢弃。
+  // 网页自己说的理由要记下来，tabs 之后返回的内容里要有
   isIdle: (id: number) => Promise<boolean>;
   discard: (id: number) => void;
   later: (run: () => void, ms: number) => () => void;
@@ -98,18 +114,31 @@ export class TabKeeper {
   private running: Promise<void> | undefined = undefined;
   private isAgain: boolean = false;
   private cancel: () => void = () => {};
+  private isWaiting: boolean = false;
 
   constructor(work: KeeperWork) {
     this.work = work;
   }
 
   soon(): void {
-    this.cancel();
-    this.cancel = this.work.later((): void => { void this.check(); }, CHECK_DELAY_MS);
+    this.stop();
+    this.isWaiting = true;
+    this.cancel = this.work.later((): void => {
+      this.isWaiting = false;
+      void this.check();
+    }, CHECK_DELAY_MS);
+  }
+
+  // 网页报告了什么。已经安排了检查时不重新计时：网页能不停地报告，那样就一直不检查，所有标签页都丢弃不了
+  marked(): void {
+    if (!this.isWaiting) {
+      this.soon();
+    }
   }
 
   stop(): void {
     this.cancel();
+    this.isWaiting = false;
   }
 
   check(): Promise<void> {
@@ -125,14 +154,27 @@ export class TabKeeper {
     do {
       this.isAgain = false;
       const kept: Set<number> = new Set();
+      const asked: Set<number> = new Set();
       let id = this.next(kept);
       while (id !== undefined) {
-        const version = this.version(id);
-        // 等待期间用户可能切过去、输入或换了网页，要再看一次
-        if (await this.answers(id) && this.version(id) === version && this.next(kept) === id) {
-          this.work.discard(id);
+        const isWeak = this.isWeak(id);
+        const holder = isWeak ? this.holder(asked) : undefined;
+        if (holder !== undefined) {
+          // 空白框架里的编辑器问了才知道。有的话一定要保留，不占位置，这个标签页也许就留得下
+          asked.add(holder);
+          await this.answers(holder);
+        } else {
+          const version = this.version(id);
+          // 等待期间用户可能切过去、输入或换了网页，要再看一次
+          const isFree = await this.answers(id) && this.version(id) === version && this.next(kept) === id;
+          // 问了才知道它也可能有内容时，先问占着位置的，再回来
+          if (!isFree || isWeak || !this.isWeak(id)) {
+            kept.add(id);
+            if (isFree) {
+              this.work.discard(id);
+            }
+          }
         }
-        kept.add(id);
         id = this.next(kept);
       }
     } while (this.isAgain);
@@ -141,6 +183,14 @@ export class TabKeeper {
   private next(kept: Set<number>): number | undefined {
     return this.work.isOn() ? discardable(this.work.tabs(), this.work.active(), this.work.limit())
       .find((id: number): boolean => !kept.has(id)) : undefined;
+  }
+
+  private isWeak(id: number): boolean {
+    return this.work.tabs().some((tab: LiveTab): boolean => tab.id === id && (tab.isWarned || tab.hasPlayed));
+  }
+
+  private holder(asked: Set<number>): number | undefined {
+    return placeHolders(this.work.tabs()).find((id: number): boolean => !asked.has(id));
   }
 
   private version(id: number): string {
@@ -216,13 +266,15 @@ export class PageWork {
     this.startedAt = this.now();
   }
 
-  // 主页面换了网页。isReturning：历史里已有的一项，或不清楚；isWatchable：网页脚本能运行
+  // 主页面换了网页。isReturning：历史里已有的一项，或不清楚；isWatchable：监听输入的脚本能运行
   committed(isReturning: boolean, isWatchable: boolean): void {
     this.isPosted = this.isPosting || (isReturning && this.hadPosted);
     this.hadPosted = this.hadPosted || this.isPosted;
     this.isPosting = false;
     this.isWarned = isReturning && this.hadWarned;
     this.frames.clear();
+    // 没有监听的网页可能有过输入，后退回去时也要当作有
+    this.hadUnsaved = this.hadUnsaved || !isWatchable;
     this.hasUnsaved = this.cannotWatch || !isWatchable || (isReturning && this.hadUnsaved);
   }
 
@@ -246,6 +298,7 @@ export class PageWork {
 }
 
 // 丢弃之前问网页。返回 0 不能丢弃，1 可以，2 是用户操作过而且登记了 beforeunload；弹出了对话框或没有反应时没有回答。
+// 主页面里没有运行过 INPUT_WATCH 的不能丢弃：打开时还没有启用扩展，不知道有没有输入。
 // 这里还要查两种别处看不到的：
 // - 登记了 beforeunload 的网页，用户后来有没有操作过。拖动、网页拦下的触摸没有 click，UNLOAD_WATCH 收不到。
 //   用 onbeforeunload 属性或标签写的，也只能在这里看到。
@@ -265,10 +318,11 @@ export const IDLE_CHECK = `(() => {
     } catch {}
     return false;
   };
-  return holds(window) ? 0 : isWarned ? 2 : 1;
+  return !window.${WATCHED} || holds(window) ? 0 : isWarned ? 2 : 1;
 })()`;
 
 // ---- 用户输入 ----
+// 下面几个脚本只在有启用的扩展时注入。扩展停用后桥就没有了，已经打开的网页还留着脚本，所以调用桥时不能抛错
 export const INPUT_BRIDGE = 'starreachInput';
 // 在每个框架的网页脚本之前运行。网页自己填写的内容不算
 export const INPUT_WATCH = `(() => {
@@ -287,7 +341,7 @@ export const INPUT_WATCH = `(() => {
   const seen = event => {
     if (isDone || !event.isTrusted || (edits[event.type] && !edits[event.type](event))) return;
     isDone = true;
-    bridge.edited();
+    try { bridge.edited(); } catch {}
   };
   for (const name of ['input', 'change', 'paste', 'drop', 'beforeinput', 'compositionstart', 'keydown', 'pointermove'])
     window.addEventListener(name, seen, true);
@@ -304,7 +358,7 @@ export const UNLOAD_WATCH = `(() => {
   const report = () => {
     if (isDone) return;
     isDone = true;
-    bridge.warned();
+    try { bridge.warned(); } catch {}
   };
   const used = event => { if (isAsked && event.isTrusted) report(); };
   window.addEventListener('click', used, true);
@@ -324,6 +378,7 @@ export const UNLOAD_WATCH = `(() => {
 
 // 播放到一半的视频和音频，丢弃后会从头开始。
 // - 播放超过几秒、没有播放完才算；没有声音的循环播放多半是装饰，不算。
+// - 没有声音的，用户操作过这个框架才算：自动播放的多半是广告，不能占掉用户在看的视频的位置。
 // - 在每个框架里运行，各自报告自己的，别的网站的框架也一样。
 // - 没有放进网页的 Audio 不经过窗口，调用 play 时才知道。放在 shadow root 里又不是由脚本开始播放的看不到。
 export const MEDIA_WATCH = `(() => {
@@ -336,12 +391,13 @@ export const MEDIA_WATCH = `(() => {
   const tell = value => {
     if (value === isReported) return;
     isReported = value;
-    bridge.played(frame, value);
+    try { bridge.played(frame, value); } catch {}
   };
+  const isDecoration = media => media.muted && (media.loop || navigator.userActivation?.hasBeenActive === false);
   const look = event => {
     const media = event.target;
     if (media.isConnected) placed.add(media);
-    if (media.currentTime > START_SECONDS && !media.ended && media.played.length > 0 && !(media.loop && media.muted)) partway.add(media);
+    if (media.currentTime > START_SECONDS && !media.ended && media.played.length > 0 && !isDecoration(media)) partway.add(media);
     else partway.delete(media);
     // 从网页里去掉的，用户已经看不到
     for (const item of partway) if (!item.isConnected && placed.has(item)) partway.delete(item);

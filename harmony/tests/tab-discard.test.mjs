@@ -159,6 +159,42 @@ test('a page found to ask to be warned stays while there is room for it, and goe
   assert.deepEqual(full.gone, [1])
 })
 
+// 空白框架里的编辑器问了才知道。占着位置的网页平时不会被问，所以要先问它们
+const strong = (id, state) => { state.tabs = state.tabs.map(tab => tab.id === id ? { ...tab, hasUnsaved: true } : tab); return Promise.resolve(false) }
+test('a page found to hold an editor does not take a place of an older page', async () => {
+  for (const extra of [{ isWarned: true }, { hasPlayed: true }]) {
+    const count = extra.isWarned ? 3 : 2
+    const editors = upTo(count).map(id => id + 1)
+    const made = await keeper(pages(8, each([1, ...editors], extra)), { limit: 7, ask: (id, state) => editors.includes(id) ? strong(id, state) : Promise.resolve(true) })
+    await made.keeper.check()
+    assert.equal(made.gone.includes(1), false, JSON.stringify(extra))
+    assert.deepEqual(made.gone, [count + 2])
+  }
+})
+
+test('a page only found to ask to be warned when it is asked gets the same chance', async () => {
+  const made = await keeper(pages(8, each([2, 3, 4], { isWarned: true })), { limit: 7, ask: (id, state) => {
+    if (id !== 1) return id < 5 ? strong(id, state) : Promise.resolve(true)
+    state.tabs = state.tabs.map(tab => tab.id === 1 ? { ...tab, isWarned: true } : tab)
+    return Promise.resolve(true)
+  } })
+  await made.keeper.check()
+  assert.deepEqual(made.gone, [5])
+})
+
+test('the pages in those places are asked once, and only when a page would go for want of one', async () => {
+  const plain = await keeper(pages(8, each([5, 6], { isWarned: true })), { limit: 7 })
+  await plain.keeper.check()
+  assert.deepEqual([plain.asked, plain.gone], [[1], [1]])
+  const full = await keeper(pages(9, each(upTo(5), { isWarned: true })), { limit: 7 })
+  await full.keeper.check()
+  assert.deepEqual([full.asked, full.gone], [[3, 4, 5, 1, 2], [1, 2]])
+  // 没有回答时照旧占着位置
+  const silent = await keeper(pages(8, each(upTo(4), { isWarned: true })), { limit: 7, ask: id => id === 1 ? Promise.resolve(true) : new Promise(() => {}) })
+  await silent.keeper.check()
+  assert.deepEqual(silent.gone, [1])
+})
+
 test('ten pages stay open while memory is plentiful, five while it is short or not known', async () => {
   const { tabLimit } = await load()
   const GB = 1024 * 1024
@@ -203,6 +239,30 @@ test('switching quickly asks for one check after a pause', async () => {
   await new Promise(resolve => setTimeout(resolve, 80))
   assert.deepEqual(made.gone, [1, 2])
   assert.deepEqual(made.asked, [1, 2])
+})
+
+// 网页能不停地报告。每次都重新计时的话，所有标签页都不再检查
+test('a page that keeps reporting does not put the check off, switching tabs does', async () => {
+  const { TabKeeper } = await load()
+  const timers = []
+  const asks = []
+  const made = new TabKeeper({ limit: () => 2, isOn: () => true, tabs: () => { asks.push(1); return [] }, active: () => 1,
+    isIdle: async () => true, discard() {}, later: run => { const timer = { run, isOff: false }; timers.push(timer); return () => { timer.isOff = true } } })
+  made.marked()
+  made.marked()
+  assert.deepEqual(timers.map(item => item.isOff), [false])
+  made.soon()
+  made.marked()
+  assert.deepEqual(timers.map(item => item.isOff), [true, false])
+  timers[1].run()
+  assert.equal(asks.length, 1)
+  // 检查过之后，新的报告又会安排一次
+  made.marked()
+  assert.equal(timers.length, 3)
+  made.stop()
+  assert.equal(timers[2].isOff, true)
+  made.marked()
+  assert.equal(timers.length, 4)
 })
 
 // ---- 网页里有什么会丢失 ----
@@ -300,6 +360,15 @@ test('a page that cannot be watched counts as changed, on every page after that 
   const other = (await work()).page
   other.committed(NEW, false)
   assert.equal(other.hasUnsaved, true)
+})
+
+test('a page opened while nothing was watching stays until the next one, and counts again when going back to it', async () => {
+  const { page } = await work()
+  page.committed(NEW, false)
+  page.committed(NEW, true)
+  assert.equal(page.hasUnsaved, false)
+  page.committed(OLD, true)
+  assert.equal(page.hasUnsaved, true)
 })
 
 test('a page that loads or sends a form is busy, but not for ever', async () => {
@@ -456,8 +525,10 @@ test('a page is asked before it goes, and so are its frames', async () => {
   const { IDLE_CHECK } = await load()
   const ask = setup => vm.runInContext(IDLE_CHECK, vm.createContext(Object.assign(vm.createContext({}), setup)))
   const frame = (extra = {}, frames = []) => ({ onbeforeunload: null, length: frames.length, ...frames, ...extra })
-  const main = (extra, frames = []) => { const made = frame(extra, frames); made.window = made; return made }
+  const main = (extra, frames = []) => { const made = frame({ starreachWatched: true, ...extra }, frames); made.window = made; return made }
   assert.equal(ask(main()), 1)
+  // 打开时还没有启用扩展，不知道有没有输入
+  assert.equal(ask(main({ starreachWatched: undefined })), 0)
   // 0 不能丢弃，1 可以，2 用户操作过而且登记了 beforeunload
   assert.equal(ask(main({ onbeforeunload: () => {} })), 2)
   const used = hasBeenActive => ({ onbeforeunload: () => {}, navigator: { userActivation: { hasBeenActive } } })
@@ -480,9 +551,9 @@ test('a page is asked before it goes, and so are its frames', async () => {
 })
 
 // ---- 播放到一半的媒体 ----
-const playing = async (extra = {}) => {
+const playing = async (extra = {}, hasBeenActive = true) => {
   const { INPUT_BRIDGE, MEDIA_WATCH } = await load()
-  const page = vm.createContext({ told: [] })
+  const page = vm.createContext({ told: [], navigator: { userActivation: { hasBeenActive } } })
   vm.runInContext(`var window = globalThis;
     class EventTarget {
       constructor() { this.heard = [] }
@@ -537,6 +608,24 @@ test('a silent loop, and media the page only moved to a position, do not count',
   }
 })
 
+// 自动播放的无声视频，多半是广告
+test('silent media counts only once the user has used its frame', async () => {
+  const run = await playing({ muted: true }, false)
+  run.at(0, 'playing')
+  run.at(8)
+  assert.deepEqual(run.told(), [])
+  run.page.navigator.userActivation.hasBeenActive = true
+  run.at(9)
+  assert.deepEqual(run.told(), [true])
+  const heard = await playing({}, false)
+  heard.at(8, 'playing')
+  assert.deepEqual(heard.told(), [true])
+  // 不知道有没有操作过
+  const unknown = await playing({ muted: true }, undefined)
+  unknown.at(8, 'playing')
+  assert.deepEqual(unknown.told(), [true])
+})
+
 test('media that was never put into the page is seen when it is played', async () => {
   const run = await playing({ isConnected: false })
   assert.equal(run.media.play(), 'promise')
@@ -572,6 +661,19 @@ test('a frame that goes away takes its media with it, and brings it back when sh
 test('a frame that is watched says so, without showing up in lists', async () => {
   const { page } = await watched()
   assert.equal(vm.runInContext('window.starreachWatched === true && !Object.keys(window).includes("starreachWatched")', page), true)
+})
+
+test('a page left open when the bridge is taken away goes on working', async () => {
+  const gone = () => { throw new Error('removed') }
+  const input = await watched()
+  input.page.starreachInput.edited = gone
+  input.fire('input')
+  const { page, run } = await unloading(true)
+  page.starreachInput.warned = gone
+  assert.equal(run("target.addEventListener('beforeunload', 1)"), 'made')
+  const media = await playing()
+  media.page.starreachInput.played = gone
+  media.at(8, 'playing')
 })
 
 test('the scripts do nothing without their bridge', async () => {
@@ -681,10 +783,29 @@ test('a page that shows another address than its tab, or does not agree, stays',
   const warned = await tabOf()
   warned.controller.runJavaScript = async () => '0'
   assert.deepEqual([await idle(warned), warned.work.isWarned], [false, false])
+  warned.work.committed(NEW, true)
   // 可以丢弃，但要记下来，由数量上限决定
   warned.controller.runJavaScript = async () => '2'
   assert.deepEqual([await idle(warned), warned.work.isWarned], [true, true])
   assert.equal(await idle(await tabOf({ attached: false, rendererExited: true })), true)
+})
+
+test('a page that says no is remembered until it changes, and so is one that asks to be warned', async () => {
+  for (const [answer, before] of [['0', [true, false]], ['2', [false, true]]]) {
+    const tab = await tabOf()
+    tab.controller.runJavaScript = async () => answer
+    await idle(tab)
+    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], before)
+    tab.work.committed(NEW, true)
+    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], [false, false])
+    // 回答说的是上一个网页
+    tab.controller.runJavaScript = async () => { tab.navigationVersion++; return answer }
+    await idle(tab)
+    assert.deepEqual([tab.work.hasUnsaved, tab.work.isWarned], [false, false])
+  }
+  const silent = await tabOf()
+  silent.controller.runJavaScript = async () => ''
+  assert.deepEqual([await idle(silent), silent.work.hasUnsaved], [false, false])
 })
 
 test('the limit follows the memory the system has left', async () => {
@@ -784,7 +905,7 @@ test('each fact about a page is recorded where it happens', () => {
   assert.match(pane, /this\.tab\.work\.starting\(request\.getRequestMethod\(\) === 'POST'\)/)
   assert.match(pane, /catch \{[^}]*this\.tab\.work\.unwatched\(\); \}/)
   assert.match(pane, /aboutToAppear\(\): void \{ this\.ownController = this\.tab\.controller;/)
-  assert.match(browser, /onMarked: \(\): void => this\.keeper\.soon\(\),/)
+  assert.match(browser, /onMarked: \(\): void => this\.keeper\.marked\(\),/)
   assert.match(browser, /tab\.pendingWindow = true; tab\.openerId = source\.id;/)
   assert.match(browser, /this\.downloadTabs\.set\(record\.id, tab\.id\); item\.start/)
   assert.match(browser, /if \(record\.status !== 'active'\) \{ this\.downloadTabs\.delete\(record\.id\); \}/)
