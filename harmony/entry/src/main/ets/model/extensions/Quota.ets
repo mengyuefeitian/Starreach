@@ -60,9 +60,10 @@ export class Quota {
       new Charge(this, owner, size)
   }
 
-  // 很短的调用结果，额度用完之后还能放一些
+  // 很短的调用结果，额度用完之后还能放一些。单独记账：不论是自己的还是整个应用的额度用完，都只多这么多
   chargeShort(owner: string, size: number): Charge | undefined {
-    return (this.owners.get(owner) ?? 0) + size > OWNER_LIMIT + SHORT_SPARE ? undefined : new Charge(this, owner, size)
+    const spare = owner + ' short'
+    return (this.owners.get(spare) ?? 0) + size > SHORT_SPARE ? undefined : new Charge(this, spare, size)
   }
 
   // 只由 Charge 调用

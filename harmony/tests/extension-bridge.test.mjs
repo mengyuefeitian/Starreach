@@ -869,6 +869,27 @@ test('short results count too, and a page that collects none starts over instead
   assert.equal(native.quota.used, 0)
 })
 
+test('short results stay within a small share when other pages have used up the space of the app', async () => {
+  const native = await setup({ reach: ALL, handle: async () => ({ ok: true, code: '', error: '', data: 'x'.repeat(1000) }) })
+  const others = [96, 96, 64].map((size, i) => native.quota.charge('other' + i, size * MB))
+  const lazy = native.frame('t1', 'https://ads.example/', native.tabKey, { connects: false })
+  let most = 0
+  for (let i = 0; i < 60000 && native.reset.length === 0; i++) {
+    lazy.call('storage.get')
+    if (i % 100 === 0) {
+      await flush()
+      most = Math.max(most, native.quota.used - 256 * MB)
+    }
+  }
+  assert.deepEqual(native.reset, [lazy.token])
+  assert.ok(most > 8 * MB && most <= 16 * MB, String(most / MB))
+  lazy.connect(lazy.opened.bell)
+  await flush()
+  assert.equal(native.quota.used, 256 * MB)
+  others.forEach(one => one.release())
+  assert.equal(native.quota.used, 0)
+})
+
 test('a large result that comes after its session ended is not counted', async () => {
   let answer
   const native = await setup({ handle: () => new Promise(resolve => { answer = resolve }) })
