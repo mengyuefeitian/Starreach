@@ -746,6 +746,50 @@ test('what the page reports reaches the tab, unless its web view was replaced', 
   }
 })
 
+const watchingPane = async (extra = {}) => {
+  const calls = []
+  const tab = await tabOf(extra)
+  tab.controller.registerJavaScriptProxy = (made, name) => { calls.push('add ' + name) }
+  tab.controller.deleteJavaScriptRegister = name => { calls.push('remove ' + name) }
+  const names = { INPUT_SCRIPT: 'input', UNLOAD_SCRIPT: 'unload', MEDIA_SCRIPT: 'media', INPUT_BRIDGE: 'x', InputBridge: class {} }
+  const pane = { tab, documentScripts: [], hasExtensionScripts: false, isWatching: false, isStale: () => false, onMarked() {} }
+  for (const name of ['watchInput', 'unwatchInput', 'showScripts']) pane[name] = method('components/WebPane.ets', name, names)
+  return { tab, pane, calls }
+}
+test('nothing is put into pages until an extension is enabled, and nothing stays after it is not', async () => {
+  const { tab, pane, calls } = await watchingPane()
+  pane.showScripts([], false)
+  assert.deepEqual([pane.documentScripts, calls, tab.work.hasUnsaved], [[], [], false])
+  pane.showScripts([], true)
+  assert.deepEqual([pane.documentScripts, calls], [['input', 'unload', 'media'], ['add x']])
+  // 登记监听的脚本在扩展之后：扩展用的是改写之前的
+  pane.showScripts(['own'], true)
+  assert.deepEqual([pane.documentScripts, pane.hasExtensionScripts, calls], [['input', 'own', 'unload', 'media'], true, ['add x']])
+  pane.showScripts([], false)
+  assert.deepEqual([pane.documentScripts, pane.hasExtensionScripts, calls], [[], false, ['add x', 'remove x']])
+  assert.match(flat('components/WebPane.ets'), /@State private documentScripts: ScriptItem\[\] = \[\];/)
+})
+
+test('a page open while watching starts or stops is kept until another page is opened', async () => {
+  for (const isWatched of [true, false]) {
+    const { tab, pane } = await watchingPane()
+    pane.isWatching = !isWatched
+    pane.showScripts([], isWatched)
+    assert.equal(tab.work.hasUnsaved, true)
+    tab.work.committed(NEW, true)
+    assert.equal(tab.work.hasUnsaved, false)
+  }
+  // 还没有网页的组件，由 onControllerAttached 注册
+  const { tab, pane, calls } = await watchingPane({ attached: false })
+  pane.showScripts([], true)
+  assert.deepEqual([calls, tab.work.hasUnsaved, pane.isWatching], [[], false, true])
+  // 标签页换了组件
+  const old = await watchingPane()
+  old.pane.isStale = () => true
+  old.pane.showScripts([], true)
+  assert.deepEqual([old.calls, old.tab.work.hasUnsaved], [[], false])
+})
+
 test('opening the file picker counts as input, even when the page never shows its file field', async () => {
   const tab = await tabOf()
   const pick = method('components/Browser.ets', 'handleFileSelector', ENUMS)
@@ -864,7 +908,7 @@ test('a page that does not come back from its saved state is opened by its addre
 
 test('going back is told apart from opening a new page, and hash changes are neither', async () => {
   const tab = await tabOf()
-  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
+  const pane = { tab, isStale: () => false, javaScriptEnabled: true, navigationJavaScript: true, isWatching: true, updateNavigation() {}, clearPendingError() {}, isCurrentPage: () => false }
   const commit = (navigationType, extra = {}) => inPane('onNavigationEntryCommitted', pane, ENUMS)({ isMainFrame: true, isSameDocument: false, url: SITE, navigationType, ...extra })
   tab.work.edited()
   commit(1, { isSameDocument: true })
@@ -878,6 +922,11 @@ test('going back is told apart from opening a new page, and hash changes are nei
   commit(1)
   // 不知道是哪一种
   commit(0)
+  assert.equal(tab.work.hasUnsaved, true)
+  // 没有启用扩展时打开的网页
+  commit(1)
+  pane.isWatching = false
+  commit(1)
   assert.equal(tab.work.hasUnsaved, true)
 })
 
@@ -893,7 +942,7 @@ test('late events of a web view that was replaced do not touch the tab', async (
     const before = JSON.stringify(tab)
     const told = []
     const pane = new Proxy({ tab, ownController: old, isStale: stale }, { get: (target, key) => key in target ? target[key] : (...given) => { told.push(key) } })
-    inPane(name, pane, { ...ENUMS, mergeLoadProgress: (a, b) => b, BuildProfile: { DEBUG: true } })(event)
+    inPane(name, pane, { ...ENUMS, mergeLoadProgress: (a, b) => b })(event)
     assert.equal(JSON.stringify(tab), before, name)
     assert.deepEqual(told, [], name)
   }
@@ -933,8 +982,15 @@ test('the limit works only with an extension that is on, in debug builds', () =>
   assert.match(browser, /if \(BuildProfile\.DEBUG\) \{[^}]*\{[^}]*\}[^}]*this\.extensionRuntime = extensionRuntime\(/)
   assert.match(browser, /this\.extensionRuntime\.onRunnable = \(\): void => this\.keeper\.soon\(\);/)
   const pane = flat('components/WebPane.ets')
-  assert.match(pane, /documentScripts: ScriptItem\[\] = BuildProfile\.DEBUG \? \[INPUT_SCRIPT, UNLOAD_SCRIPT, MEDIA_SCRIPT\] : \[\]/)
-  // 登记监听的脚本在扩展之后：扩展用的是改写之前的
-  assert.match(pane, /this\.documentScripts = \[INPUT_SCRIPT\]\.concat\(scripts, \[UNLOAD_SCRIPT, MEDIA_SCRIPT\]\);/)
-  assert.match(pane, /if \(BuildProfile\.DEBUG\) \{ this\.watchInput\(\); \} this\.restore\(\);/)
+  // 正式版没有扩展，也就没有监听
+  assert.match(pane, /if \(BuildProfile\.DEBUG\) \{[^}]*extensionRuntime\(context\)\.openTab\([^{]*\{ this\.showScripts\(scripts, isWatched\); \}/)
+  assert.equal(pane.match(/this\.showScripts\(/g).length, 1)
+  assert.match(pane, /if \(this\.isWatching\) \{ this\.watchInput\(\); \} this\.restore\(\);/)
+})
+
+// 系统对每个请求都会同步调用它，正式版没有扩展，不能白白付出这个代价
+test('release builds do not look at every request', () => {
+  const pane = flat('components/WebPane.ets')
+  assert.match(pane, /\.onInterceptRequest\(\(BuildProfile\.DEBUG \? \(event: OnInterceptRequestEvent\): WebResourceResponse \| null => this\.extensions\?\.intercept\(event\.request\) \?\? null : undefined\) as /)
+  assert.equal(pane.match(/onInterceptRequest\(/g).length, 1)
 })

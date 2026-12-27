@@ -126,6 +126,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private control: string = '';
   // 可以运行、没有在更新的扩展
   private runnable: InstalledExtension[] = [];
+  // 有启用的扩展，包括正在更新的
+  private hasEnabled: boolean = false;
   // 可以运行的扩展可能变了
   onRunnable: () => void = () => {};
   // 后台还没有开始启动时，等着给它发消息的标签页
@@ -191,6 +193,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       bridge: (webId: string, controller: webview.WebviewController): object => new PageBridge(this.bridge, webId, controller),
       bells: (webId: string): Bells => this.bells(webId),
       runnable: (): InstalledExtension[] => this.runnable,
+      isEnabled: (): boolean => this.hasEnabled,
       emit: (id: string, event: string, text: string): void => this.router.emit(id, event, text, false),
       isHeard: (id: string): boolean => this.router.isHeard(id, 'tabs.'),
       saved: (key: string): string => this.saved(key),
@@ -330,6 +333,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readRunnable(): InstalledExtension[] | undefined {
     const list = this.shared.store.readable();
     if (list !== undefined) {
+      this.hasEnabled = list.some(canRun);
       this.runnable = list.filter((item: InstalledExtension): boolean =>
         canRun(item) && this.shared.held.indexOf(item.id) < 0);
       this.onRunnable();

@@ -110,8 +110,10 @@ export struct WebPane {
   private passwordBridge: PasswordBridge = new PasswordBridge(() => {}, () => {});
 
   // 按顺序在网页脚本之前运行
-  @State private documentScripts: ScriptItem[] = BuildProfile.DEBUG ? [INPUT_SCRIPT, UNLOAD_SCRIPT, MEDIA_SCRIPT] : [];
+  @State private documentScripts: ScriptItem[] = [];
   @State private hasExtensionScripts: boolean = false;
+  // 有启用的扩展，要知道网页里有没有输入
+  private isWatching: boolean = false;
   private extensions?: ExtensionTab;
   // 创建时的控制器。标签页换了控制器之后，这个组件迟到的事件不能再改标签页
   private ownController?: webview.WebviewController;
@@ -127,10 +129,7 @@ export struct WebPane {
     if (BuildProfile.DEBUG) {
       const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
       this.extensions = context && extensionRuntime(context).openTab(this.tab.id, this.tab.privateMode,
-        (scripts: ScriptItem[]): void => {
-          this.hasExtensionScripts = scripts.length > 0;
-          this.documentScripts = [INPUT_SCRIPT].concat(scripts, [UNLOAD_SCRIPT, MEDIA_SCRIPT]);
-        });
+        (scripts: ScriptItem[], isWatched: boolean): void => { this.showScripts(scripts, isWatched); });
     }
     this.passwordBridge = new PasswordBridge(raw => this.receivePassword(raw), (token, field) => {
       // 换页后旧页面的令牌仍在表里，来源要和当前地址一致
@@ -385,7 +384,34 @@ export struct WebPane {
     }
   }
 
-  // 没有启用扩展时也要知道有没有输入：扩展可能在网页打开之后才启用
+  // 没有启用扩展时，网页里什么都不加。脚本和桥的变化从下一个网页开始生效，
+  // 现在的网页里有没有输入就不知道了，当作有，保留到换网页为止
+  private showScripts(scripts: ScriptItem[], isWatched: boolean): void {
+    this.hasExtensionScripts = scripts.length > 0;
+    this.documentScripts = isWatched ? [INPUT_SCRIPT].concat(scripts, [UNLOAD_SCRIPT, MEDIA_SCRIPT]) : [];
+    if (isWatched === this.isWatching) {
+      return;
+    }
+    this.isWatching = isWatched;
+    if (!this.tab.attached || this.isStale()) {
+      return;
+    }
+    this.tab.work.edited();
+    if (isWatched) {
+      this.watchInput();
+    } else {
+      this.unwatchInput();
+    }
+  }
+
+  private unwatchInput(): void {
+    try {
+      this.tab.controller.deleteJavaScriptRegister(INPUT_BRIDGE);
+    } catch {
+      // 留着也没有脚本会用它
+    }
+  }
+
   private watchInput(): void {
     try {
       this.tab.controller.registerJavaScriptProxy(new InputBridge(
@@ -539,7 +565,7 @@ export struct WebPane {
         this.updateAdSlotScan();
         this.registerDownloads();
         this.extensions?.attached(this.tab.controller);
-        if (BuildProfile.DEBUG) {
+        if (this.isWatching) {
           this.watchInput();
         }
         this.restore();
@@ -551,9 +577,11 @@ export struct WebPane {
       })
       .onLoadIntercept((event: OnLoadInterceptEvent): boolean => this.startNavigation(event.data))
       // 网页的每个请求都会调用，没有扩展时马上返回。不能只在需要时用 attributeModifier 装上：
-      // 那样装的回调能收到请求，但应答的响应头会丢失（模拟器上确认过）
-      .onInterceptRequest((event: OnInterceptRequestEvent): WebResourceResponse | null =>
-        this.extensions?.intercept(event.request) ?? null)
+      // 那样装的回调能收到请求，但应答的响应头会丢失（模拟器上确认过）。
+      // 正式版没有扩展，传入 undefined 时系统不装回调，请求不用经过这里
+      .onInterceptRequest((BuildProfile.DEBUG ? (event: OnInterceptRequestEvent): WebResourceResponse | null =>
+        this.extensions?.intercept(event.request) ?? null : undefined) as
+        Callback<OnInterceptRequestEvent, WebResourceResponse>)
       .onAreaChange((_, area) => {
         this.webX = Number(area.globalPosition.x);
         this.webY = Number(area.globalPosition.y);
@@ -660,9 +688,9 @@ export struct WebPane {
         if (event.isMainFrame && !event.isSameDocument) {
           this.extensions?.navigated(event.url);
           this.hasNavigated = true;
-          // 网页脚本关闭时看不到有没有输入
+          // 网页脚本关闭，或没有启用扩展时，看不到有没有输入
           this.tab.work.committed(event.navigationType !== WebNavigationType.MAIN_FRAME_NEW_ENTRY,
-            this.javaScriptEnabled && this.navigationJavaScript);
+            this.javaScriptEnabled && this.navigationJavaScript && this.isWatching);
         }
         if (event.isMainFrame) {
           this.updateNavigation();

@@ -24,7 +24,8 @@ import { OpenLimit, TabAccess, tabAccess, tabEvents, TabState, visibleTabs } fro
 const MODULES_KEY = 'modules:';
 const MAX_MODULE_CHECKS = 3;
 
-export type ShowScripts = (scripts: ScriptItem[]) => void;
+// isWatched：有启用的扩展，要知道网页里有没有输入。这个标签页里没有扩展脚本时也一样，见 TabDiscard.ets
+export type ShowScripts = (scripts: ScriptItem[], isWatched: boolean) => void;
 
 // 扩展要打开的网页没有打开：own 是扩展自己的页面，还不支持；full 是标签页已满；often 是一分钟内打开得太多
 export type OpenRefusal = 'own' | 'full' | 'often';
@@ -48,6 +49,8 @@ export interface TabViewsWork {
   bells: (webId: string) => Bells;
   // 可以运行、没有在更新的扩展
   runnable: () => InstalledExtension[];
+  // 有启用的扩展，正在更新的也算
+  isEnabled: () => boolean;
   emit: (id: string, event: string, data: string) => void;
   // 扩展有没有订阅标签页事件
   isHeard: (id: string) => boolean;
@@ -68,6 +71,7 @@ interface TabView {
   incognito: boolean;
   show: ShowScripts;
   injected: Injected[];
+  isWatched: boolean;
   modules: ModuleUrls;
   prepared: PreparedFiles;
   controller: webview.WebviewController | undefined;
@@ -111,7 +115,7 @@ export class TabViews implements TabsWork {
   // 组件建立时调用。show 在返回之前就可能被调用，脚本从下一次加载网页开始生效
   add(tabId: number, incognito: boolean, show: ShowScripts): TabView {
     const view: TabView = {
-      webId: newWebId(), pass: newMark(), tabId: tabId, incognito: incognito, show: show, injected: [], modules: createModuleUrls(),
+      webId: newWebId(), pass: newMark(), tabId: tabId, incognito: incognito, show: show, injected: [], isWatched: false, modules: createModuleUrls(),
       prepared: createPreparedFiles(), controller: undefined, hasBridge: false, isServing: false
     };
     this.work.sessions.addWeb(view.webId, tabId, incognito);
@@ -288,9 +292,11 @@ export class TabViews implements TabsWork {
       view.prepared.clear(one.from.id);
       view.modules.clear(one.from.id);
     });
-    if (!isSame) {
+    const isWatched = this.work.isEnabled();
+    if (!isSame || isWatched !== view.isWatched) {
       view.injected = next;
-      view.show(next.map((one: Injected): ScriptItem => one.item));
+      view.isWatched = isWatched;
+      view.show(next.map((one: Injected): ScriptItem => one.item), isWatched);
     }
     this.serve(view);
   }

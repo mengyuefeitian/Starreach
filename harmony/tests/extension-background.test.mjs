@@ -1343,8 +1343,8 @@ async function browsing(list, files, checked = [A, B]) {
   const made = await app(list, files)
   for (const id of checked) made.state.saved.set('modules:' + id, JSON.stringify({ version: '1.0', paths: ['m.js'] }))
   made.tab = (tabId = 7, incognito = false) => {
-    const pane = { scripts: [], names: [], frame: PAGE }
-    pane.view = made.runtime.openTab(tabId, incognito, scripts => { pane.scripts = scripts })
+    const pane = { scripts: [], names: [], frame: PAGE, isWatched: false, shown: 0 }
+    pane.view = made.runtime.openTab(tabId, incognito, (scripts, isWatched) => { pane.scripts = scripts; pane.isWatched = isWatched; pane.shown++ })
     pane.controller = { registerJavaScriptProxy: (object, name, methods) => { pane.names.push(name); pane.bridge = object; pane.methods = methods },
       deleteJavaScriptRegister: name => { pane.names = pane.names.filter(one => one !== name) },
       getLastJavascriptProxyCallingFrameUrl: () => pane.frame }
@@ -1985,6 +1985,38 @@ test('a discarded tab frees everything it held, stays in the list with its id an
 test('the scrollbar does not lie over the button of an extension, and stays on pages without one', () => {
   const pane = readFileSync(new URL('../entry/src/main/ets/components/WebPane.ets', import.meta.url), 'utf8')
   assert.match(pane, /\.verticalScrollBarAccess\(!this\.hasExtensionScripts\)/)
+})
+
+test('input in pages is watched exactly while an extension is enabled, also in tabs where it does not run', async () => {
+  const none = (await browsing([], {}, [])).tab()
+  assert.deepEqual([none.isWatched, none.shown], [false, 0])
+  const { queue, state, tab } = await browsing([risky()], packaged())
+  const plain = tab(7), incognito = tab(8, true)
+  assert.deepEqual([plain.isWatched, plain.scripts.length, incognito.isWatched, incognito.scripts.length], [true, 1, true, 0])
+  // 更新期间扩展停下，但仍是启用的：监听断开过的网页不能丢弃，不能每次更新都这样
+  let finish
+  state.step = () => new Promise(resolve => { finish = resolve })
+  const updating = queue.start(A)
+  await calm()
+  assert.deepEqual([plain.isWatched, plain.scripts.length], [true, 0])
+  finish(false)
+  await updating
+  await calm()
+  assert.deepEqual([plain.isWatched, plain.scripts.length], [true, 1])
+  queue.setSwitch(A, 'enabled', false)
+  await calm()
+  assert.deepEqual([plain.isWatched, plain.scripts.length, incognito.isWatched], [false, 0, false])
+  queue.setSwitch(A, 'enabled', true)
+  await calm()
+  assert.deepEqual([plain.isWatched, incognito.isWatched], [true, true])
+})
+
+test('input is watched before the scripts of the extension are ready', async () => {
+  const { tab } = await browsing([risky()], packaged(), [])
+  const pane = tab()
+  assert.deepEqual([pane.isWatched, pane.scripts.length], [true, 0])
+  await calm()
+  assert.equal(pane.scripts.length, 1)
 })
 
 test('the browser is told when the extensions that may run change', async () => {
