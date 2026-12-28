@@ -36,12 +36,24 @@ const SKIPPED: string = 'script,style,noscript,textarea,code,pre,[contenteditabl
 
 export function collectScript(maxTotal: number): string {
   return `(() => {
-  const items = []
+  if (!window.__starreachObserver && document.body) {
+    const observer = new MutationObserver(() => { window.__starreachDirty = true })
+    observer.observe(document.body, { childList: true, characterData: true, subtree: true,
+      attributes: true, attributeFilter: ['class', 'style', 'hidden'] })
+    window.__starreachObserver = observer
+  }
+  window.__starreachDirty = false
+  const items = window.__starreachTranslation || []
+  const ids = window.__starreachIds || new WeakMap()
+  window.__starreachTranslation = items
+  window.__starreachIds = ids
   const texts = []
   let total = 0
   let truncated = false
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT)
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const last = ids.get(node)
+    if (last !== undefined && items[last].translated !== null && node.nodeValue === items[last].translated) continue
     const source = node.nodeValue
     const text = source.replace(/\\s+/g, ' ').trim()
     if (!/[A-Za-z]{2}/.test(text) || /[\\u3040-\\u30ff\\u3400-\\u9fff]/.test(text)) continue
@@ -57,11 +69,15 @@ export function collectScript(maxTotal: number): string {
       break
     }
     texts.push([items.length, text])
+    ids.set(node, items.length)
     items.push({ node, source, translated: null })
   }
-  window.__starreachTranslation = items
   return JSON.stringify({ truncated, texts })
 })()`;
+}
+
+export function dirtyScript(): string {
+  return `(() => JSON.stringify(window.__starreachDirty === true))()`;
 }
 
 export function applyScript(ids: number[], translations: string[]): string {
@@ -80,10 +96,15 @@ export function applyScript(ids: number[], translations: string[]): string {
 
 export function restoreScript(): string {
   return `(() => {
-  (window.__starreachTranslation || []).forEach(item => {
+  if (window.__starreachObserver) window.__starreachObserver.disconnect()
+  window.__starreachObserver = null
+  window.__starreachDirty = false
+  const items = window.__starreachTranslation || []
+  items.forEach(item => {
     if (item.translated !== null && item.node.nodeValue === item.translated) item.node.nodeValue = item.source
   })
   window.__starreachTranslation = []
+  window.__starreachIds = null
 })()`;
 }
 
@@ -148,44 +169,120 @@ export function parseTranslations(body: string, expected: number): string[] | un
   }
 }
 
-// run 在网页中执行脚本，translate 联网翻译；isCurrent 为假表示页面已经换了
-export async function translatePage(run: (script: string) => Promise<string>,
-  translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean): Promise<TranslationResult> {
-  const page = parseCollected(await run(collectScript(MAX_TOTAL)));
-  const items = page.items;
-  if (!items.length) {
-    return page.truncated ? 'toolong' : 'empty';
+// 页面脚本返回的 dirty 标记可能被再包一层引号，只看是否含 true
+export function parseDirty(raw: string): boolean {
+  return raw.indexOf('true') >= 0;
+}
+
+// 本页已送出的字符数，首次翻译与后续跟进共用，用来限制总量
+export interface SentCount {
+  chars: number;
+}
+
+interface Pass {
+  found: number;
+  truncated: boolean;
+  failed: number;
+  succeeded: number;
+  stale: boolean;
+}
+
+function charCount(texts: string[]): number {
+  let size = 0;
+  for (const text of texts) {
+    size += text.length;
   }
-  const groups = batches(items, MAX_ITEMS, MAX_CHARS);
-  let failed = 0;
-  let succeeded = 0;
+  return size;
+}
+
+// 收集一次页面上尚未翻译的文字，分批送出并写回；isCurrent 为假时停止送出
+async function translatePass(run: (script: string) => Promise<string>,
+  translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean, maxTotal: number,
+  sent: SentCount): Promise<Pass> {
+  const page = parseCollected(await run(collectScript(maxTotal)));
+  const pass: Pass = { found: page.items.length, truncated: page.truncated, failed: 0, succeeded: 0, stale: false };
+  const groups = batches(page.items, MAX_ITEMS, MAX_CHARS);
   for (let start = 0; start < groups.length; start += PARALLEL) {
     if (!isCurrent()) {
-      return 'stale';
+      pass.stale = true;
+      return pass;
     }
     const round = groups.slice(start, start + PARALLEL);
-    const failedBefore = failed;
+    const failedBefore = pass.failed;
     await Promise.all(round.map(async (group: TextItem[]) => {
       try {
-        const texts = await translate(group.map((item: TextItem) => item.text));
+        const source = group.map((item: TextItem) => item.text);
+        sent.chars += charCount(source);
+        const texts = await translate(source);
         if (isCurrent()) {
           await run(applyScript(group.map((item: TextItem) => item.id), texts));
         }
-        succeeded++;
+        pass.succeeded++;
       } catch {
-        failed++;
+        pass.failed++;
       }
     }));
     // 整轮都失败多半是断网或接口停用，不再继续发送
-    if (failed - failedBefore === round.length) {
+    if (pass.failed - failedBefore === round.length) {
       break;
     }
   }
   if (!isCurrent()) {
+    pass.stale = true;
+  }
+  return pass;
+}
+
+// run 在网页中执行脚本，translate 联网翻译；isCurrent 为假表示页面已经换了
+export async function translatePage(run: (script: string) => Promise<string>,
+  translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean,
+  sent: SentCount = { chars: 0 }): Promise<TranslationResult> {
+  const pass = await translatePass(run, translate, isCurrent, MAX_TOTAL, sent);
+  if (pass.stale) {
     return 'stale';
   }
-  if (failed > 0) {
-    return succeeded === 0 ? 'failed' : 'partial';
+  if (pass.found === 0) {
+    return pass.truncated ? 'toolong' : 'empty';
   }
-  return page.truncated ? 'truncated' : 'done';
+  if (pass.failed > 0) {
+    return pass.succeeded === 0 ? 'failed' : 'partial';
+  }
+  return pass.truncated ? 'truncated' : 'done';
+}
+
+const FOLLOW_TOTAL: number = 500000;
+// 连续这么多轮全部失败（多半是断网）就停止跟进
+const FOLLOW_FAILED_PASSES: number = 3;
+
+// 页面显示译文期间，网页新增或改动的英文继续翻译；每轮前先等待，仅在页面有变化时收集
+export async function followPage(run: (script: string) => Promise<string>,
+  translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean, isOn: () => boolean,
+  wait: () => Promise<void>, sent: SentCount): Promise<void> {
+  let failedPasses = 0;
+  let retry = false;
+  while (true) {
+    await wait();
+    if (!isCurrent() || !isOn() || sent.chars >= FOLLOW_TOTAL) {
+      return;
+    }
+    if (!retry && !parseDirty(await run(dirtyScript()))) {
+      continue;
+    }
+    retry = false;
+    const remaining = FOLLOW_TOTAL - sent.chars;
+    const pass = await translatePass(run, translate, () => isCurrent() && isOn(), Math.min(MAX_TOTAL, remaining), sent);
+    if (pass.stale) {
+      return;
+    }
+    if (pass.failed > 0 && pass.succeeded === 0) {
+      failedPasses++;
+      if (failedPasses >= FOLLOW_FAILED_PASSES) {
+        return;
+      }
+    } else {
+      failedPasses = 0;
+    }
+    // 失败的或因长度限制没收完的，下一轮即使页面没变也再收集一次
+    retry = pass.failed > 0 || (pass.truncated && pass.found > 0);
+  }
 }

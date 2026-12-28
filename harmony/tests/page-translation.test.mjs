@@ -9,23 +9,41 @@ const source = name => readFileSync(new URL(name, ets), 'utf8')
 const load = () => import('data:text/javascript,' +
   encodeURIComponent(stripTypeScriptTypes(source('model/PageTranslation.ets'))))
 
-// 只实现脚本用到的那部分 DOM：每个文本节点记录自己能匹配上的跳过规则
+// 只实现脚本用到的那部分 DOM：每个文本节点记录自己能匹配上的跳过规则；observers 记录 MutationObserver
 function page(entries) {
-  const nodes = entries.map(([text, options = {}]) => ({
+  const observers = []
+  const log = []
+  let next = 0
+  const makeNode = ([text, options = {}]) => ({
     nodeValue: text,
     isConnected: true,
     parentElement: {
       closest: selector => options.inside && selector.split(',').includes(options.inside) ? {} : null,
       getClientRects: () => options.hidden ? [] : [1]
     }
-  }))
-  let next = 0
+  })
+  const nodes = entries.map(makeNode)
   const context = {
     window: {},
     NodeFilter: { SHOW_TEXT: 4 },
+    MutationObserver: class {
+      constructor(callback) { this.callback = callback; this.disconnected = false; observers.push(this) }
+      observe(target, options) { this.target = target; this.options = options }
+      disconnect() { this.disconnected = true }
+    },
     document: { body: {}, createTreeWalker: () => (next = 0, { nextNode: () => nodes[next++] ?? null }) }
   }
-  return { nodes, run: script => runInNewContext(script, context) }
+  const touch = () => observers.forEach(observer => { if (!observer.disconnected) observer.callback([]) })
+  return {
+    nodes,
+    observers,
+    log,
+    run: script => { log.push(script); return runInNewContext(script, context) },
+    window: context.window,
+    // 页面新增一段文字，并像真实的 MutationObserver 一样通知
+    add(text, options) { nodes.push(makeNode([text, options])); touch() },
+    touch
+  }
 }
 
 test('collect returns visible English text and leaves code, forms and Chinese alone', async () => {
@@ -201,4 +219,179 @@ test('an oversized visible block is reported instead of silently skipped', async
   assert.equal(await translatePage(async s => only.run(s), zh, () => true), 'toolong')
   const hidden = page([['Title'], [big, { hidden: true }]])
   assert.equal(await translatePage(async s => hidden.run(s), zh, () => true), 'done')
+})
+
+// 每轮循环前等待一次；超过 rounds 轮后停止，模拟用户一直开着翻译
+function followFor(rounds) {
+  let waits = 0
+  let on = true
+  return {
+    wait: async () => { if (++waits > rounds) on = false },
+    isOn: () => on,
+    stop: () => { on = false }
+  }
+}
+
+const translateTag = async texts => texts.map(text => '译:' + text)
+
+test('text the page loads later is translated while the page stays translated', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one'], ['Beta two']])
+  const sent = { chars: 0 }
+  assert.equal(await translatePage(async s => p.run(s), translateTag, () => true, sent), 'done')
+
+  p.add('Gamma three')
+  const sentLater = []
+  const { wait, isOn } = followFor(1)
+  await followPage(async s => p.run(s), async texts => { sentLater.push(...texts); return translateTag(texts) },
+    () => true, isOn, wait, sent)
+
+  assert.deepEqual(sentLater, ['Gamma three'])
+  assert.equal(p.nodes[2].nodeValue, '译:Gamma three')
+})
+
+test('text already translated is not sent again', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  const { wait, isOn } = followFor(2)
+  let calls = 0
+  p.touch()
+  await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
+    () => true, isOn, wait, sent)
+
+  assert.equal(calls, 0)
+  assert.equal(p.nodes[0].nodeValue, '译:Alpha one')
+})
+
+test('a node the page replaced is translated again and restores to the newest original', async () => {
+  const { translatePage, followPage, restoreScript } = await load()
+  const p = page([['Loading']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  p.nodes[0].nodeValue = 'Done now'
+  p.touch()
+  const { wait, isOn } = followFor(1)
+  await followPage(async s => p.run(s), translateTag, () => true, isOn, wait, sent)
+  assert.equal(p.nodes[0].nodeValue, '译:Done now')
+
+  p.run(restoreScript())
+  assert.equal(p.nodes[0].nodeValue, 'Done now')
+})
+
+test('text that stays English after translation is not sent again', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['NYT']])
+  const sent = { chars: 0 }
+  const keepEnglish = async texts => texts
+  assert.equal(await translatePage(async s => p.run(s), keepEnglish, () => true, sent), 'done')
+
+  p.touch()
+  let calls = 0
+  const { wait, isOn } = followFor(2)
+  await followPage(async s => p.run(s), async texts => { calls++; return keepEnglish(texts) },
+    () => true, isOn, wait, sent)
+  assert.equal(calls, 0)
+})
+
+test('restore stops the follow loop, disconnects the observer and clears the state', async () => {
+  const { translatePage, followPage, restoreScript } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+  const { wait, isOn, stop } = followFor(5)
+
+  p.add('Late words')
+  let calls = 0
+  await followPage(async s => p.run(s), async texts => {
+    calls++
+    p.run(restoreScript())
+    stop()
+    return translateTag(texts)
+  }, () => true, isOn, wait, sent)
+
+  assert.equal(calls, 1)
+  assert.equal(p.observers[0].disconnected, true)
+  assert.equal(p.window.__starreachTranslation.length, 0)
+  assert.equal(p.nodes[1].nodeValue, 'Late words')
+})
+
+test('three passes in a row where every request fails stop the loop', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  p.add('Fresh line')
+  const sentTexts = []
+  const { wait, isOn } = followFor(10)
+  await followPage(async s => p.run(s), async texts => { sentTexts.push(texts[0]); throw new Error('offline') },
+    () => true, isOn, wait, sent)
+
+  assert.deepEqual(sentTexts, ['Fresh line', 'Fresh line', 'Fresh line'])
+})
+
+test('the total character budget for a page is never exceeded and stops the loop', async () => {
+  const { followPage } = await load()
+  const near = page([['Alpha one']])
+  const nearSent = { chars: 499990 }
+  near.add('Hello there world')
+  let calls = 0
+  const translateNear = async texts => { calls++; return translateTag(texts) }
+  const first = followFor(3)
+  await followPage(async s => near.run(s), translateNear, () => true, first.isOn, first.wait, nearSent)
+  assert.equal(calls, 0)
+  assert.equal(nearSent.chars, 499990)
+
+  const full = page([['Alpha one']])
+  const fullSent = { chars: 500000 }
+  full.add('Hello')
+  calls = 0
+  const second = followFor(3)
+  await followPage(async s => full.run(s), async texts => { calls++; return translateTag(texts) },
+    () => true, second.isOn, second.wait, fullSent)
+  assert.equal(calls, 0)
+})
+
+test('a clean page sends nothing and does not collect again', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one'], ['Beta two']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  const before = p.log.length
+  const { wait, isOn } = followFor(3)
+  let calls = 0
+  await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
+    () => true, isOn, wait, sent)
+
+  assert.equal(calls, 0)
+  assert.equal(p.log.slice(before).some(script => script.includes('createTreeWalker')), false)
+  assert.equal(p.observers.length, 1)
+})
+
+test('a follow pass does nothing when the tab is no longer current', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  p.add('Not for this tab')
+  let calls = 0
+  const { wait, isOn } = followFor(3)
+  await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
+    () => false, isOn, wait, sent)
+  assert.equal(calls, 0)
+})
+
+test('the browser runs a follow loop with a 1.5 second wait and stops it when the original is shown', () => {
+  const browser = source('components/Browser.ets')
+
+  assert.match(browser, /followPage\(/)
+  assert.match(browser, /1500/)
+  assert.match(browser, /this\.translatedPages\.includes\(page\)\)/)
+  assert.match(browser, /if \(this\.translatedPages\.includes\(page\)\) \{\n\s+await run\(restoreScript\(\)\)/)
 })

@@ -30,7 +30,7 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { url, util } from '@kit.ArkTS';
 import { BrowserData, BrowserTab, PageRecord, Shortcut, shortcuts } from '../model/BrowserData';
 import { isWebAddress, resolveAddress } from '../model/BrowserPolicy';
-import { restoreScript, translatePage } from '../model/PageTranslation';
+import { followPage, restoreScript, SentCount, translatePage } from '../model/PageTranslation';
 import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
 import { countTabs, ToolbarScroll } from '../model/BrowserChrome';
@@ -82,6 +82,8 @@ const HOME_SCROLL_COVER = 8;
 const HOME_HERO_COVER = 160;
 const HOME_HERO_SHADE = '#0B1B55';
 const WEB_CHROME_ANIMATION_MS = 250;
+// 译文显示期间，每隔这么久检查一次网页有没有新内容
+const TRANSLATION_FOLLOW_MS = 1500;
 // 标签页顶部悬浮控件占用的高度，列表用同样的起始偏移让首行不被挡住
 const TABS_HEADER_HEIGHT = 60;
 // 平板顶部标签行高度，左上角 logo 方块与它等高
@@ -3686,7 +3688,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.133',
+              detail: '1.11.134',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3950,7 +3952,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.133',
+              detail: '1.11.134',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4933,7 +4935,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.133')
+            Text('版本 1.11.134')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5608,27 +5610,34 @@ export struct Browser {
       this.toast('此网站已禁用 JavaScript，无法翻译');
       return;
     }
-    if (this.translatingPages.includes(page)) {
-      this.toast('正在翻译…');
-      return;
-    }
     const controller = tab.controller;
     const run = (script: string): Promise<string> => controller.runJavaScript(script);
     const isCurrent = (): boolean => this.tabs.some(item => item.id === tab.id) && tab.attached && tab.controller === controller &&
       this.pageKey(tab) === page;
+    // 跟进循环持有翻译中标记直到结束，所以这里不会同时跑两个循环
+    let added = false;
+    let following = false;
     try {
       if (this.translatedPages.includes(page)) {
         await run(restoreScript());
         this.translatedPages = this.translatedPages.filter(item => item !== page);
         return;
       }
+      if (this.translatingPages.includes(page)) {
+        this.toast('正在翻译…');
+        return;
+      }
       this.translatingPages = this.translatingPages.concat(page);
+      added = true;
       this.toast('正在翻译…');
-      const result = await translatePage(run, requestTranslations, isCurrent);
+      const sent: SentCount = { chars: 0 };
+      const result = await translatePage(run, requestTranslations, isCurrent, sent);
       if (result === 'done' || result === 'truncated' || result === 'partial') {
         this.translatedPages = this.translatedPages.concat(page);
         this.toast(result === 'done' ? '已翻译为中文' :
           result === 'truncated' ? '页面内容过长，部分内容未翻译' : '部分内容翻译失败');
+        following = true;
+        this.followTranslation(tab, page, run, sent, isCurrent);
       } else if (result !== 'stale') {
         this.toast(result === 'empty' ? '没有可翻译的英文内容' :
           result === 'toolong' ? '页面内容过长，无法翻译' : '翻译失败，请稍后重试');
@@ -5637,6 +5646,22 @@ export struct Browser {
       if (isCurrent()) {
         this.toast('无法翻译此网页');
       }
+    } finally {
+      if (added && !following) {
+        this.translatingPages = this.translatingPages.filter(item => item !== page);
+      }
+    }
+  }
+
+  // 显示译文期间跟进网页新增的英文；不提示，显示原文或换页后停止
+  private async followTranslation(tab: BrowserTab, page: string, run: (script: string) => Promise<string>,
+    sent: SentCount, isCurrent: () => boolean): Promise<void> {
+    try {
+      await followPage(run, requestTranslations, (): boolean => isCurrent() && this.selected().id === tab.id,
+        (): boolean => this.translatedPages.includes(page),
+        (): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, TRANSLATION_FOLLOW_MS)), sent);
+    } catch {
+      // 网页已关闭或脚本出错时静默结束
     } finally {
       this.translatingPages = this.translatingPages.filter(item => item !== page);
     }
@@ -6061,7 +6086,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.133',
+          detail: '1.11.134',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
