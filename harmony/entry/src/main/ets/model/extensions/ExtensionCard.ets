@@ -1,0 +1,63 @@
+// 扩展详情页和列表共用的卡片数据。只引入类型，不依赖运行时模块。
+import type { CatalogEntry } from './StoreSource'
+import type { InstalledExtension } from './Registry'
+
+export type ExtensionSupport = '已验证' | '未验证' | '暂不可运行'
+
+export interface ExtensionCard {
+  id: string
+  name: string
+  // 清单里没有开发者信息，目前总是空字符串，界面隐藏这一行
+  developer: string
+  // 未知时为空字符串，界面隐藏这一行
+  version: string
+  summary: string
+  description: string
+  iconUri: string
+  support: ExtensionSupport
+  builtin: boolean
+}
+
+// 实际测试过能用的扩展；其他扩展标为未验证
+const VERIFIED_IDS: string[] = ['amkbmndfnliijdhojkpoglbnaaahippg']
+const NOT_RUNNABLE = '暂不可运行'
+
+// knownUnrunnable 只在应用已经知道它不能运行时为真
+export function supportOf(id: string, knownUnrunnable: boolean): ExtensionSupport {
+  if (VERIFIED_IDS.indexOf(id) >= 0) {
+    return '已验证'
+  }
+  return knownUnrunnable ? NOT_RUNNABLE : '未验证'
+}
+
+// catalog 是推荐列表里对应的条目，没有时传 undefined
+export function cardFromInstalled(item: InstalledExtension, iconUri: string,
+  catalog?: CatalogEntry, builtin: boolean = false): ExtensionCard {
+  const card: ExtensionCard = {
+    id: item.id,
+    name: item.info.name,
+    developer: '',
+    version: item.info.version,
+    summary: item.info.description,
+    description: item.info.description,
+    iconUri: iconUri,
+    support: supportOf(item.id, catalog?.support === NOT_RUNNABLE),
+    builtin: builtin
+  }
+  return card
+}
+
+export function cardFromCatalog(entry: CatalogEntry, builtin: boolean = false): ExtensionCard {
+  const card: ExtensionCard = {
+    id: entry.id,
+    name: entry.name,
+    developer: '',
+    version: '',
+    summary: entry.summary,
+    description: entry.summary,
+    iconUri: '',
+    support: supportOf(entry.id, entry.support === NOT_RUNNABLE),
+    builtin: builtin
+  }
+  return card
+}

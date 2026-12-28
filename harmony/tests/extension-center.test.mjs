@@ -479,3 +479,131 @@ test('switching an extension that runs in pages tells that open pages need a ref
   assert.deepEqual(page.texts, ['刷新网页后生效', '刷新网页后生效'])
   assert.deepEqual([state.list[0].riskAccepted, state.list[0].enabled], [true, false])
 })
+
+test('an installed extension is shown as a card with its own details', async () => {
+  const { cardFromInstalled } = await load('ExtensionCard')
+  const item = { id: ID, info: { ...info('1.2'), name: '沉浸式翻译', description: '双语对照网页翻译' }, enabled: true, incognito: false }
+  const card = cardFromInstalled(item, 'file:///icon.png', { id: ID, name: '沉浸式翻译', summary: '', support: '可翻译网页' })
+  assert.deepEqual(card, {
+    id: ID, name: '沉浸式翻译', developer: '', version: '1.2', summary: '双语对照网页翻译',
+    description: '双语对照网页翻译', iconUri: 'file:///icon.png', support: '已验证', builtin: false,
+  })
+})
+
+test('a catalog entry is shown with its support value and no unknown developer or version', async () => {
+  const { cardFromCatalog } = await load('ExtensionCard')
+  const verified = cardFromCatalog({ id: ID, name: '沉浸式翻译', summary: '双语对照网页翻译', support: '可翻译网页、修改常用设置' })
+  assert.deepEqual(verified, {
+    id: ID, name: '沉浸式翻译', developer: '', version: '', summary: '双语对照网页翻译',
+    description: '双语对照网页翻译', iconUri: '', support: '已验证', builtin: false,
+  })
+  const known = cardFromCatalog({ id: OTHER, name: 'Dark Reader', summary: '为网站启用暗色模式', support: '暂不可运行' })
+  assert.equal(known.support, '暂不可运行')
+  const other = cardFromCatalog({ id: 'cimighlppcgcoapaliogpjjdehbnofhn', name: 'uBlock Origin Lite', summary: '拦截广告和跟踪器', support: '暂不可运行' })
+  assert.equal(other.support, '暂不可运行')
+})
+
+test('a catalog entry without a known problem is not yet verified', async () => {
+  const { cardFromCatalog } = await load('ExtensionCard')
+  const card = cardFromCatalog({ id: OTHER, name: 'Dark Reader', summary: '暗色', support: '可以运行' })
+  assert.equal(card.support, '未验证')
+})
+
+test('an installed extension the app knows cannot run is marked so, and an unknown one is unverified', async () => {
+  const { cardFromInstalled } = await load('ExtensionCard')
+  const item = { id: OTHER, info: info('1.0'), enabled: true, incognito: false }
+  assert.equal(cardFromInstalled(item, '').support, '未验证')
+  assert.equal(cardFromInstalled(item, '', { id: OTHER, name: 'x', summary: '', support: '暂不可运行' }).support, '暂不可运行')
+  const verified = { id: ID, info: info('1.0'), enabled: true, incognito: false }
+  assert.equal(cardFromInstalled(verified, '').support, '已验证')
+})
+
+test('an unknown version or name in the manifest stays blank', async () => {
+  const { cardFromInstalled } = await load('ExtensionCard')
+  const item = { id: OTHER, info: { ...info(''), name: '' }, enabled: true, incognito: false }
+  const card = cardFromInstalled(item, '')
+  assert.equal(card.version, '')
+  assert.equal(card.developer, '')
+  assert.equal(card.description, '')
+})
+
+test('the detail page opens from installed and recommended rows and closes first on back', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  assert.match(center, /@Link detailOpen: boolean/)
+  assert.match(center, /detailId/)
+  assert.match(center, /ExtensionDetail\(\{/)
+  const installedRow = center.split('private installedCard(')[1].split('@Builder')[0]
+  assert.match(installedRow, /onTap: \(\) => this\.openDetail\(/)
+  const catalogRow = center.split('private catalogCard()')[1].split('@Builder')[0]
+  assert.match(catalogRow, /onTap: \(\) => this\.openDetail\(/)
+  assert.match(center, /aboutToAppear\(\): void \{\s*(\/\/.*\s*)*this\.detailOpen = false;/)
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /@State private extensionDetailOpen: boolean = false;/)
+  assert.match(browser, /ExtensionCenter\(\{[\s\S]*detailOpen: \$extensionDetailOpen/)
+  const back = browser.split('private back(): void {')[1].split('\n  }')[0]
+  assert.match(back, /else if \(this\.screen === 'extensions' && this\.extensionDetailOpen\) \{\s*this\.extensionDetailOpen = false;/)
+  assert.ok(back.indexOf('extensionDetailOpen') < back.indexOf('this.returnViews.length'))
+})
+
+test('the detail page shows permissions for installed extensions only, and hides unknown rows', () => {
+  const detail = source('components/extensions/ExtensionDetail.ets')
+  assert.ok(detail.includes('安装时会列出权限'))
+  assert.match(detail, /permissionLines\(/)
+  assert.match(detail, /riskLines\(/)
+  assert.match(detail, /if \(this\.card\.developer !== ''\)/)
+  assert.match(detail, /if \(this\.card\.version !== ''\)/)
+  assert.match(detail, /navBarPx/)
+  assert.match(detail, /borderRadius\(20\)/)
+  assert.match(detail, /this\.card\.support/)
+})
+
+test('the detail shows only while the back state says it is open', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  // Browser 的返回键只改 detailOpen，列表要跟着它回来
+  const body = center.split('private pageBody() {')[1].split('\n  }')[0]
+  assert.match(body, /if \(this\.detailOpen && this\.detailCard\(\) !== undefined\)/)
+})
+
+test('the detail page offers install, enable and remove for the extension it shows', () => {
+  const detail = source('components/extensions/ExtensionDetail.ets')
+  for (const text of ["'获取'", "'安装中…'", "'启用'", "'停用'", "'删除'"]) {
+    assert.ok(detail.includes(text), text)
+  }
+  assert.match(detail, /onInstall: \(\) => void/)
+  assert.match(detail, /onToggle: \(value: boolean\) => void/)
+  assert.match(detail, /onRemove: \(\) => void/)
+  assert.match(detail, /Button\('删除'\)[\s\S]*?\.enabled\(!this\.busy\)/)
+  assert.match(detail, /Button\(this\.busy \? '安装中…' : '获取'\)[\s\S]*?\.enabled\(!this\.busy\)/)
+})
+
+test('the center wires the detail actions to its own install, switch and removal', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  const call = center.split('ExtensionDetail({')[1].split('})')[0]
+  assert.match(call, /onInstall: \(\) => this\.start\(this\.detailId\)/)
+  assert.match(call, /onToggle: \(value: boolean\) => this\.setSwitch\(this\.detailId, 'enabled', value\)/)
+  assert.match(call, /onRemove: \(\) => this\.confirmDetailRemove\(\)/)
+  // 删除仍然只能经过确认框
+  assert.equal(center.match(/\.remove\(/g).length, 1)
+})
+
+test('the detail redraws when the list changes while it is open', () => {
+  const detail = source('components/extensions/ExtensionDetail.ets')
+  assert.match(detail, /@Prop card: ExtensionCard/)
+  assert.match(detail, /@Prop installed\?: InstalledExtension/)
+  assert.match(detail, /@Prop busy: boolean/)
+  const center = source('components/extensions/ExtensionCenter.ets')
+  assert.match(center, /@State private detailBusy: boolean = false;/)
+  assert.match(center, /this\.detailBusy = this\.isBusy\(this\.detailId\);/)
+  assert.match(center, /private openDetail\(id: string\): void \{\s*this\.detailId = id;\s*this\.detailBusy = this\.isBusy\(id\);/)
+})
+
+test('the detail state is reset when the center appears, before any early return', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  assert.match(center, /aboutToAppear\(\): void \{\s*(\/\/.*\s*)*this\.detailOpen = false;/)
+  assert.doesNotMatch(center, /aboutToDisappear/)
+})
+
+test('the summary on the detail page is shown in full', () => {
+  const detail = source('components/extensions/ExtensionDetail.ets')
+  assert.doesNotMatch(detail, /Text\(this\.card\.summary\)[^;]*maxLines/)
+})

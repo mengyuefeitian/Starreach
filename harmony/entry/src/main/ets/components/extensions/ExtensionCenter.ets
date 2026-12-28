@@ -4,8 +4,10 @@ import { incognitoLines, riskLines } from '../../model/extensions/Manifest';
 import { ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
+import { cardFromCatalog, cardFromInstalled, ExtensionCard } from '../../model/extensions/ExtensionCard';
 import { Palette } from '../../model/Theme';
 import { VaultRow } from '../VaultRow';
+import { ExtensionDetail } from './ExtensionDetail';
 import { InstallPrompt } from './InstallPrompt';
 
 /** 扩展中心：已安装的扩展、推荐列表和商店链接安装。 */
@@ -14,16 +16,23 @@ export struct ExtensionCenter {
   @Prop palette: Palette;
   @Prop dark: boolean = false;
   onToast: (text: string) => void = () => {};
+  // 详情页打开时为真，由 Browser 的返回键先关详情
+  @Link detailOpen: boolean;
   @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @State private installed: InstalledExtension[] = [];
   @State private unreadable: boolean = false;
   // 列表内容不变也要重画时加一：安装进度变化，或开关没有存进去要拨回原位
   @State private revision: number = 0;
   @State private link: string = '';
+  // 正在查看详情的扩展 ID，空字符串表示列表
+  @State private detailId: string = '';
+  @State private detailBusy: boolean = false;
   // 粘贴的链接对应扩展的状态，同时是按钮文字
   @State private linkState: string = '安装';
   private shared?: SharedExtensions;
   aboutToAppear(): void {
+    // 从别的页面回来时清掉详情状态，返回键只在这里之后才起作用
+    this.detailOpen = false;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!context) {
       this.unreadable = true;
@@ -42,6 +51,45 @@ export struct ExtensionCenter {
     this.installed = list ?? [];
     this.revision++;
     this.updateLink();
+    this.detailBusy = this.isBusy(this.detailId);
+    if (this.detailId !== '' && this.detailCard() === undefined) {
+      this.closeDetail();
+    }
+  }
+
+  private openDetail(id: string): void {
+    this.detailId = id;
+    this.detailBusy = this.isBusy(id);
+    this.detailOpen = true;
+  }
+
+  private confirmDetailRemove(): void {
+    const item = this.installedItem(this.detailId);
+    if (item !== undefined) {
+      this.confirmRemove(item);
+    }
+  }
+
+  private closeDetail(): void {
+    this.detailId = '';
+    this.detailOpen = false;
+  }
+
+  private installedItem(id: string): InstalledExtension | undefined {
+    return this.installed.find((item: InstalledExtension): boolean => item.id === id);
+  }
+
+  private catalogEntry(id: string): CatalogEntry | undefined {
+    return catalog().find((entry: CatalogEntry): boolean => entry.id === id);
+  }
+
+  private detailCard(): ExtensionCard | undefined {
+    const item = this.installedItem(this.detailId);
+    if (item !== undefined) {
+      return cardFromInstalled(item, this.iconUri(item), this.catalogEntry(item.id));
+    }
+    const entry = this.catalogEntry(this.detailId);
+    return entry === undefined ? undefined : cardFromCatalog(entry);
   }
 
   private isBusy(id: string): boolean {
@@ -139,7 +187,8 @@ export struct ExtensionCenter {
     Column() {
       VaultRow({
         title: item.info.name, detail: '版本 ' + item.info.version, dark: this.dark, palette: this.palette,
-        symbol: $r('sys.symbol.puzzle'), siteIcon: this.iconUri(item), tint: this.symbolTint()
+        symbol: $r('sys.symbol.puzzle'), siteIcon: this.iconUri(item), tint: this.symbolTint(),
+        onTap: () => this.openDetail(item.id)
       });
       if (this.shared?.watcher?.isStopped(item.id)) {
         Text('后台多次出错，已暂停。过一段时间（最长 1 小时）回到星域会再试，也可以关闭“启用”再打开').width('100%').fontSize(13)
@@ -183,6 +232,7 @@ export struct ExtensionCenter {
           symbol: $r('sys.symbol.puzzle'), tint: this.symbolTint(), divided: index > 0, trailing: 'action',
           actionLabel: this.isInstalled(item.id) ? '已安装' : this.isBusy(item.id) ? '安装中…' : '获取',
           actionEnabled: !this.isInstalled(item.id) && !this.isBusy(item.id),
+          onTap: () => this.openDetail(item.id),
           onTrailing: () => this.start(item.id)
         });
       }, (item: CatalogEntry) => item.id + ':' + this.dark + ':' + this.revision);
@@ -219,13 +269,23 @@ export struct ExtensionCenter {
 
   @Builder
   private pageBody() {
-    Column() {
-      // 输入框固定在标题栏下面：放在列表末尾时，键盘弹起会把整页顶到状态栏下
+    if (this.detailOpen && this.detailCard() !== undefined) {
+      ExtensionDetail({
+        palette: this.palette, dark: this.dark, card: this.detailCard() as ExtensionCard,
+        installed: this.installedItem(this.detailId), busy: this.detailBusy, onClose: () => this.closeDetail(),
+        onInstall: () => this.start(this.detailId),
+        onToggle: (value: boolean) => this.setSwitch(this.detailId, 'enabled', value),
+        onRemove: () => this.confirmDetailRemove()
+      }).width('100%').height('100%');
+    } else {
       Column() {
-        this.linkCard();
-      }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 8 });
-      this.extensionList();
-    }.width('100%').height('100%');
+        // 输入框固定在标题栏下面：放在列表末尾时，键盘弹起会把整页顶到状态栏下
+        Column() {
+          this.linkCard();
+        }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 8 });
+        this.extensionList();
+      }.width('100%').height('100%');
+    }
   }
 
   @Builder
