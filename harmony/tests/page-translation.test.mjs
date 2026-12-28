@@ -244,7 +244,7 @@ test('text the page loads later is translated while the page stays translated', 
   const sentLater = []
   const { wait, isOn } = followFor(1)
   await followPage(async s => p.run(s), async texts => { sentLater.push(...texts); return translateTag(texts) },
-    () => true, isOn, wait, sent)
+    () => true, isOn, () => true, wait, sent)
 
   assert.deepEqual(sentLater, ['Gamma three'])
   assert.equal(p.nodes[2].nodeValue, '译:Gamma three')
@@ -260,7 +260,7 @@ test('text already translated is not sent again', async () => {
   let calls = 0
   p.touch()
   await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
-    () => true, isOn, wait, sent)
+    () => true, isOn, () => true, wait, sent)
 
   assert.equal(calls, 0)
   assert.equal(p.nodes[0].nodeValue, '译:Alpha one')
@@ -275,7 +275,7 @@ test('a node the page replaced is translated again and restores to the newest or
   p.nodes[0].nodeValue = 'Done now'
   p.touch()
   const { wait, isOn } = followFor(1)
-  await followPage(async s => p.run(s), translateTag, () => true, isOn, wait, sent)
+  await followPage(async s => p.run(s), translateTag, () => true, isOn, () => true, wait, sent)
   assert.equal(p.nodes[0].nodeValue, '译:Done now')
 
   p.run(restoreScript())
@@ -293,7 +293,7 @@ test('text that stays English after translation is not sent again', async () => 
   let calls = 0
   const { wait, isOn } = followFor(2)
   await followPage(async s => p.run(s), async texts => { calls++; return keepEnglish(texts) },
-    () => true, isOn, wait, sent)
+    () => true, isOn, () => true, wait, sent)
   assert.equal(calls, 0)
 })
 
@@ -311,7 +311,7 @@ test('restore stops the follow loop, disconnects the observer and clears the sta
     p.run(restoreScript())
     stop()
     return translateTag(texts)
-  }, () => true, isOn, wait, sent)
+  }, () => true, isOn, () => true, wait, sent)
 
   assert.equal(calls, 1)
   assert.equal(p.observers[0].disconnected, true)
@@ -329,7 +329,7 @@ test('three passes in a row where every request fails stop the loop', async () =
   const sentTexts = []
   const { wait, isOn } = followFor(10)
   await followPage(async s => p.run(s), async texts => { sentTexts.push(texts[0]); throw new Error('offline') },
-    () => true, isOn, wait, sent)
+    () => true, isOn, () => true, wait, sent)
 
   assert.deepEqual(sentTexts, ['Fresh line', 'Fresh line', 'Fresh line'])
 })
@@ -342,7 +342,7 @@ test('the total character budget for a page is never exceeded and stops the loop
   let calls = 0
   const translateNear = async texts => { calls++; return translateTag(texts) }
   const first = followFor(3)
-  await followPage(async s => near.run(s), translateNear, () => true, first.isOn, first.wait, nearSent)
+  await followPage(async s => near.run(s), translateNear, () => true, first.isOn, () => true, first.wait, nearSent)
   assert.equal(calls, 0)
   assert.equal(nearSent.chars, 499990)
 
@@ -352,7 +352,7 @@ test('the total character budget for a page is never exceeded and stops the loop
   calls = 0
   const second = followFor(3)
   await followPage(async s => full.run(s), async texts => { calls++; return translateTag(texts) },
-    () => true, second.isOn, second.wait, fullSent)
+    () => true, second.isOn, () => true, second.wait, fullSent)
   assert.equal(calls, 0)
 })
 
@@ -366,7 +366,7 @@ test('a clean page sends nothing and does not collect again', async () => {
   const { wait, isOn } = followFor(3)
   let calls = 0
   await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
-    () => true, isOn, wait, sent)
+    () => true, isOn, () => true, wait, sent)
 
   assert.equal(calls, 0)
   assert.equal(p.log.slice(before).some(script => script.includes('createTreeWalker')), false)
@@ -383,7 +383,7 @@ test('a follow pass does nothing when the tab is no longer current', async () =>
   let calls = 0
   const { wait, isOn } = followFor(3)
   await followPage(async s => p.run(s), async texts => { calls++; return translateTag(texts) },
-    () => false, isOn, wait, sent)
+    () => false, isOn, () => true, wait, sent)
   assert.equal(calls, 0)
 })
 
@@ -392,6 +392,69 @@ test('the browser runs a follow loop with a 1.5 second wait and stops it when th
 
   assert.match(browser, /followPage\(/)
   assert.match(browser, /1500/)
+  assert.match(browser, /\(\): boolean => this\.selected\(\)\.id === tab\.id/)
   assert.match(browser, /this\.translatedPages\.includes\(page\)\)/)
   assert.match(browser, /if \(this\.translatedPages\.includes\(page\)\) \{\n\s+await run\(restoreScript\(\)\)/)
+})
+
+test('switching away pauses following without ending it, and content added meanwhile is translated on return', async () => {
+  const { translatePage, followPage, restoreScript } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  let active = false
+  let waits = 0
+  let on = true
+  const sentTexts = []
+  let sentWhileInactive = -1
+  p.add('Late words')
+  await followPage(async s => p.run(s), async texts => { sentTexts.push(...texts); return translateTag(texts) },
+    () => true, () => on, () => active,
+    async () => {
+      waits++
+      if (waits === 2) {
+        sentWhileInactive = sentTexts.length
+        active = true
+      }
+      if (waits > 4) on = false
+    }, sent)
+
+  assert.equal(sentWhileInactive, 0)
+  assert.deepEqual(sentTexts, ['Late words'])
+  assert.equal(p.nodes[1].nodeValue, '译:Late words')
+})
+
+test('a pass interrupted by switching away sends nothing more and resumes the rest on return', async () => {
+  const { translatePage, followPage } = await load()
+  const p = page([['Alpha one']])
+  const sent = { chars: 0 }
+  await translatePage(async s => p.run(s), translateTag, () => true, sent)
+
+  for (let i = 0; i < 1000; i++) p.add('Word number ' + i)
+  let active = true
+  let waits = 0
+  let on = true
+  let callsWhileInactive = 0
+  let calls = 0
+  const translateOnce = async texts => {
+    calls++
+    if (calls === 1) {
+      // 第一组已经送出，之后切走标签
+      active = false
+      return translateTag(texts)
+    }
+    if (!active) callsWhileInactive++
+    return translateTag(texts)
+  }
+  await followPage(async s => p.run(s), translateOnce, () => true, () => on, () => active,
+    async () => {
+      waits++
+      if (!active && waits > 2) active = true
+      if (waits > 40) on = false
+    }, sent)
+
+  assert.equal(callsWhileInactive, 0)
+  assert.ok(calls > 1)
+  assert.ok(p.nodes.slice(1).every(node => node.nodeValue.startsWith('译:Word number ')))
 })

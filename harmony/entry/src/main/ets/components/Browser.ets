@@ -3688,7 +3688,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.134',
+              detail: '1.11.135',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3952,7 +3952,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.134',
+              detail: '1.11.135',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4935,7 +4935,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.134')
+            Text('版本 1.11.135')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5653,12 +5653,13 @@ export struct Browser {
     }
   }
 
-  // 显示译文期间跟进网页新增的英文；不提示，显示原文或换页后停止
+  // 显示译文期间跟进网页新增的英文；不提示。切到别的标签时暂停，显示原文或换页后停止
   private async followTranslation(tab: BrowserTab, page: string, run: (script: string) => Promise<string>,
     sent: SentCount, isCurrent: () => boolean): Promise<void> {
     try {
-      await followPage(run, requestTranslations, (): boolean => isCurrent() && this.selected().id === tab.id,
+      await followPage(run, requestTranslations, isCurrent,
         (): boolean => this.translatedPages.includes(page),
+        (): boolean => this.selected().id === tab.id,
         (): Promise<void> => new Promise<void>(resolve => setTimeout(resolve, TRANSLATION_FOLLOW_MS)), sent);
     } catch {
       // 网页已关闭或脚本出错时静默结束
@@ -6086,7 +6087,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.134',
+          detail: '1.11.135',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

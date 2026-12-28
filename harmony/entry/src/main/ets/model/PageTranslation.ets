@@ -210,6 +210,10 @@ async function translatePass(run: (script: string) => Promise<string>,
     const round = groups.slice(start, start + PARALLEL);
     const failedBefore = pass.failed;
     await Promise.all(round.map(async (group: TextItem[]) => {
+      // 同一轮里前面的请求可能已经让页面停用，这一组就不再送出
+      if (!isCurrent()) {
+        return;
+      }
       try {
         const source = group.map((item: TextItem) => item.text);
         sent.chars += charCount(source);
@@ -254,10 +258,11 @@ const FOLLOW_TOTAL: number = 500000;
 // 连续这么多轮全部失败（多半是断网）就停止跟进
 const FOLLOW_FAILED_PASSES: number = 3;
 
-// 页面显示译文期间，网页新增或改动的英文继续翻译；每轮前先等待，仅在页面有变化时收集
+// 页面显示译文期间，网页新增或改动的英文继续翻译；每轮前先等待，仅在页面有变化时收集。
+// isActive 为假（切到了别的标签）时暂停：不执行脚本也不发请求，回来后补上没送完的部分
 export async function followPage(run: (script: string) => Promise<string>,
   translate: (texts: string[]) => Promise<string[]>, isCurrent: () => boolean, isOn: () => boolean,
-  wait: () => Promise<void>, sent: SentCount): Promise<void> {
+  isActive: () => boolean, wait: () => Promise<void>, sent: SentCount): Promise<void> {
   let failedPasses = 0;
   let retry = false;
   while (true) {
@@ -265,14 +270,23 @@ export async function followPage(run: (script: string) => Promise<string>,
     if (!isCurrent() || !isOn() || sent.chars >= FOLLOW_TOTAL) {
       return;
     }
+    if (!isActive()) {
+      continue;
+    }
     if (!retry && !parseDirty(await run(dirtyScript()))) {
       continue;
     }
     retry = false;
     const remaining = FOLLOW_TOTAL - sent.chars;
-    const pass = await translatePass(run, translate, () => isCurrent() && isOn(), Math.min(MAX_TOTAL, remaining), sent);
-    if (pass.stale) {
+    const pass = await translatePass(run, translate, () => isCurrent() && isOn() && isActive(),
+      Math.min(MAX_TOTAL, remaining), sent);
+    if (!isCurrent() || !isOn()) {
       return;
+    }
+    if (pass.stale) {
+      // 只可能是中途切走了标签：没送完的留到回来再收集
+      retry = true;
+      continue;
     }
     if (pass.failed > 0 && pass.succeeded === 0) {
       failedPasses++;
