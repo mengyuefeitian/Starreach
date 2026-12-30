@@ -4,7 +4,9 @@ import { incognitoLines, riskLines } from '../../model/extensions/Manifest';
 import { ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
-import { cardFromCatalog, cardFromInstalled, ExtensionCard } from '../../model/extensions/ExtensionCard';
+import { cardFromInstalled, cardFromStore, ExtensionCard } from '../../model/extensions/ExtensionCard';
+import { fallbackItems, labelled, StoreItem } from '../../model/extensions/StoreCatalog';
+import { loadCatalog, loadDetail } from '../../model/extensions/StoreCatalogPlatform';
 import { Palette } from '../../model/Theme';
 import { VaultRow } from '../VaultRow';
 import { ExtensionDetail } from './ExtensionDetail';
@@ -29,6 +31,10 @@ export struct ExtensionCenter {
   @State private detailBusy: boolean = false;
   // 粘贴的链接对应扩展的状态，同时是按钮文字
   @State private linkState: string = '安装';
+  // 推荐列表：先用内置列表，联网取到后替换
+  @State private recommended: StoreItem[] = labelled(fallbackItems());
+  // 打开商店扩展的详情后取到的完整信息
+  @State private storeDetail: StoreItem | undefined = undefined;
   private shared?: SharedExtensions;
   aboutToAppear(): void {
     // 从别的页面回来时清掉详情状态，返回键只在这里之后才起作用
@@ -41,6 +47,10 @@ export struct ExtensionCenter {
     const shared = sharedExtensions(context);
     this.shared = shared;
     this.refresh();
+    void loadCatalog(context).then((items: StoreItem[]) => {
+      this.recommended = items;
+      this.refresh();
+    });
     // 启动时的恢复会处理上次中断的更新，列表可能随之变化
     void shared.recovered().then(() => this.refresh());
   }
@@ -61,6 +71,14 @@ export struct ExtensionCenter {
     this.detailId = id;
     this.detailBusy = this.isBusy(id);
     this.detailOpen = true;
+    this.storeDetail = undefined;
+    if (this.installedItem(id) === undefined) {
+      void loadDetail(id).then((detail: StoreItem | undefined) => {
+        if (detail !== undefined && this.detailId === id) {
+          this.storeDetail = detail;
+        }
+      });
+    }
   }
 
   private confirmDetailRemove(): void {
@@ -73,6 +91,7 @@ export struct ExtensionCenter {
   private closeDetail(): void {
     this.detailId = '';
     this.detailOpen = false;
+    this.storeDetail = undefined;
   }
 
   private installedItem(id: string): InstalledExtension | undefined {
@@ -88,8 +107,25 @@ export struct ExtensionCenter {
     if (item !== undefined) {
       return cardFromInstalled(item, this.iconUri(item), this.catalogEntry(item.id));
     }
-    const entry = this.catalogEntry(this.detailId);
-    return entry === undefined ? undefined : cardFromCatalog(entry);
+    const found = this.storeItem(this.detailId);
+    return found === undefined ? undefined : cardFromStore(found, this.knownUnrunnable(found.id));
+  }
+
+  private storeItem(id: string): StoreItem | undefined {
+    if (this.storeDetail !== undefined && this.storeDetail.id === id) {
+      return this.storeDetail;
+    }
+    return this.recommended.find((item: StoreItem): boolean => item.id === id);
+  }
+
+  // 应用已经知道它不能运行的扩展
+  private knownUnrunnable(id: string): boolean {
+    return this.catalogEntry(id)?.support === '暂不可运行';
+  }
+
+  private storeLine(item: StoreItem): string {
+    const support = cardFromStore(item, this.knownUnrunnable(item.id)).support;
+    return item.summary === '' ? support : item.summary + '\n' + support;
   }
 
   private isBusy(id: string): boolean {
@@ -226,16 +262,16 @@ export struct ExtensionCenter {
   @Builder
   private catalogCard() {
     Column() {
-      ForEach(catalog(), (item: CatalogEntry, index: number) => {
+      ForEach(this.recommended, (item: StoreItem, index: number) => {
         VaultRow({
-          title: item.name, detail: item.summary + '\n' + item.support, dark: this.dark, palette: this.palette,
-          symbol: $r('sys.symbol.puzzle'), tint: this.symbolTint(), divided: index > 0, trailing: 'action',
+          title: item.name, detail: this.storeLine(item), dark: this.dark, palette: this.palette,
+          symbol: $r('sys.symbol.puzzle'), siteIcon: item.iconUri, tint: this.symbolTint(), divided: index > 0, trailing: 'action',
           actionLabel: this.isInstalled(item.id) ? '已安装' : this.isBusy(item.id) ? '安装中…' : '获取',
           actionEnabled: !this.isInstalled(item.id) && !this.isBusy(item.id),
           onTap: () => this.openDetail(item.id),
           onTrailing: () => this.start(item.id)
         });
-      }, (item: CatalogEntry) => item.id + ':' + this.dark + ':' + this.revision);
+      }, (item: StoreItem) => item.id + ':' + this.dark + ':' + this.revision);
     }.width('100%').borderRadius(20).backgroundColor(this.palette.surface).clip(true)
     .border({ width: 0.5, color: this.cardBorder() });
   }

@@ -1,6 +1,7 @@
 // 扩展详情页和列表共用的卡片数据。只引入类型，不依赖运行时模块。
 import type { CatalogEntry } from './StoreSource'
 import type { InstalledExtension } from './Registry'
+import type { StoreItem } from './StoreCatalog'
 
 export type ExtensionSupport = '已验证' | '未验证' | '暂不可运行'
 
@@ -58,6 +59,22 @@ export function cardFromCatalog(entry: CatalogEntry, builtin: boolean = false): 
     iconUri: '',
     support: supportOf(entry.id, entry.support === NOT_RUNNABLE),
     builtin: builtin
+  }
+  return card
+}
+
+// 微软商店推荐列表的条目；支持状态只看应用已经知道的情况
+export function cardFromStore(item: StoreItem, knownUnrunnable: boolean): ExtensionCard {
+  const card: ExtensionCard = {
+    id: item.id,
+    name: item.name,
+    developer: item.developer,
+    version: item.version,
+    summary: item.summary,
+    description: item.description,
+    iconUri: item.iconUri,
+    support: supportOf(item.id, knownUnrunnable),
+    builtin: false
   }
   return card
 }

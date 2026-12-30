@@ -39,3 +39,21 @@ export function storeIdFromAddress(address: string): string {
   const found = DETAIL_PAGE.exec(address.trim())
   return found === null ? '' : found[1]
 }
+
+// 推荐列表的接口。请求不附带账号或设备信息。
+const STORE_API: string = 'https://microsoftedge.microsoft.com/addons/';
+// 单个商店响应的上限
+export const STORE_LIST_LIMIT_BYTES: number = 512 * 1024;
+
+export function listAddress(page: number): string {
+  return STORE_API + 'getcuratedextensionslistv2/Edge_Android_Extensions?hl=zh-CN&gl=CN&noItems=18&pgNo=' +
+    page + '&IncludeExtensionDetailsFields=true';
+}
+
+export function detailAddress(id: string): string {
+  return STORE_API + 'getproductdetailsbycrxid/' + id + '?hl=zh-CN&gl=CN';
+}
+
+export function isStoreId(id: string): boolean {
+  return /^[a-p]{32}$/.test(id);
+}
