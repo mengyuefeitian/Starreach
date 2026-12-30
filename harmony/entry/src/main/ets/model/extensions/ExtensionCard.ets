@@ -20,7 +20,8 @@ export interface ExtensionCard {
 }
 
 // 实际测试过能用的扩展；其他扩展标为未验证
-const VERIFIED_IDS: string[] = ['amkbmndfnliijdhojkpoglbnaaahippg']
+const VERIFIED_IDS: string[] = ['amkbmndfnliijdhojkpoglbnaaahippg', 'bingbingbingbingbingbingbingbing']
+const BUILTIN_AUTHOR = '星域提供，使用微软翻译服务'
 const NOT_RUNNABLE = '暂不可运行'
 
 // knownUnrunnable 只在应用已经知道它不能运行时为真
@@ -45,7 +46,7 @@ export function cardFromInstalled(item: InstalledExtension, iconUri: string,
   const card: ExtensionCard = {
     id: item.id,
     name: item.info.name,
-    developer: '',
+    developer: builtin ? BUILTIN_AUTHOR : '',
     version: item.info.version,
     summary: item.info.description,
     description: item.info.description,

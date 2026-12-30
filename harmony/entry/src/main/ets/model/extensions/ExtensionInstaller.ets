@@ -4,16 +4,17 @@ import { webview } from '@kit.ArkWeb';
 import { zlib } from '@kit.BasicServicesKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
+import { BUILTIN_TRANSLATOR_FILES } from './Builtin';
 import { extensionStorage } from './ExtensionStoragePlatform';
 import { ExtensionStore } from './ExtensionStore';
 import {
-  InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, NO_SPACE, planRecovery, replaceInstalled,
+  BUILTIN_TRANSLATOR_ID, InstalledFiles, InstallSteps, isExtensionId, isPackagePath, kernelVersion, NO_SPACE, planRecovery, replaceInstalled,
   settleUpdate
 } from './InstallFlow';
 import { defaultLocale, ExtensionInfo, ManifestResult, readManifest } from './Manifest';
 import { CHUNK_BYTES, logFailure, MAX_PACKAGE_BYTES } from './PackagePlatform';
 import { isUnpackedTask, verifyPackageTask } from './PackageTasksPlatform';
-import { InstalledExtension, upsert, without } from './Registry';
+import { addBuiltin, InstalledExtension, upsert, without } from './Registry';
 import { ExtensionStorage } from './StorageArea';
 import { downloadAddress } from './StoreSource';
 
@@ -59,6 +60,17 @@ async function savePackage(path: string, content: ArrayBuffer): Promise<void> {
   }
 }
 
+function readBytes(path: string): Uint8Array {
+  const file = fileIo.openSync(path, fileIo.OpenMode.READ_ONLY);
+  try {
+    const content = new ArrayBuffer(fileIo.statSync(file.fd).size);
+    fileIo.readSync(file.fd, content);
+    return new Uint8Array(content);
+  } finally {
+    fileIo.closeSync(file);
+  }
+}
+
 async function writePackage(path: string, content: ArrayBuffer): Promise<void> {
   const file = await fileIo.open(path,
     fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
@@ -79,18 +91,20 @@ async function writePackage(path: string, content: ArrayBuffer): Promise<void> {
 // 用系统接口实现安装流程。目录：extensions/<id> 是正式安装，extensions/<id>.old 是更新时的备份，
 // extensions/.staging 放临时文件和等待删除的旧目录。
 export class ExtensionInstaller implements InstallSteps {
+  private readonly context: common.UIAbilityContext;
   private readonly root: string;
   private readonly store: ExtensionStore;
   private readonly storage: ExtensionStorage;
 
   constructor(context: common.UIAbilityContext) {
+    this.context = context;
     this.root = context.filesDir + '/extensions';
     this.store = new ExtensionStore(context);
     this.storage = extensionStorage(context);
   }
 
   async download(id: string): Promise<string> {
-    if (!isExtensionId(id)) {
+    if (!isExtensionId(id) || id === BUILTIN_TRANSLATOR_ID) {
       throw new Error('Not an extension id');
     }
     const path = this.temporaryPath() + '.crx';
@@ -159,7 +173,7 @@ export class ExtensionInstaller implements InstallSteps {
   }
 
   async commit(folder: string, id: string, info: ExtensionInfo): Promise<boolean> {
-    if (!isExtensionId(id)) {
+    if (!isExtensionId(id) || id === BUILTIN_TRANSLATOR_ID) {
       return false;
     }
     // 没有登记却有数据，是上次卸载在中途被打断留下的
@@ -183,7 +197,7 @@ export class ExtensionInstaller implements InstallSteps {
 
   // 先存登记表再删掉存储数据和文件；没存成功时什么都不删，返回 false
   async remove(id: string): Promise<boolean> {
-    const list = isExtensionId(id) ? this.store.readable() : undefined;
+    const list = isExtensionId(id) && id !== BUILTIN_TRANSLATOR_ID ? this.store.readable() : undefined;
     if (list === undefined || !this.store.write(without(list, id), id)) {
       return false;
     }
@@ -200,6 +214,57 @@ export class ExtensionInstaller implements InstallSteps {
       }
     }
     return true;
+  }
+
+  // 自带扩展已经登记，安装目录与应用里的文件一致。读不出登记表时按一致处理，不去动它
+  hasBuiltin(): boolean {
+    const list = this.store.readable();
+    if (list === undefined) {
+      return true;
+    }
+    if (!list.some((item: InstalledExtension): boolean => item.id === BUILTIN_TRANSLATOR_ID)) {
+      return false;
+    }
+    try {
+      return BUILTIN_TRANSLATOR_FILES.every((name: string): boolean => {
+        const wanted = this.bundled(name);
+        const found = readBytes(this.installedPath(BUILTIN_TRANSLATOR_ID) + '/' + name);
+        return found.length === wanted.length && found.every((byte: number, at: number): boolean => byte === wanted[at]);
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  // 把应用里的自带扩展装到和其他扩展一样的位置。新登记时是关闭的，已有的开关保留
+  async installBuiltin(): Promise<boolean> {
+    let folder = '';
+    try {
+      folder = this.temporaryPath();
+      fileIo.mkdirSync(folder);
+      for (const name of BUILTIN_TRANSLATOR_FILES) {
+        const bytes = this.bundled(name);
+        await writePackage(folder + '/' + name,
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+      }
+      const info = this.installedInfo(folder);
+      return info !== undefined && replaceInstalled(folder, this.installedPath(BUILTIN_TRANSLATOR_ID),
+        this.filesFor((): boolean => {
+          const list = this.store.readable();
+          return list !== undefined && this.store.write(addBuiltin(list, BUILTIN_TRANSLATOR_ID, info));
+        }));
+    } catch (error) {
+      logFailure('installing the bundled extension', error as Error);
+      return false;
+    } finally {
+      if (folder !== '') {
+        await removePath(folder);
+      }
+    }
+  }
+
+  private bundled(name: string): Uint8Array {
+    return this.context.resourceManager.getRawFileContentSync('extension/translator/' + name);
   }
 
   // ID 或路径不合规时返回空字符串

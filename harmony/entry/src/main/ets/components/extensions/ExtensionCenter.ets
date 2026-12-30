@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { fileUri } from '@kit.CoreFileKit';
 import { incognitoLines, riskLines } from '../../model/extensions/Manifest';
 import { canRun, ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
+import { BUILTIN_TRANSLATOR_NOTICE } from '../../model/extensions/Builtin';
+import { BUILTIN_TRANSLATOR_ID } from '../../model/extensions/InstallFlow';
 import { extensionRuntime } from '../../model/extensions/ExtensionRuntimePlatform';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
@@ -125,7 +127,7 @@ export struct ExtensionCenter {
   private detailCard(): ExtensionCard | undefined {
     const item = this.installedItem(this.detailId);
     if (item !== undefined) {
-      return cardFromInstalled(item, this.iconUri(item), this.catalogEntry(item.id));
+      return cardFromInstalled(item, this.iconUri(item), this.catalogEntry(item.id), item.id === BUILTIN_TRANSLATOR_ID);
     }
     const found = this.storeItem(this.detailId);
     return found === undefined ? undefined : cardFromStore(found, this.knownUnrunnable(found.id));
@@ -175,9 +177,24 @@ export struct ExtensionCenter {
   }
 
   private setSwitch(id: string, key: ExtensionSwitch, value: boolean): void {
+    if (id === BUILTIN_TRANSLATOR_ID && key === 'enabled' && value && this.installedItem(id)?.riskAccepted !== true) {
+      // 先把开关拨回关闭，同意后才打开
+      this.refresh();
+      this.confirmUpload(id);
+      return;
+    }
     if (!this.shared?.queue.setSwitch(id, key, value)) {
       this.refresh();
     }
+  }
+
+  private confirmUpload(id: string): void {
+    this.getUIContext().showAlertDialog({
+      title: '启用微软翻译？',
+      message: BUILTIN_TRANSLATOR_NOTICE,
+      primaryButton: { value: '取消', action: () => {} },
+      secondaryButton: { value: '同意并启用', action: () => { this.shared?.queue.consent(id); } }
+    });
   }
 
   private confirmRemove(item: InstalledExtension): void {
@@ -265,16 +282,20 @@ export struct ExtensionCenter {
         Text(incognitoLines(item.info).join('\n')).width('100%').fontSize(13).fontColor(this.dark ? '#FF8FA3' : '#D93055')
           .padding({ left: 14, right: 14, bottom: 4 });
       }
-      Row({ space: 10 }) {
-        Button(this.isBusy(item.id) ? '正在更新…' : '检查更新').height(34).fontSize(13).layoutWeight(1)
-          .fontColor(this.palette.accent).backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF')
-          .enabled(!this.isBusy(item.id)).accessibilityText('检查更新 ' + item.info.name)
-          .onClick(() => this.start(item.id));
-        Button('删除').height(34).fontSize(13).layoutWeight(1)
-          .fontColor(this.dark ? '#FF8FA3' : '#D93055').backgroundColor(this.dark ? '#2EF43F5E' : '#18E11D48')
-          .enabled(!this.isBusy(item.id)).accessibilityText('删除 ' + item.info.name)
-          .onClick(() => this.confirmRemove(item));
-      }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 14 });
+      if (item.id !== BUILTIN_TRANSLATOR_ID) {
+        Row({ space: 10 }) {
+          Button(this.isBusy(item.id) ? '正在更新…' : '检查更新').height(34).fontSize(13).layoutWeight(1)
+            .fontColor(this.palette.accent).backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF')
+            .enabled(!this.isBusy(item.id)).accessibilityText('检查更新 ' + item.info.name)
+            .onClick(() => this.start(item.id));
+          Button('删除').height(34).fontSize(13).layoutWeight(1)
+            .fontColor(this.dark ? '#FF8FA3' : '#D93055').backgroundColor(this.dark ? '#2EF43F5E' : '#18E11D48')
+            .enabled(!this.isBusy(item.id)).accessibilityText('删除 ' + item.info.name)
+            .onClick(() => this.confirmRemove(item));
+        }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 14 });
+      } else {
+        Row().height(10);
+      }
     }.width('100%').borderRadius(20).backgroundColor(this.palette.surface).clip(true)
     .border({ width: 0.5, color: this.cardBorder() });
   }

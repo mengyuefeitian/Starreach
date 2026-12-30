@@ -1,5 +1,6 @@
 import { permissionLines, riskLines } from '../../model/extensions/Manifest';
 import { InstalledExtension } from '../../model/extensions/Registry';
+import { BUILTIN_TRANSLATOR_NOTICE } from '../../model/extensions/Builtin';
 import { ExtensionCard, noKeyAdvice } from '../../model/extensions/ExtensionCard';
 import { Palette } from '../../model/Theme';
 
@@ -52,7 +53,9 @@ export struct ExtensionDetail {
       return [BEFORE_INSTALL_LINE];
     }
     const info = this.installed.info;
-    const lines = permissionLines(info.permissions, info.hosts).concat(riskLines(info));
+    // 自带扩展由星域提供，权限之外要说清的是上传
+    const lines = permissionLines(info.permissions, info.hosts)
+      .concat(this.card.builtin ? [BUILTIN_TRANSLATOR_NOTICE] : riskLines(info));
     return lines.length > 0 ? lines : [NO_PERMISSION_LINE];
   }
 
@@ -107,9 +110,11 @@ export struct ExtensionDetail {
         Button(this.enabledNow() ? '停用' : '启用').height(34).fontSize(14).layoutWeight(1)
           .fontColor(this.palette.accent).backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF')
           .enabled(!this.busy).onClick(() => this.onToggle(!this.enabledNow()));
-        Button('删除').height(34).fontSize(14).layoutWeight(1)
-          .fontColor(this.dark ? '#FF8FA3' : '#D93055').backgroundColor(this.dark ? '#2EF43F5E' : '#18E11D48')
-          .enabled(!this.busy).onClick(() => this.onRemove());
+        if (!this.card.builtin) {
+          Button('删除').height(34).fontSize(14).layoutWeight(1)
+            .fontColor(this.dark ? '#FF8FA3' : '#D93055').backgroundColor(this.dark ? '#2EF43F5E' : '#18E11D48')
+            .enabled(!this.busy).onClick(() => this.onRemove());
+        }
       }
     }.width('100%').padding({ left: 14, right: 14, top: 6, bottom: 14 });
   }

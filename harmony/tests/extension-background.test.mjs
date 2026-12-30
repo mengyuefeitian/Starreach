@@ -667,16 +667,16 @@ const policy = await loadPolicy()
 async function app(list = [item()], files = {}) {
   const pure = { '../BrowserPolicy': policy }
   for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Quota', 'Resources',
-    'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents', 'SettingsPage']) pure['./' + name] = await (cache[name] ??= loadFile(name))
+    'Registry', 'ShimData', 'InstallFlow', 'InstallQueue', 'MatchPattern', 'TabEvents', 'SettingsPage']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { now: 1e6, scans: 0, list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
     ...pure, '@kit.AbilityKit': {},
-    './ExtensionInstaller': { ExtensionInstaller: class { cleanUp = async () => {}; remove = () => state.step() } },
+    './ExtensionInstaller': { ExtensionInstaller: class { cleanUp = async () => {}; hasBuiltin = () => true; remove = () => state.step() } },
     './ExtensionStore': { ExtensionStore: class {
       readable = () => state.list; read = () => state.list; has = id => state.list.some(one => one.id === id)
       write = next => { state.list = next; return true }
     } },
-    './InstallFlow': { finishInstall: () => state.step(), prepareInstall: async id => ({ id, stage: 'ready', folder: 'f', info: info('2.0'), problem: '' }) }
+    './InstallFlow': { BUILTIN_TRANSLATOR_ID: pure['./InstallFlow'].BUILTIN_TRANSLATOR_ID, finishInstall: () => state.step(), prepareInstall: async id => ({ id, stage: 'ready', folder: 'f', info: info('2.0'), problem: '' }) }
   })
   const kept = { getSync: (key, none) => state.saved.get(key) ?? none, putSync: (key, value) => state.saved.set(key, value),
     deleteSync: key => state.saved.delete(key), flush: async () => {} }
@@ -2087,4 +2087,32 @@ test('the settings page of an extension gets an extension session and ends when 
     runtime.attach(page, controller)
     assert.equal(calls.length, before)
   }
+})
+
+test('the menu reaches the bundled translator only while it is on, and only it can report a state', async () => {
+  const ID = 'bingbingbingbingbingbingbingbing'
+  const off = await app([item(ID, '1.0', false)])
+  assert.equal(off.runtime.translates(false), false)
+  assert.equal(await off.runtime.clickTranslator(7, false), false)
+
+  const made = await app([{ ...item(ID), riskAccepted: true }, item()], { ...packaged(ID), ...packaged() })
+  const { runtime, view } = made
+  const shown = view()
+  const reports = []
+  runtime.onTranslation = (tabId, state) => reports.push([tabId, state])
+  await runtime.begin(shown.show)
+  await calm()
+  assert.deepEqual([runtime.translates(false), runtime.translates(true)], [true, false])
+  assert.equal(await runtime.clickTranslator(7, true), false)
+
+  for (const page of shown.pages) {
+    const [, key] = page.files.get('_starreach/shim.js').match(/\("(\w+)","background"\)/)
+    const session = runtime.sessions.open(key, page.webId, page.address)
+    runtime.bridge.call(page.webId, page.address, session.token, 'action.setTitle', '{}',
+      JSON.stringify({ tabId: session.extensionId === ID ? 7 : 8, title: 'done' }))
+  }
+  await calm()
+  assert.equal(shown.pages.length, 2)
+  assert.deepEqual(reports, [[7, 'done']])
+  runtime.end(shown.show)
 })

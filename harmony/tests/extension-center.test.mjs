@@ -118,7 +118,7 @@ test('an install waits for the clean-up at app start', async () => {
 
 test('the clean-up runs once, after startup, in debug builds only', () => {
   const shared = source('model/extensions/SharedQueuePlatform.ets')
-  assert.match(shared, /recovered\(\): Promise<void> \{\s*if \(this\.recovery === undefined\) \{\s*this\.recovery = this\.installer\.cleanUp\(\);\s*\}\s*return this\.recovery;/)
+  assert.match(shared, /recovered\(\): Promise<void> \{\s*if \(this\.recovery === undefined\) \{\s*this\.recovery = this\.installer\.cleanUp\(\)\.then\(\(\): Promise<void> => this\.installBuiltin\(\)\);\s*\}\s*return this\.recovery;/)
   assert.match(shared, /ready: \(\): Promise<void> => this\.recovered\(\)/)
   const all = ['components/Browser.ets', 'components/extensions/ExtensionCenter.ets',
     'components/extensions/StoreInstallBar.ets', 'components/extensions/InstallPrompt.ets'].map(source).join('')

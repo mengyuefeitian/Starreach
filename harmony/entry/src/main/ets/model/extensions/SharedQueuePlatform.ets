@@ -2,10 +2,10 @@
 import { common } from '@kit.AbilityKit';
 import { ExtensionInstaller } from './ExtensionInstaller';
 import { ExtensionStore } from './ExtensionStore';
-import { finishInstall, prepareInstall, Prepared } from './InstallFlow';
+import { BUILTIN_TRANSLATOR_ID, finishInstall, prepareInstall, Prepared } from './InstallFlow';
 import { InstallQueue, QueueWork } from './InstallQueue';
 import { addedAccess, ExtensionInfo, permissionLines, riskLines } from './Manifest';
-import { InstalledExtension, withSwitch } from './Registry';
+import { InstalledExtension, withConsent, withSwitch } from './Registry';
 
 // 正在运行的扩展。窗口关了也一直在，这样期间的更新和删除照样通知到
 export interface ExtensionWatcher {
@@ -49,7 +49,9 @@ export class SharedExtensions {
       remove: (id: string): Promise<boolean> => this.paused(id, (): Promise<boolean> => installer.remove(id)),
       allAccess: (info: ExtensionInfo): string[] => permissionLines(info.permissions, info.hosts),
       addedAccess: addedAccess,
-      riskLines: riskLines
+      riskLines: riskLines,
+      isBuiltin: (id: string): boolean => id === BUILTIN_TRANSLATOR_ID,
+      withConsent: withConsent
     };
     this.installer = installer;
     this.store = store;
@@ -74,9 +76,16 @@ export class SharedExtensions {
   // 恢复上次中断的安装，每次启动只做一次；完成之后扩展目录和登记表才可以使用。
   recovered(): Promise<void> {
     if (this.recovery === undefined) {
-      this.recovery = this.installer.cleanUp();
+      this.recovery = this.installer.cleanUp().then((): Promise<void> => this.installBuiltin());
     }
     return this.recovery;
+  }
+
+  // 第一次启动和应用更新后装上自带扩展
+  private async installBuiltin(): Promise<void> {
+    if (!this.installer.hasBuiltin()) {
+      await this.paused(BUILTIN_TRANSLATOR_ID, (): Promise<boolean> => this.installer.installBuiltin());
+    }
   }
 }
 

@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "微软翻译",
+  "version": "1.0.0",
+  "description": "把当前网页的英文翻译成中文",
+  "icons": { "128": "icon.png" },
+  "action": {},
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }
+  ],
+  "host_permissions": ["https://edge.microsoft.com/*"]
+}

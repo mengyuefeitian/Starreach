@@ -51,6 +51,9 @@ const STAGING = '.staging'
 const BACKUP_SUFFIX = '.old'
 const FALLBACK_KERNEL = 132
 
+// 随应用自带的微软翻译扩展，任何安装途径都不能用这个 ID
+export const BUILTIN_TRANSLATOR_ID = 'bingbingbingbingbingbingbingbing'
+
 // 扩展 ID 会用作目录名，其他内容一律不放行
 export function isExtensionId(id: string): boolean {
   return EXTENSION_ID.test(id)
@@ -86,7 +89,7 @@ async function fail(id: string, stage: InstallStage, problem: string, paths: str
 
 // 下载、校验、解压并读出权限，到用户确认为止；不动现有安装
 export async function prepareInstall(id: string, steps: InstallSteps): Promise<Prepared> {
-  if (!isExtensionId(id)) {
+  if (!isExtensionId(id) || id === BUILTIN_TRANSLATOR_ID) {
     return fail(id, 'download', 'id', [], steps)
   }
   const paths: string[] = []
@@ -116,7 +119,7 @@ export async function prepareInstall(id: string, steps: InstallSteps): Promise<P
 }
 
 export async function finishInstall(id: string, prepared: Prepared, steps: InstallSteps): Promise<boolean> {
-  if (!isExtensionId(id) || prepared.id !== id || prepared.stage !== 'ready' || prepared.folder === '' ||
+  if (!isExtensionId(id) || id === BUILTIN_TRANSLATOR_ID || prepared.id !== id || prepared.stage !== 'ready' || prepared.folder === '' ||
     prepared.info === undefined) {
     return false
   }

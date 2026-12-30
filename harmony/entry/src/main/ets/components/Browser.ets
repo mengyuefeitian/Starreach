@@ -30,6 +30,7 @@ import { deviceInfo, pasteboard } from '@kit.BasicServicesKit';
 import { url, util } from '@kit.ArkTS';
 import { BrowserData, BrowserTab, PageRecord, Shortcut, shortcuts } from '../model/BrowserData';
 import { isWebAddress, resolveAddress } from '../model/BrowserPolicy';
+import { translationReport, TranslationReport } from '../model/extensions/Builtin';
 import { followPage, restoreScript, SentCount, translatePage } from '../model/PageTranslation';
 import { requestTranslations } from '../model/TranslationRequest';
 import { Palette, dark, light, lightIconFilter } from '../model/Theme';
@@ -174,6 +175,8 @@ export struct Browser {
   // 标签页 id 与导航版本；换页后自动失效
   @State private translatedPages: string[] = [];
   private translatingPages: string[] = [];
+  // 调试版交给扩展翻译：标签页编号 -> 点菜单时的网页
+  private readonly translatorPages: Map<number, string> = new Map();
   @State private tabs: BrowserTab[] = [new BrowserTab(1, false)];
   @State private active: number = 1;
   @State private privateList: boolean = false;
@@ -300,6 +303,7 @@ export struct Browser {
       setTimeout(() => { void sharedExtensions(context as common.UIAbilityContext).recovered(); }, 500);
       this.extensionRuntime = extensionRuntime(context as common.UIAbilityContext);
       this.extensionRuntime.onRunnable = (): void => this.keeper.soon();
+      this.extensionRuntime.onTranslation = (tabId: number, state: string): void => this.showTranslation(tabId, state);
     }
     try {
       this.data = new BrowserData(context);
@@ -415,6 +419,7 @@ export struct Browser {
   aboutToDisappear(): void {
     if (this.extensionRuntime) {
       this.extensionRuntime.onRunnable = (): void => {};
+      this.extensionRuntime.onTranslation = (): void => {};
     }
     this.keeper.stop();
     this.exitWebFullscreen();
@@ -3695,7 +3700,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.144',
+              detail: '1.11.145',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3959,7 +3964,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.144',
+              detail: '1.11.145',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4942,7 +4947,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.144')
+            Text('版本 1.11.145')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5606,6 +5611,35 @@ export struct Browser {
     return this.translatedPages.includes(this.pageKey(this.selected())) ? '显示原文' : '翻译此页（必应）';
   }
 
+  // 调试版里只有启用了自带的翻译扩展才有这一项
+  private translationOffered(): boolean {
+    return !BuildProfile.DEBUG || this.extensionRuntime?.translates(this.selected().privateMode) === true;
+  }
+
+  private async clickTranslator(tab: BrowserTab, page: string): Promise<void> {
+    this.translatorPages.set(tab.id, page);
+    if (await this.extensionRuntime?.clickTranslator(tab.id, tab.privateMode) !== true) {
+      this.toast('翻译失败，请稍后重试');
+    }
+  }
+
+  // 扩展报告的状态只对点过菜单、还没换页的网页有效
+  private showTranslation(tabId: number, state: string): void {
+    const tab = this.tabs.find(item => item.id === tabId);
+    const report: TranslationReport | undefined = translationReport(state);
+    if (!tab || !report || this.translatorPages.get(tabId) !== this.pageKey(tab)) {
+      return;
+    }
+    const page = this.pageKey(tab);
+    if (report.translated !== undefined) {
+      this.translatedPages = this.translatedPages.filter(item => item !== page)
+        .concat(report.translated ? [page] : []);
+    }
+    if (report.message) {
+      this.toast(report.message);
+    }
+  }
+
   private async toggleTranslation(): Promise<void> {
     this.panel = '';
     const tab = this.selected();
@@ -5616,6 +5650,10 @@ export struct Browser {
     }
     if (!this.allowSiteContent(tab.address, 'javascript')) {
       this.toast('此网站已禁用 JavaScript，无法翻译');
+      return;
+    }
+    if (BuildProfile.DEBUG) {
+      await this.clickTranslator(tab, page);
       return;
     }
     const controller = tab.controller;
@@ -5684,7 +5722,9 @@ export struct Browser {
       MenuItem({ content: '新建无痕标签' }).onClick(() => this.createTab(true));
       MenuItem({ content: '主页' }).onClick(() => this.createTab(this.selected().privateMode));
       MenuItem({ content: '复制网页链接' }).onClick(() => { this.panel = ''; this.copyCurrentAddress(); });
-      MenuItem({ content: this.translationLabel() }).onClick(() => { this.toggleTranslation(); });
+      if (this.translationOffered()) {
+        MenuItem({ content: this.translationLabel() }).onClick(() => { this.toggleTranslation(); });
+      }
       MenuItem({ content: '下载管理' }).onClick(() => this.choose('downloads'));
       MenuItem({ content: '浏览器 UA' }).onClick(() => this.showUserAgent());
       MenuItem({ content: '设置' }).onClick(() => this.choose('settings'));
@@ -6026,9 +6066,11 @@ export struct Browser {
           Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
             .margin({ left: 54, right: 12 });
           this.listAction('share', '复制网页链接', '', () => { this.panel = ''; this.copyCurrentAddress(); });
-          Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
-            .margin({ left: 54, right: 12 });
-          this.listAction('globe', this.translationLabel(), '', () => { this.toggleTranslation(); });
+          if (this.translationOffered()) {
+            Divider().color(this.palette() === dark ? '#1AFFFFFF' : '#14172A5E').strokeWidth(0.5)
+              .margin({ left: 54, right: 12 });
+            this.listAction('globe', this.translationLabel(), '', () => { this.toggleTranslation(); });
+          }
         }
         .width('100%')
         .borderRadius(18)
@@ -6095,7 +6137,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.144',
+          detail: '1.11.145',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

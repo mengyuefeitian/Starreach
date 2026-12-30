@@ -997,6 +997,11 @@
         'setIcon setTitle setPopup setBadgeText setBadgeBackgroundColor setBadgeTextColor getBadgeBackgroundColor ' +
         'getBadgeTextColor enable disable openPopup')
     }
+    // 自带的翻译扩展：网页菜单点击它，它用按钮标题报告翻译状态
+    if (ID === 'bingbingbingbingbingbingbingbing') {
+      chrome.action.onClicked = remoteEvent('action.onClicked')
+      chrome.action.setTitle = method(args => request('action.setTitle', {}, encode(args[0])))
+    }
     if (start.manifest.commands !== undefined) {
       chrome.commands = unsupported('commands', { getAll: method(() => []) }, 'onCommand', '')
     }

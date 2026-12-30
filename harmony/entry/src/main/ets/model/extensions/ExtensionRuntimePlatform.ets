@@ -10,6 +10,7 @@ import {
   BACKGROUND_FILE, backgroundPage, backgroundScript, besideScript, importedScripts, SHIM_FILE, WORKER_FILE
 } from './BackgroundPage';
 import { Args, Bridge, BRIDGE_METHODS, EXTENSION_BRIDGE, Outcome, Raw, Session, Sessions } from './Bridge';
+import { BUILTIN_TRANSLATOR_ID } from './InstallFlow';
 import { connectStorageEvents, extensionStorage } from './ExtensionStoragePlatform';
 import { ExtensionNetwork } from './FetchPlatform';
 import { buildPageShim } from './Injection';
@@ -38,6 +39,12 @@ const ALARMS_KEY = 'alarms';
 const MAX_LOCALE_BYTES = 1024 * 1024;
 const MAX_SCRIPT_BYTES = 32 * 1024 * 1024;
 const ON_ALARM = 'alarms.onAlarm';
+const ON_CLICKED = 'action.onClicked';
+
+interface TitleReport {
+  tabId?: number;
+  title?: string;
+}
 
 // 要建立的网页组件，以及对照网页的 webId（为空时不需要）
 export type ShowPages = (pages: HostedPage[], control: string) => void;
@@ -133,6 +140,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private hasEnabled: boolean = false;
   // 可以运行的扩展可能变了
   onRunnable: () => void = () => {};
+  // 自带翻译扩展报告的状态，内容见 Builtin.ets 的 translationReport
+  onTranslation: (tabId: number, state: string) => void = () => {};
   // 后台还没有开始启动时，等着给它发消息的标签页
   private starting: (() => void)[] = [];
 
@@ -214,6 +223,22 @@ export class ExtensionRuntime implements ExtensionWatcher {
       // 只认主文档，它的子框架也可能是本扩展的页面
       if (session.frameId === 0) {
         this.host.ready(session.webId, session.token);
+      }
+      return done;
+    });
+    others.set('action.setTitle', async (session: Session, method: string, args: Args, data: string): Promise<Outcome> => {
+      const done: Outcome = { ok: true, code: '', error: '', data: '' };
+      // 其他扩展没有工具栏按钮，忽略
+      if (session.extensionId !== BUILTIN_TRANSLATOR_ID || session.caller !== 'extension') {
+        return done;
+      }
+      try {
+        const report = JSON.parse(data) as TitleReport;
+        if (typeof report.tabId === 'number' && typeof report.title === 'string') {
+          this.onTranslation(report.tabId, report.title);
+        }
+      } catch (error) {
+        logFailure('reading a translation report', error as Error);
       }
       return done;
     });
@@ -356,6 +381,32 @@ export class ExtensionRuntime implements ExtensionWatcher {
   // 有可以运行的扩展
   isOn(): boolean {
     return this.runnable.length > 0;
+  }
+
+  // 自带的翻译扩展能在这类标签页里运行
+  translates(incognito: boolean): boolean {
+    return this.runnable.some((item: InstalledExtension): boolean =>
+      item.id === BUILTIN_TRANSLATOR_ID && (!incognito || item.incognito));
+  }
+
+  // 菜单点击交给自带的翻译扩展。后台没有起来时返回 false
+  async clickTranslator(tabId: number, incognito: boolean): Promise<boolean> {
+    if (!this.translates(incognito)) {
+      return false;
+    }
+    try {
+      await this.wake(BUILTIN_TRANSLATOR_ID);
+    } catch (error) {
+      logFailure('starting the translator', error as Error);
+      return false;
+    }
+    if (!this.router.isHeard(BUILTIN_TRANSLATOR_ID, ON_CLICKED)) {
+      return false;
+    }
+    const tab: TabInfo = { id: tabId };
+    this.router.emit(BUILTIN_TRANSLATOR_ID, ON_CLICKED, JSON.stringify([this.tabs.tab(BUILTIN_TRANSLATOR_ID, tabId) ?? tab]),
+      false);
+    return true;
   }
 
   isStopped(id: string): boolean {

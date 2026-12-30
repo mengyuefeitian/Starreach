@@ -18,6 +18,9 @@ export interface QueueWork {
   allAccess: (info: ExtensionInfo) => string[]
   addedAccess: (before: ExtensionInfo, after: ExtensionInfo) => string[]
   riskLines: (info: ExtensionInfo) => string[]
+  // 随应用自带的扩展：不能安装和删除，启用前要同意它自己的告知
+  isBuiltin?: (id: string) => boolean
+  withConsent?: (list: InstalledExtension[], id: string) => InstalledExtension[]
 }
 
 export interface QueuePage {
@@ -45,6 +48,7 @@ const AFTER_RELOAD = '刷新网页后生效'
 const NOT_RUNNING = '还没有运行，请到扩展页面查看风险说明'
 const NOT_SAVED = '没有保存成功，请重试'
 const UNREADABLE = '无法读取扩展列表，请重试'
+const BUILTIN = '这是自带扩展，随应用更新，不能删除'
 
 // 按数字逐段比较，缺少或不是数字的段算 0。返回负数时 one 较旧
 function compareVersions(one: string, other: string): number {
@@ -117,6 +121,10 @@ export class InstallQueue {
     if (this.isBusy(id)) {
       return
     }
+    if (this.isBuiltin(id)) {
+      this.notice(BUILTIN)
+      return
+    }
     if (this.work.readable() === undefined) {
       this.notice(UNREADABLE)
       return
@@ -181,6 +189,10 @@ export class InstallQueue {
 
   // 更新途中删除的话，更新完成时会把它重新装上
   async remove(id: string): Promise<void> {
+    if (this.isBuiltin(id)) {
+      this.notice(BUILTIN)
+      return
+    }
     if (this.isBusy(id)) {
       this.notice('正在更新，请稍后再试')
       return
@@ -207,6 +219,10 @@ export class InstallQueue {
       item.riskAccepted) === value) {
       return true
     }
+    // 自带扩展第一次启用只能走 consent
+    if (item !== undefined && this.isBuiltin(id) && !item.riskAccepted && (key === 'riskAccepted' || (key === 'enabled' && value))) {
+      return false
+    }
     if (item === undefined || !this.work.write(this.work.withSwitch(list, id, key, value))) {
       this.notice(NOT_SAVED)
       return false
@@ -220,6 +236,24 @@ export class InstallQueue {
     }
     this.changed()
     return true
+  }
+
+  // 用户同意了自带扩展的告知内容，只有界面上的确认框调用
+  consent(id: string): boolean {
+    const list = this.work.readable()
+    if (list === undefined || !this.isBuiltin(id) || this.work.withConsent === undefined ||
+      !this.work.write(this.work.withConsent(list, id))) {
+      this.notice(NOT_SAVED)
+      return false
+    }
+    // 已经打开的网页里还没有内容脚本
+    this.notice(AFTER_RELOAD)
+    this.changed()
+    return true
+  }
+
+  private isBuiltin(id: string): boolean {
+    return this.work.isBuiltin?.(id) ?? false
   }
 
   private needsConsent(item: InstalledExtension): boolean {

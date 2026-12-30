@@ -41,6 +41,20 @@ export function upsert(list: InstalledExtension[], id: string, info: ExtensionIn
   })
 }
 
+// 自带扩展的条目：第一次登记时关闭、无痕也关闭，要用户同意后才启用；随应用更新时保留开关
+export function addBuiltin(list: InstalledExtension[], id: string, info: ExtensionInfo): InstalledExtension[] {
+  if (list.some((item: InstalledExtension): boolean => item.id === id)) {
+    return upsert(list, id, info)
+  }
+  const added: InstalledExtension = { id: id, info: info, enabled: false, incognito: false, riskAccepted: false }
+  return list.concat([added])
+}
+
+// 用户同意告知内容后：同意和启用一次记下
+export function withConsent(list: InstalledExtension[], id: string): InstalledExtension[] {
+  return withSwitch(withSwitch(list, id, 'riskAccepted', true), id, 'enabled', true)
+}
+
 export function withSwitch(list: InstalledExtension[], id: string, key: ExtensionSwitch,
   value: boolean): InstalledExtension[] {
   return list.map((item: InstalledExtension): InstalledExtension => {

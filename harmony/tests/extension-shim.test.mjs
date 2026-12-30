@@ -1648,6 +1648,49 @@ test('parts that are not connected yet fail instead of throwing', async () => {
   await assert.rejects(chrome.runtime.getContexts({}), /not supported/)
 })
 
+test('the bundled translator gets menu clicks and reports its state; other extensions still cannot', async () => {
+  const reported = []
+  const others = new Map([['action.setTitle', async (session, method, args, data) => {
+    reported.push([session.extensionId, JSON.parse(data)])
+    return { ok: true, code: '', error: '', data: '' }
+  }]])
+  const native = await world({ others })
+  const id = 'bingbingbingbingbingbingbingbing'
+  const { chrome } = native.extension('bg', { id }).page
+  const clicks = []
+  chrome.action.onClicked.addListener(tab => clicks.push(plain(tab)))
+  await settle()
+  native.router.emit(id, 'action.onClicked', '[{"id":7}]', false)
+  await settle()
+  assert.deepEqual(clicks, [{ id: 7 }])
+  await chrome.action.setTitle({ tabId: 7, title: 'done' })
+  assert.deepEqual(reported, [[id, { tabId: 7, title: 'done' }]])
+})
+
+test('the translator content script answers the background through the real injection and bridge', async () => {
+  const native = await world()
+  const id = 'bingbingbingbingbingbingbingbing'
+  const background = native.extension('bg', { id }).page.chrome
+  const dom = `
+    var node = { nodeValue: ' Hello there ', isConnected: true, parentElement: { closest: () => null, getClientRects: () => [1] } }
+    var document = { body: {}, createTreeWalker: () => { let seen = false; return { nextNode: () => seen ? null : (seen = true, node) } } }
+    var NodeFilter = { SHOW_TEXT: 4 }
+    var MutationObserver = class { observe() {} disconnect() {} }`
+  const js = readFileSync(new URL('resources/rawfile/extension/translator/content.js', main), 'utf8')
+  const content = native.content('t1', { id, js, before: dom })
+  await settle()
+  const ask = async message => plain(await background.tabs.sendMessage(7, message, { frameId: 0 }))
+
+  const { token, shown } = await ask({ type: 'hello' })
+  assert.equal(shown, false)
+  assert.deepEqual(await ask({ type: 'collect', token, max: 100 }), { token, truncated: false, texts: [[0, 'Hello there']] })
+  await ask({ type: 'apply', token, ids: [0], texts: ['你好'] })
+  assert.equal(content.run('node.nodeValue'), ' 你好 ')
+  assert.deepEqual(await ask({ type: 'wait', token }), { token, dirty: false })
+  await ask({ type: 'restore', token })
+  assert.equal(content.run('node.nodeValue'), ' Hello there ')
+})
+
 test('interfaces of later steps answer without throwing', async () => {
   const native = await world()
   const { chrome } = native.extension().page
