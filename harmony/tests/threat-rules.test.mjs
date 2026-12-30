@@ -50,6 +50,7 @@ test('the downloaded list is what matching uses, and only its path goes to the w
   assert.match(library, /taskpool\.execute\(indexThreatFile, temporary\)/)
   const download = library.split('private async download(')[1].split('\n  }')[0]
   assert.match(download, /this\.lists\.set\(source\.id, index\)/)
+  assert.doesNotMatch(download, /response/)
   assert.match(library.split('  match(address')[1].split('\n  }')[0], /this\.indexes\(\)/)
 })
 
@@ -80,4 +81,31 @@ test('the rule totals come from page state, so they follow an update or a switch
   assert.doesNotMatch(browser, /totalDomains/)
   assert.match(browser, /private threatRuleTotal\(\): number \{\s*return this\.threatRules\.reduce\(/)
   assert.equal(browser.split('this.threatRuleTotal()').length - 1, 2)
+})
+
+test('the list has mirrors on more than one network', async () => {
+  const { threatSources } = await load()
+  const hosts = threatSources[0].addresses.map(address => new URL(address).host)
+  assert.equal(hosts[0], 'cdn.jsdelivr.net')
+  assert.ok(hosts.includes('fastly.jsdelivr.net') && hosts.some(host => !host.endsWith('jsdelivr.net')))
+  assert.ok(threatSources[0].addresses.every(address => address.startsWith('https://') && address.endsWith('/tif.txt')))
+})
+
+test('a failed address falls through to the next one, and only all failing fails', async () => {
+  const { tryAddresses } = await load()
+  const asked = []
+  const attempt = async address => {
+    asked.push(address)
+    if (address !== 'b') throw new Error('down ' + address)
+    return 'list from ' + address
+  }
+  assert.equal(await tryAddresses(['a', 'b', 'c'], attempt), 'list from b')
+  assert.deepEqual(asked, ['a', 'b'])
+  await assert.rejects(tryAddresses(['a', 'c'], attempt), /down c/)
+})
+
+test('each failed mirror leaves no half-written file behind', () => {
+  const library = source('model/ThreatLibrary.ets')
+  assert.match(library, /tryAddresses\(source\.addresses/)
+  assert.match(library.split('private async fetchIndex(')[1].split('\n  }')[0], /fileIo\.unlinkSync\(temporary\)/)
 })

@@ -3,7 +3,8 @@ import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { taskpool, util } from '@kit.ArkTS';
-import { buildThreatIndex, matchThreatDomain, ThreatMatch, ThreatSource, threatSources } from './ThreatPolicy';
+import { buildThreatIndex, matchThreatDomain, ThreatMatch, ThreatSource, threatSources,
+  tryAddresses } from './ThreatPolicy';
 
 // 返回值是索引的缓冲区，跨线程时直接移交不复制
 @Concurrent
@@ -232,9 +233,21 @@ export class ThreatLibrary {
   }
 
   private async download(source: ThreatSource): Promise<void> {
+    const index = await tryAddresses(source.addresses,
+      (address: string): Promise<Float64Array> => this.fetchIndex(source.id, address));
+    this.lists.set(source.id, index);
+    this.hasFullCache.add(source.id);
+    this.storage.putSync('checked_' + source.id, Date.now());
+    this.storage.putSync('count_' + source.id, index.length);
+    this.flush();
+  }
+
+  // 下载一个地址，内容完整才替换缓存文件
+  private async fetchIndex(id: string, address: string): Promise<Float64Array> {
     const request = http.createHttp();
+    const temporary = this.path(id) + '.tmp';
     try {
-      const response = await request.request(source.address, {
+      const response = await request.request(address, {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 8000,
@@ -244,19 +257,20 @@ export class ThreatLibrary {
       if (response.responseCode !== 200 || typeof response.result !== 'string') {
         throw new Error('Threat list download failed');
       }
-      const temporary = this.path(source.id) + '.tmp';
       await this.write(temporary, response.result);
       const index = new Float64Array(await taskpool.execute(indexThreatFile, temporary) as ArrayBuffer);
       if (index.length < MIN_LIST_ENTRIES) {
-        fileIo.unlinkSync(temporary);
         throw new Error('Incomplete threat list');
       }
-      fileIo.renameSync(temporary, this.path(source.id));
-      this.lists.set(source.id, index);
-      this.hasFullCache.add(source.id);
-      this.storage.putSync('checked_' + source.id, Date.now());
-      this.storage.putSync('count_' + source.id, index.length);
-      this.flush();
+      fileIo.renameSync(temporary, this.path(id));
+      return index;
+    } catch (error) {
+      try {
+        fileIo.unlinkSync(temporary);
+      } catch {
+        // 还没写出文件
+      }
+      throw error as Error;
     } finally {
       request.destroy();
     }

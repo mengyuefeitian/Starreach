@@ -3,15 +3,16 @@ export class ThreatSource {
   title: string;
   description: string;
   category: string;
-  address: string;
+  // 依次尝试，前一个下载不下来就换下一个
+  addresses: string[];
   enabled: boolean;
 
-  constructor(id: string, title: string, description: string, category: string, address: string, enabled: boolean = true) {
+  constructor(id: string, title: string, description: string, category: string, addresses: string[], enabled: boolean = true) {
     this.id = id;
     this.title = title;
     this.description = description;
     this.category = category;
-    this.address = address;
+    this.addresses = addresses;
     this.enabled = enabled;
   }
 }
@@ -38,10 +39,28 @@ export const threatSources: ThreatSource[] = [
     'HaGeZi 威胁情报（TIF）',
     '覆盖恶意软件、钓鱼、诈骗、挖矿与 C2 域名，支持本地离线匹配与手动更新',
     '疑似恶意/钓鱼网站',
-    'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.txt',
+    [
+      'https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.txt',
+      'https://fastly.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif.txt',
+      // HaGeZi 自己维护的两个镜像，不经过 jsDelivr
+      'https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/tif.txt',
+      'https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/tif.txt'
+    ],
     true
   )
 ];
+
+export async function tryAddresses<T>(addresses: string[], attempt: (address: string) => Promise<T>): Promise<T> {
+  let failure: Error = new Error('No address to try');
+  for (const address of addresses) {
+    try {
+      return await attempt(address);
+    } catch (error) {
+      failure = error as Error;
+    }
+  }
+  throw failure;
+}
 
 export function extractHostname(address: string): string {
   const trimmed = address.trim();
