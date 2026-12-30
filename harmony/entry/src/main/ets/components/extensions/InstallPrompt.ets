@@ -1,5 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { AccessQuestion, QueuePage } from '../../model/extensions/InstallQueue';
+import { noKeyAdvice } from '../../model/extensions/ExtensionCard';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { Palette } from '../../model/Theme';
 
@@ -57,6 +58,9 @@ export struct InstallPrompt {
         Text(this.asking.name).width('100%').fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette.text);
         Text('版本 ' + this.asking.version + (this.asking.moreAccess ? ' · 新版本需要更多权限' : ''))
           .width('100%').fontSize(13).fontColor(this.palette.secondary);
+        if (noKeyAdvice(this.asking.id) !== '') {
+          Text(noKeyAdvice(this.asking.id)).width('100%').fontSize(14).lineHeight(21).fontColor('#D93055');
+        }
         Scroll() {
           Column({ space: 10 }) {
             if (this.asking.lines.length === 0) {

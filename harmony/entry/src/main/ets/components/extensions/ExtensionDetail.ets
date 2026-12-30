@@ -1,6 +1,6 @@
 import { permissionLines, riskLines } from '../../model/extensions/Manifest';
 import { InstalledExtension } from '../../model/extensions/Registry';
-import { ExtensionCard } from '../../model/extensions/ExtensionCard';
+import { ExtensionCard, noKeyAdvice } from '../../model/extensions/ExtensionCard';
 import { Palette } from '../../model/Theme';
 
 const NO_PERMISSION_LINE = '没有申请额外权限';
@@ -34,6 +34,10 @@ export struct ExtensionDetail {
       return this.dark ? '#FF8FA3' : '#D93055';
     }
     return this.card.support === '已验证' ? this.palette.accent : this.palette.secondary;
+  }
+
+  private noticeColor(): string {
+    return this.dark ? '#FF8FA3' : '#D93055';
   }
 
   private enabledNow(): boolean {
@@ -108,6 +112,15 @@ export struct ExtensionDetail {
   }
 
   @Builder
+  private keyAdvice() {
+    if (noKeyAdvice(this.card.id) !== '') {
+      Text(noKeyAdvice(this.card.id)).width('100%').fontSize(14).lineHeight(21).fontColor(this.noticeColor())
+        .padding(14).borderRadius(20).backgroundColor(this.palette.surface)
+        .border({ width: 0.5, color: this.cardBorder() });
+    }
+  }
+
+  @Builder
   private summaryCard() {
     Column() {
       this.identity();
@@ -150,6 +163,7 @@ export struct ExtensionDetail {
       this.header();
       Scroll() {
         Column({ space: 12 }) {
+          this.keyAdvice();
           this.summaryCard();
           this.description();
           Text('权限说明').fontSize(13).fontColor(this.palette.secondary).width('100%').padding({ left: 14, right: 14, top: 8 });

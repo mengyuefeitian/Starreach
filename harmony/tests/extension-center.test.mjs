@@ -607,3 +607,36 @@ test('the summary on the detail page is shown in full', () => {
   const detail = source('components/extensions/ExtensionDetail.ets')
   assert.doesNotMatch(detail, /Text\(this\.card\.summary\)[^;]*maxLines/)
 })
+
+test('only Immersive Translate gets the advice to use it without keys', async () => {
+  const { noKeyAdvice } = await load('ExtensionCard')
+  const text = '建议不填密钥、不登录付费账号使用：恶意网页有可能读到扩展里保存的 API 密钥和账号登录信息。'
+  assert.equal(noKeyAdvice(ID), text)
+  assert.equal(noKeyAdvice(OTHER), '')
+  assert.equal(noKeyAdvice('cimighlppcgcoapaliogpjjdehbnofhn'), '')
+  assert.equal(noKeyAdvice(''), '')
+})
+
+test('the detail page shows the no-key advice near the top, in the card style', () => {
+  const detail = source('components/extensions/ExtensionDetail.ets')
+  assert.match(detail, /import \{ ExtensionCard, noKeyAdvice \} from '\.\.\/\.\.\/model\/extensions\/ExtensionCard';/)
+  const body = detail.split('  build() {')[1]
+  const header = body.indexOf('this.header()')
+  const advice = body.indexOf('this.keyAdvice()')
+  const summary = body.indexOf('this.summaryCard()')
+  assert.ok(header >= 0 && advice > header && advice < summary)
+  const builder = detail.split('  private keyAdvice()')[1].split('\n  }')[0]
+  assert.match(builder, /if \(noKeyAdvice\(this\.card\.id\) !== ''\)/)
+  assert.match(builder, /Text\(noKeyAdvice\(this\.card\.id\)\)/)
+  assert.match(builder, /backgroundColor\(this\.palette\.surface\)/)
+  assert.match(builder, /border\(\{ width: 0\.5, color: this\.cardBorder\(\) \}\)/)
+  // 深色和浅色用已有的警告色
+  assert.match(detail, /private noticeColor\(\): string \{\s*return this\.dark \? '#FF8FA3' : '#D93055';/)
+})
+
+test('the install prompt shows the no-key advice for the same extension', () => {
+  const prompt = source('components/extensions/InstallPrompt.ets')
+  assert.match(prompt, /import \{ noKeyAdvice \} from '\.\.\/\.\.\/model\/extensions\/ExtensionCard';/)
+  const sheet = prompt.split('  private accessSheet()')[1].split('  private answer(')[0]
+  assert.match(sheet, /if \(noKeyAdvice\(this\.asking\.id\) !== ''\) \{\s*Text\(noKeyAdvice\(this\.asking\.id\)\)/)
+})

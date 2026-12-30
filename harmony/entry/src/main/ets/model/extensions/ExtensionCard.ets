@@ -31,6 +31,14 @@ export function supportOf(id: string, knownUnrunnable: boolean): ExtensionSuppor
   return knownUnrunnable ? NOT_RUNNABLE : '未验证'
 }
 
+// 沉浸式翻译推荐不填密钥使用：详情页和安装确认都会显示这句提示。其他扩展返回空字符串
+const TRANSLATOR_ID = 'amkbmndfnliijdhojkpoglbnaaahippg'
+const NO_KEY_ADVICE = '建议不填密钥、不登录付费账号使用：恶意网页有可能读到扩展里保存的 API 密钥和账号登录信息。'
+
+export function noKeyAdvice(id: string): string {
+  return id === TRANSLATOR_ID ? NO_KEY_ADVICE : ''
+}
+
 // catalog 是推荐列表里对应的条目，没有时传 undefined
 export function cardFromInstalled(item: InstalledExtension, iconUri: string,
   catalog?: CatalogEntry, builtin: boolean = false): ExtensionCard {
