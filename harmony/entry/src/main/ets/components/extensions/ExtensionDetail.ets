@@ -18,7 +18,6 @@ export struct ExtensionDetail {
   @Prop busy: boolean = false;
   // 可以运行，并且扩展声明了设置页
   @Prop hasSettings: boolean = false;
-  onClose: () => void = () => {};
   onInstall: () => void = () => {};
   onToggle: (value: boolean) => void = () => {};
   onRemove: () => void = () => {};
@@ -65,16 +64,6 @@ export struct ExtensionDetail {
       Text(label).fontSize(14).fontColor(this.palette.secondary).width(64);
       Text(value).fontSize(14).fontColor(this.palette.text).layoutWeight(1);
     }.width('100%').constraintSize({ minHeight: 36 }).padding({ left: 14, right: 14 });
-  }
-
-  @Builder
-  private header() {
-    Row({ space: 12 }) {
-      Button('返回').height(34).fontSize(14).fontColor(this.palette.accent)
-        .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').accessibilityText('返回扩展列表')
-        .onClick(() => this.onClose());
-      Text('扩展详情').fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.palette.text).layoutWeight(1);
-    }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 8 });
   }
 
   @Builder
@@ -176,7 +165,6 @@ export struct ExtensionDetail {
 
   build() {
     Column() {
-      this.header();
       Scroll() {
         Column({ space: 12 }) {
           this.keyAdvice();

@@ -3703,7 +3703,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.147',
+              detail: '1.11.148',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3967,7 +3967,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.147',
+              detail: '1.11.148',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4950,7 +4950,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.147')
+            Text('版本 1.11.148')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5053,7 +5053,14 @@ export struct Browser {
         this.titleBar('多设备同步');
         this.empty('sync', '尚未接入同步服务', '书签和浏览历史保存在此设备');
       } else if (this.screen === 'extensions') {
-        this.titleBar('扩展中心');
+        // 扩展里的页面只有这一个返回；标题按当前页面换（按值传给 @Builder 的文字不会自己刷新）
+        if (this.extensionSettingsOpen) {
+          this.titleBar('扩展设置');
+        } else if (this.extensionDetailOpen) {
+          this.titleBar('扩展详情');
+        } else {
+          this.titleBar('扩展中心');
+        }
         if (BuildProfile.DEBUG) {
           ExtensionCenter({
             palette: this.palette(), dark: this.palette() === dark, onToast: text => this.toast(text),
@@ -6167,7 +6174,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.147',
+          detail: '1.11.148',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

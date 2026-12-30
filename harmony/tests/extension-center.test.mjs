@@ -621,10 +621,9 @@ test('the detail page shows the no-key advice near the top, in the card style', 
   const detail = source('components/extensions/ExtensionDetail.ets')
   assert.match(detail, /import \{ ExtensionCard, noKeyAdvice \} from '\.\.\/\.\.\/model\/extensions\/ExtensionCard';/)
   const body = detail.split('  build() {')[1]
-  const header = body.indexOf('this.header()')
   const advice = body.indexOf('this.keyAdvice()')
   const summary = body.indexOf('this.summaryCard()')
-  assert.ok(header >= 0 && advice > header && advice < summary)
+  assert.ok(advice >= 0 && advice < summary)
   const builder = detail.split('  private keyAdvice()')[1].split('\n  }')[0]
   assert.match(builder, /if \(noKeyAdvice\(this\.card\.id\) !== ''\)/)
   assert.match(builder, /Text\(noKeyAdvice\(this\.card\.id\)\)/)
@@ -639,4 +638,20 @@ test('the install prompt shows the no-key advice for the same extension', () => 
   assert.match(prompt, /import \{ noKeyAdvice \} from '\.\.\/\.\.\/model\/extensions\/ExtensionCard';/)
   const sheet = prompt.split('  private accessSheet()')[1].split('  private answer(')[0]
   assert.match(sheet, /if \(noKeyAdvice\(this\.asking\.id\) !== ''\) \{\s*Text\(noKeyAdvice\(this\.asking\.id\)\)/)
+})
+
+test('the extension pages have one way back: the title bar, named after the page', () => {
+  for (const file of ['ExtensionDetail', 'ExtensionSettings']) {
+    assert.doesNotMatch(source('components/extensions/' + file + '.ets'), /Button\('返回'\)/, file)
+  }
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /if \(this\.extensionSettingsOpen\) \{\s*this\.titleBar\('扩展设置'\);\s*\} else if \(this\.extensionDetailOpen\) \{\s*this\.titleBar\('扩展详情'\);\s*\} else \{\s*this\.titleBar\('扩展中心'\);/)
+})
+
+test('the list stays in place under an open detail, so it comes back where it was', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  const body = center.split('private pageBody() {')[1].split('\n  }')[0]
+  // 列表不在任何 if/else 分支里，只是被藏起来
+  assert.ok(body.indexOf('this.extensionList()') < body.indexOf('if ('))
+  assert.match(body, /\.visibility\(this\.detailOpen && this\.detailCard\(\) !== undefined \? Visibility\.Hidden : Visibility\.Visible\)/)
 })

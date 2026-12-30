@@ -103,7 +103,6 @@ export struct ExtensionSettings {
   @Prop palette: Palette;
   @Prop dark: boolean = false;
   @Require extensionId: string;
-  @Require name: string;
   @Require address: string;
   onClose: () => void = () => {};
   onToast: (text: string) => void = () => {};
@@ -168,13 +167,6 @@ export struct ExtensionSettings {
 
   build() {
     Column() {
-      Row({ space: 12 }) {
-        Button('返回').height(34).fontSize(14).fontColor(this.palette.accent)
-          .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').accessibilityText('返回扩展详情')
-          .onClick(() => this.onClose());
-        Text(this.name + ' 设置').fontSize(17).fontWeight(FontWeight.Medium).fontColor(this.palette.text)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
-      }.width('100%').padding({ left: 16, right: 16, top: 4, bottom: 8 });
       // 密钥就是在这个页面里填的
       if (noKeyAdvice(this.extensionId) !== '') {
         Text(noKeyAdvice(this.extensionId)).width('100%').fontSize(13).lineHeight(19)

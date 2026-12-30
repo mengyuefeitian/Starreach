@@ -346,30 +346,33 @@ export struct ExtensionCenter {
 
   @Builder
   private pageBody() {
-    if (this.detailOpen && this.settingsOpen && this.settingsAddress !== '') {
-      ExtensionSettings({
-        palette: this.palette, dark: this.dark, extensionId: this.detailId,
-        name: this.installedItem(this.detailId)?.info.name ?? '', address: this.settingsAddress,
-        onClose: () => { this.settingsOpen = false; }, onToast: (text: string) => this.onToast(text)
-      }).width('100%').height('100%');
-    } else if (this.detailOpen && this.detailCard() !== undefined) {
-      ExtensionDetail({
-        palette: this.palette, dark: this.dark, card: this.detailCard() as ExtensionCard,
-        installed: this.installedItem(this.detailId), busy: this.detailBusy, onClose: () => this.closeDetail(),
-        onInstall: () => this.start(this.detailId),
-        onToggle: (value: boolean) => this.setSwitch(this.detailId, 'enabled', value),
-        onRemove: () => this.confirmDetailRemove(), hasSettings: this.settingsAddress !== '',
-        onSettings: () => { this.settingsOpen = true; }
-      }).width('100%').height('100%');
-    } else {
+    Stack() {
+      // 列表一直留着，从详情返回时还停在原来的位置
       Column() {
         // 输入框固定在标题栏下面：放在列表末尾时，键盘弹起会把整页顶到状态栏下
         Column() {
           this.linkCard();
         }.width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 16, right: 16, top: 4, bottom: 8 });
         this.extensionList();
-      }.width('100%').height('100%');
-    }
+      }.width('100%').height('100%')
+      .visibility(this.detailOpen && this.detailCard() !== undefined ? Visibility.Hidden : Visibility.Visible);
+      if (this.detailOpen && this.settingsOpen && this.settingsAddress !== '') {
+        ExtensionSettings({
+          palette: this.palette, dark: this.dark, extensionId: this.detailId,
+          address: this.settingsAddress,
+          onClose: () => { this.settingsOpen = false; }, onToast: (text: string) => this.onToast(text)
+        }).width('100%').height('100%');
+      } else if (this.detailOpen && this.detailCard() !== undefined) {
+        ExtensionDetail({
+          palette: this.palette, dark: this.dark, card: this.detailCard() as ExtensionCard,
+          installed: this.installedItem(this.detailId), busy: this.detailBusy,
+          onInstall: () => this.start(this.detailId),
+          onToggle: (value: boolean) => this.setSwitch(this.detailId, 'enabled', value),
+          onRemove: () => this.confirmDetailRemove(), hasSettings: this.settingsAddress !== '',
+          onSettings: () => { this.settingsOpen = true; }
+        }).width('100%').height('100%');
+      }
+    }.width('100%').layoutWeight(1);
   }
 
   @Builder
