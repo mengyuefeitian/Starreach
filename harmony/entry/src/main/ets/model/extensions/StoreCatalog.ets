@@ -220,6 +220,15 @@ function isBlocked(id: string, name: string, summary: string): boolean {
   return BLOCKED_IDS.includes(id) || BLOCKED_WORDS.test(name) || BLOCKED_WORDS.test(summary);
 }
 
+// 列表里名称单独一行、放不下时会截断，标记要分开显示才不会跟着被截掉
+export function storeMark(name: string): string {
+  return name.endsWith(STORE_MARK) ? STORE_MARK : '';
+}
+
+export function unmarked(name: string): string {
+  return name.substring(0, name.length - storeMark(name).length);
+}
+
 function withMark(found: StoreItem): StoreItem {
   const marked: StoreItem = {
     id: found.id,

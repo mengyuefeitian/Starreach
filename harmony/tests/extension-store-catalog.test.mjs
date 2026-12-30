@@ -243,3 +243,20 @@ test('the built-in fallback has no VPN or proxy extensions', async () => {
   assert.ok(!built.some(item => item.id === ADGUARD_VPN || item.id === BROWSEC))
   assert.ok(!built.some(item => /vpn|代理|翻墙|科学上网/i.test(item.name)))
 })
+
+test('the mark can be shown apart from a name that is cut off', async () => {
+  const { storeMark, unmarked, STORE_MARK } = await load('StoreCatalog')
+  const long = 'Global Speed: 视频速度控制'
+  assert.deepEqual([unmarked(long + SUFFIX), storeMark(long + SUFFIX)], [long, STORE_MARK])
+  assert.deepEqual([unmarked(long), storeMark(long)], [long, ''])
+  // 只认结尾的标记
+  assert.deepEqual([unmarked(SUFFIX + long), storeMark(SUFFIX + long)], [SUFFIX + long, ''])
+})
+
+test('the recommended list cuts the name, never the mark', () => {
+  const center = source('components/extensions/ExtensionCenter.ets')
+  assert.match(center, /title: unmarked\(item\.name\), titleMark: storeMark\(item\.name\)/)
+  const row = source('components/VaultRow.ets')
+  assert.match(row, /Text\(this\.title\)\.flexShrink\(1\)[\s\S]{0,200}TextOverflow\.Ellipsis/)
+  assert.match(row, /Text\(this\.titleMark\)\.flexShrink\(0\)/)
+})

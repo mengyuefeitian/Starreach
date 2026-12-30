@@ -6,7 +6,7 @@ import { extensionRuntime } from '../../model/extensions/ExtensionRuntimePlatfor
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
 import { cardFromInstalled, cardFromStore, ExtensionCard } from '../../model/extensions/ExtensionCard';
-import { fallbackItems, labelled, StoreItem } from '../../model/extensions/StoreCatalog';
+import { fallbackItems, labelled, StoreItem, storeMark, unmarked } from '../../model/extensions/StoreCatalog';
 import { loadCatalog, loadDetail } from '../../model/extensions/StoreCatalogPlatform';
 import { Palette } from '../../model/Theme';
 import { VaultRow } from '../VaultRow';
@@ -284,7 +284,7 @@ export struct ExtensionCenter {
     Column() {
       ForEach(this.recommended, (item: StoreItem, index: number) => {
         VaultRow({
-          title: item.name, detail: this.storeLine(item), dark: this.dark, palette: this.palette,
+          title: unmarked(item.name), titleMark: storeMark(item.name), detail: this.storeLine(item), dark: this.dark, palette: this.palette,
           symbol: $r('sys.symbol.puzzle'), siteIcon: item.iconUri, tint: this.symbolTint(), divided: index > 0, trailing: 'action',
           actionLabel: this.isInstalled(item.id) ? '已安装' : this.isBusy(item.id) ? '安装中…' : '获取',
           actionEnabled: !this.isInstalled(item.id) && !this.isBusy(item.id),
