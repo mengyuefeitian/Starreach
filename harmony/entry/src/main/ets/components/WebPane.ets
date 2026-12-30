@@ -155,7 +155,7 @@ export struct WebPane {
   private injectPasswordScript(address: string): void {
     const origin = originOf(address);
     if (this.passwordMode === 'system' || this.tab.privateMode || !origin ||
-      certificateExceptions.covers(this.tab.privateMode, address)) {
+      certificateExceptions.covers(address)) {
       return;
     }
     const token = util.generateRandomUUID();
@@ -513,9 +513,18 @@ export struct WebPane {
     } catch {
       this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
     }
-    this.tab.certificateExcepted = certificateExceptions.covers(this.tab.privateMode, this.tab.address);
+    this.tab.certificateExcepted = !this.tab.privateMode && certificateExceptions.covers(this.tab.address);
     if (this.tab.certificateExcepted) {
       this.tab.connectionSignal = ConnectionSignal.Rejected;
+    }
+  }
+
+  // 引擎按主机记住放行过的证书，之后不再询问；清掉它，每次都由 certificateExceptions 决定
+  private forgetEngineCertificates(): void {
+    try {
+      this.tab.controller.clearSslCache();
+    } catch (error) {
+      console.error('Starreach clearSslCache: ' + JSON.stringify(error));
     }
   }
 
@@ -565,7 +574,7 @@ export struct WebPane {
       .zoomAccess(true)
       .forceEnableZoom(true)
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode &&
-        !this.tab.certificateExcepted && !certificateExceptions.covers(this.tab.privateMode, this.tab.address))
+        !this.tab.certificateExcepted && !certificateExceptions.covers(this.tab.address))
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
       .runJavaScriptOnDocumentStart(this.documentScripts)
       // 滚动条会盖住网页右边约 28 像素，扩展的悬浮按钮在那里点不到
@@ -685,6 +694,7 @@ export struct WebPane {
         if (this.isStale()) {
           return;
         }
+        this.forgetEngineCertificates();
         if (this.tab.error) {
           this.tab.progress = 100;
         } else if (this.isCurrentPage(event.url)) {
@@ -799,15 +809,16 @@ export struct WebPane {
         const chain = event.certChainData;
         const certificate = chain && chain.length > 0 ? chain[0].join(',') : '';
         // 子资源和内嵌框架只跟着用户放行的那个页面走，别的网站引用它时照样拦截
-        if ((event.isMainFrame || sameSecureOrigin(this.tab.address, event.url)) &&
-          certificateExceptions.allows(this.tab.privateMode, event.url, event.error, certificate)) {
+        if (!this.tab.privateMode && (event.isMainFrame || sameSecureOrigin(this.tab.address, event.url)) &&
+          certificateExceptions.allows(event.url, event.error, certificate)) {
           event.handler.handleConfirm();
+          this.forgetEngineCertificates();
           return;
         }
         event.handler.handleCancel();
         if (event.isMainFrame) {
           // 拿不到证书时不给放行按钮
-          this.tab.certificateUrl = certificate ? event.url : '';
+          this.tab.certificateUrl = certificate && !this.tab.privateMode ? event.url : '';
           this.tab.certificateError = event.error;
           this.tab.certificate = certificate;
           this.tab.connectionSignal = ConnectionSignal.Rejected;

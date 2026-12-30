@@ -1509,9 +1509,6 @@ export struct Browser {
     }
     expired.forEach(id => this.releaseTabPreview(id));
     this.tabs = this.tabs.filter(tab => !expired.has(tab.id));
-    if (!this.tabs.some(tab => tab.privateMode)) {
-      certificateExceptions.forgetPrivate();
-    }
     if (!this.tabs.some(tab => !tab.privateMode)) {
       this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
     }
@@ -1680,9 +1677,6 @@ export struct Browser {
   private closeTab(tab: BrowserTab): void {
     this.releaseTabPreview(tab.id);
     this.tabs = this.tabs.filter(item => item.id !== tab.id);
-    if (!this.tabs.some(item => item.privateMode)) {
-      certificateExceptions.forgetPrivate();
-    }
     if (!this.tabs.some(item => !item.privateMode)) {
       this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
     }
@@ -1831,9 +1825,6 @@ export struct Browser {
   }
 
   private changed(): void {
-    if (!this.tabs.some(tab => tab.privateMode)) {
-      certificateExceptions.forgetPrivate();
-    }
     this.tabs = this.tabs.slice();
   }
 
@@ -3715,7 +3706,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.156',
+              detail: '1.11.157',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3979,7 +3970,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.156',
+              detail: '1.11.157',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4179,7 +4170,7 @@ export struct Browser {
     if (!url) {
       return;
     }
-    certificateExceptions.allow(tab.privateMode, url, tab.certificateError, tab.certificate);
+    certificateExceptions.allow(url, tab.certificateError, tab.certificate);
     tab.certificateUrl = '';
     // 地址没变时，靠它让 Web 组件在加载前关掉自动填充
     tab.certificateExcepted = true;
@@ -4992,7 +4983,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.156')
+            Text('版本 1.11.157')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5445,6 +5436,10 @@ export struct Browser {
           this.selected().error.startsWith('网站返回错误 ') ? '网站返回了错误响应，请稍后重试。' :
           '请检查网络连接后重试。')
           .fontSize(14).fontColor(this.palette().secondary).textAlign(TextAlign.Center);
+        if (this.selected().error === '连接不安全' && this.selected().privateMode) {
+          Text('无痕标签不能继续访问，如需访问请在普通标签中打开。').fontSize(13)
+            .fontColor(this.palette().secondary).textAlign(TextAlign.Center);
+        }
         if (this.selected().networkError !== 0) {
           Text('ArkWeb 错误码 ' + this.selected().networkError).fontSize(12).fontColor(this.palette().secondary);
         }
@@ -6233,7 +6228,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.156',
+          detail: '1.11.157',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

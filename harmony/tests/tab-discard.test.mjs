@@ -888,7 +888,7 @@ test('the ad count is ready also when the page changed its address while loading
     tab.controller.getTitle = () => 'title'
     const loaded = [], redrawn = []
     const pane = { tab, isStale: () => false, isCurrentPage: url => url === now, clearPendingError() {}, onPasswordField() {}, onNavigating() {}, updateNavigation() {}, onChanged() { redrawn.push(tab.adReportReady) },
-      updateConnection() {}, onLoaded() { loaded.push(tab.address) }, injectPasswordScript() {}, adBlocking: false }
+      updateConnection() {}, onLoaded() { loaded.push(tab.address) }, injectPasswordScript() {}, forgetEngineCertificates() {}, adBlocking: false }
     inPane('onPageBegin', pane, ENUMS)({ url: START })
     assert.equal(tab.adReportReady, false)
     inPane('onPageEnd', pane, ENUMS)({ url: ended })

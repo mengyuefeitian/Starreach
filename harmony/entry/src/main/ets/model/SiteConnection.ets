@@ -52,45 +52,29 @@ export function sameSecureOrigin(first: string, second: string): boolean {
   return origin !== '' && origin === secureOrigin(second);
 }
 
-// 用户在警告页放行过的证书错误。只放在内存里，应用重启后重新警告
+// 用户在警告页放行过的证书错误。只放在内存里，应用重启后重新警告；无痕标签不放行
 export class CertificateExceptions {
   private readonly allowed: Set<string> = new Set();
-  private ordinaryOrigins: Set<string> = new Set();
-  private privateOrigins: Set<string> = new Set();
+  private readonly origins: Set<string> = new Set();
 
-  allow(privateMode: boolean, address: string, error: number, certificate: string): void {
+  allow(address: string, error: number, certificate: string): void {
     const origin = secureOrigin(address);
     if (!origin) {
       return;
     }
-    this.allowed.add(this.key(privateMode, origin, error, certificate));
-    (privateMode ? this.privateOrigins : this.ordinaryOrigins).add(origin);
+    this.allowed.add(origin + ' ' + error + ' ' + certificate);
+    this.origins.add(origin);
   }
 
   // 证书换了、错误类型变了都要重新警告
-  allows(privateMode: boolean, address: string, error: number, certificate: string): boolean {
+  allows(address: string, error: number, certificate: string): boolean {
     const origin = secureOrigin(address);
-    return origin !== '' && this.allowed.has(this.key(privateMode, origin, error, certificate));
+    return origin !== '' && this.allowed.has(origin + ' ' + error + ' ' + certificate);
   }
 
   // 这个网站放行过证书错误：地址栏标不安全，也不代填密码
-  covers(privateMode: boolean, address: string): boolean {
-    return (privateMode ? this.privateOrigins : this.ordinaryOrigins).has(secureOrigin(address));
-  }
-
-  forgetPrivate(): void {
-    const stale: string[] = [];
-    this.allowed.forEach((key: string) => {
-      if (key.startsWith('private ')) {
-        stale.push(key);
-      }
-    });
-    stale.forEach((key: string) => this.allowed.delete(key));
-    this.privateOrigins = new Set();
-  }
-
-  private key(privateMode: boolean, origin: string, error: number, certificate: string): string {
-    return (privateMode ? 'private ' : 'ordinary ') + origin + ' ' + error + ' ' + certificate;
+  covers(address: string): boolean {
+    return this.origins.has(secureOrigin(address));
   }
 }
 

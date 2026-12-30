@@ -39,38 +39,35 @@ const loadExceptions = async () => import('data:text/javascript,' + encodeURICom
   source('model/SiteConnection.ets').replace(/export enum (\w+) \{([^}]+)\}/g, 'export const $1 = {};'))))
 
 test('an allowed certificate error covers that host, port, error and certificate only', async () => {
-  const { CertificateExceptions } = await loadExceptions()
-  const allowed = new CertificateExceptions()
-  allowed.allow(false, 'https://Old.example/a?q=1', 2, 'CERT')
-  assert.equal(allowed.allows(false, 'https://old.example/style.css', 2, 'CERT'), true)
-  assert.equal(allowed.allows(false, 'https://old.example:443/', 2, 'CERT'), true)
-  assert.equal(allowed.allows(false, 'wss://old.example/socket', 2, 'CERT'), true)
-  for (const [privateMode, url, error, cert] of [
-    [true, 'https://old.example/', 2, 'CERT'], [false, 'https://old.example:8443/', 2, 'CERT'],
-    [false, 'https://other.example/', 2, 'CERT'], [false, 'https://sub.old.example/', 2, 'CERT'],
-    [false, 'https://old.example/', 1, 'CERT'], [false, 'https://old.example/', 2, 'OTHER'],
-    [false, 'https://old.example.evil.example/', 2, 'CERT'], [false, 'https://old.example@evil.example/', 2, 'CERT']]) {
-    assert.equal(allowed.allows(privateMode, url, error, cert), false, url + ' ' + error + cert + privateMode)
-  }
-  assert.equal(allowed.covers(false, 'https://old.example/page'), true)
-  assert.equal(allowed.covers(true, 'https://old.example/page'), false)
-  assert.equal(allowed.covers(false, 'http://old.example/'), false)
-})
-
-test('private allowances are dropped with the private session, and junk is never allowed', async () => {
   const { CertificateExceptions, certificateReason } = await loadExceptions()
   const allowed = new CertificateExceptions()
-  allowed.allow(true, 'https://p.example/', 3, 'C')
-  allowed.allow(false, 'https://n.example/', 3, 'C')
-  allowed.forgetPrivate()
-  assert.equal(allowed.covers(true, 'https://p.example/'), false)
-  assert.equal(allowed.covers(false, 'https://n.example/'), true)
-  allowed.allow(false, 'about:blank', 0, '')
-  assert.equal(allowed.allows(false, 'about:blank', 0, ''), false)
+  allowed.allow('https://Expired.Example.com/a?x=1', 2, 'cert-1')
+
+  assert.equal(allowed.allows('https://expired.example.com/style.css', 2, 'cert-1'), true)
+  assert.equal(allowed.allows('wss://expired.example.com:443/socket', 2, 'cert-1'), true)
+  assert.equal(allowed.covers('https://user@expired.example.com/b'), true)
+  assert.equal(allowed.allows('https://expired.example.com/', 3, 'cert-1'), false)
+  assert.equal(allowed.allows('https://expired.example.com/', 2, 'cert-2'), false)
+  assert.equal(allowed.allows('https://expired.example.com:8443/', 2, 'cert-1'), false)
+  assert.equal(allowed.allows('https://other.example.com/', 2, 'cert-1'), false)
+  assert.equal(allowed.covers('http://expired.example.com/'), false)
+
+  allowed.allow('file:///data/a.html', 2, 'cert-1')
+  assert.equal(allowed.covers('file:///data/a.html'), false)
+
   assert.match(certificateReason(2), /过期/)
   assert.match(certificateReason(1), /网址/)
   assert.match(certificateReason(3), /不受信任/)
-  assert.ok(certificateReason(0))
+  assert.notEqual(certificateReason(0), '')
+})
+
+// 引擎的无痕记录清不掉，会一直留到应用退出，所以无痕里从不放行
+test('private tabs never accept a bad certificate', () => {
+  const pane = source('components/WebPane.ets')
+  const handler = pane.split('.onSslErrorEvent(')[1].split('.onRenderExited(')[0]
+  assert.match(handler, /!this\.tab\.privateMode &&[\s\S]*certificateExceptions\.allows\([\s\S]*handleConfirm\(\)/)
+  assert.match(handler, /this\.tab\.certificateUrl = certificate && !this\.tab\.privateMode \? event\.url : '';/)
+  assert.match(source('components/Browser.ets'), /无痕标签不能继续访问/)
 })
 
 test('a rejected certificate can be let through only from the warning, and never fills passwords', () => {
@@ -117,8 +114,14 @@ test('autofill is turned off by observed tab state before the excepted page load
   assert.match(proceed, /tab\.certificateExcepted = true;[\s\S]*this\.go\(url\)/)
 })
 
-test('confirmation and private allowances do not carry over to another tab', () => {
-  const browser = source('components/Browser.ets')
-  assert.match(browser, /private certificateKey\(\)[\s\S]{0,200}tab\.id[\s\S]{0,80}tab\.certificate\b/)
-  assert.match(browser.split('private expireTabs(')[1].split('\n  }')[0], /certificateExceptions\.forgetPrivate\(\)/)
+test('the second confirmation does not carry over to another tab or certificate', () => {
+  assert.match(source('components/Browser.ets'), /private certificateKey\(\)[\s\S]{0,200}tab\.id[\s\S]{0,80}tab\.certificate\b/)
+})
+
+test('the engine is not left remembering an accepted certificate', () => {
+  // ArkWeb 按主机记住放行，不分端口，也不分是哪个页面引用的
+  const pane = source('components/WebPane.ets')
+  assert.match(pane, /event\.handler\.handleConfirm\(\);\s*this\.forgetEngineCertificates\(\);/)
+  assert.match(pane.split('private forgetEngineCertificates()')[1].split('\n  }')[0], /clearSslCache\(\)/)
+  assert.match(pane.split('.onPageEnd(')[1].split('.on')[0], /this\.forgetEngineCertificates\(\)/)
 })
