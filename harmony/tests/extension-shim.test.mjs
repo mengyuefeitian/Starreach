@@ -1421,6 +1421,95 @@ test('translated texts, languages and the localized manifest', async () => {
   assert.equal(runtime.getManifest().version, '1.2')
 })
 
+// 沉浸式翻译不看 isReliable，只取第一个语言，所以认不出时列表必须是空的
+const SAMPLES = {
+  en: [
+    'This is a place where you can share what you have learned with the community and read how others build their projects.',
+    'Home Reading List Tags About Contact Log in Create account\nHow to build a REST API with Node.js\n#webdev #javascript 5 min read\nWhat I learned from shipping the app\nAdd Comment',
+    // 链接列表（新闻站首页）：大多是名字和域名，虚词很稀
+    Array.from({ length: 4 }, () => [
+      'Tell HN: What you are not told about your first job (notes) 44 points by patio11',
+      'Show HN: Tinygrad kernel fuzzer (github.com/geohot) 212 points by pcwalton 3 hours ago hide 148 comments',
+      'SQLite WAL internals explained visually (fly.io) 97 points by benbjohnson 5 hours ago hide 41 comments',
+      'The unreasonable effectiveness of plain text files (example.org) 388 points by swyx 7 hours ago',
+      'Why Postgres chose MVCC and what it costs you (brandur.org) 61 points by craigkerstiens 2 hours ago',
+      'Ask HN: Which terminal emulator are you using on Linux laptops? 55 points by tptacek',
+      'Launch: Zed Windows beta, Rust GPUI renderer, DirectX backend (zed.dev) 402 points by maxbrunsfeld',
+      'Raspberry Pi 6 benchmarks, thermals, power draw, PCIe bandwidth, NVMe boot (jeffgeerling.com) 230 points'
+    ].join('\n')).join('\n')
+  ],
+  zh: ['今天我们来介绍一下这个项目的主要功能，它可以帮助开发者更快地发布应用。', '使用 React 和 TypeScript 开发一个现代化的 Web 应用程序'],
+  'zh-Hant': ['這個網站提供最新的開發資訊，讓你們可以學習如何發佈應用程式。'],
+  ja: ['このサイトでは最新の開発情報を紹介しています。ぜひご覧ください。'],
+  ko: ['이 사이트는 최신 개발 정보를 제공합니다. 많은 관심 부탁드립니다.'],
+  ru: ['Это новый сайт, где разработчики делятся опытом и рассказывают о своих проектах.'],
+  sr: ['Ово је нова страница на којој програмери деле искуства и објашњавају шта раде у својим пројектима, а биће још тога међу њима.'],
+  mk: ['Ова е нова страница каде што програмерите споделуваат искуства и зборуваат за своите проекти, меѓу кои и ѕвездени примери.'],
+  uk: ['Це новий сайт, де розробники діляться досвідом і розповідають про свої проєкти.'],
+  ar: ['هذا موقع جديد يشارك فيه المطورون خبراتهم ويتحدثون عن مشاريعهم.'],
+  fa: ['این یک وبگاه تازه است که برنامه‌نویسان تجربه‌های خود را در آن به اشتراک می‌گذارند و درباره پروژه‌ها گفتگو می‌کنند.'],
+  iw: ['זהו אתר חדש שבו מפתחים משתפים את הניסיון שלהם ומספרים על הפרויקטים שלהם.'],
+  el: ['Αυτός είναι ένας νέος ιστότοπος όπου οι προγραμματιστές μοιράζονται την εμπειρία τους.'],
+  th: ['เว็บไซต์ใหม่ที่นักพัฒนาแบ่งปันประสบการณ์และเล่าเรื่องโครงการของพวกเขา'],
+  hi: ['यह एक नई वेबसाइट है जहाँ डेवलपर अपने अनुभव साझा करते हैं।'],
+  fr: ['Paris est la capitale de la France et la ville la plus peuplée du pays. Elle se situe au cœur du bassin parisien, sur une boucle de la Seine, avec des monuments qui sont connus dans le monde entier.'],
+  de: ['Berlin ist die Hauptstadt und ein Land der Bundesrepublik Deutschland. Die Stadt ist mit rund vier Millionen Einwohnern die größte Gemeinde der Europäischen Union und wird auch als Kulturzentrum bezeichnet.'],
+  es: ['Madrid es un municipio y una ciudad de España. La localidad, con categoría histórica de villa, es la capital del Estado y de la Comunidad de Madrid. En su término municipal se registran más de tres millones de habitantes.'],
+  pt: ['Lisboa é a capital de Portugal e a cidade mais populosa do país. Não é só o centro político, também é o principal porto, com uma população que vive em vários bairros ao longo do rio.'],
+  it: ['Roma è la capitale della Repubblica Italiana. Il comune è il più popoloso del paese e uno dei più estesi d\'Europa, con una storia che non ha eguali; per questo è detta la città eterna.'],
+  nl: ['Amsterdam is de hoofdstad en naar inwonertal de grootste gemeente van Nederland. De stad ligt in de provincie Noord-Holland en heeft een haven die met het Noordzeekanaal in verbinding staat.']
+}
+// 这些认不出来，必须返回空列表：太短、其他拉丁或西里尔文字的语言
+const UNKNOWN = ['', 'hello', 'OK 123', 'Getting started', '😀 2024 ——',
+  'København er Danmarks hovedstad og landets største by. Byen ligger på Sjælland og Amager og er sæde for regering og folketing.',
+  'Stockholm är huvudstad i Sverige och landets folkrikaste stad. Staden ligger där Mälaren möter Östersjön.',
+  'Warszawa to stolica Polski i największe miasto kraju. Leży nad Wisłą, to ważny ośrodek nauki i kultury, a to tylko początek.',
+  'Ankara, Türkiye\'nin başkenti ve en kalabalık ikinci şehridir. İç Anadolu Bölgesi\'nde yer alır.',
+  'София е столицата и най-големият град в България. Градът се намира в западната част на страната.',
+  // 长文里偶尔出现的俄语名字不能让整篇保加利亚语变成俄语
+  'София е столицата и най-големият град в България. Градът се намира в западната част на страната. '.repeat(4) + 'Крым']
+
+const detected = async (i18n, text) => plain(await i18n.detectLanguage(text))
+
+test('detectLanguage names the languages it can tell apart', async () => {
+  const { i18n } = (await world()).content().chrome
+  for (const [language, texts] of Object.entries(SAMPLES)) {
+    for (const text of texts) {
+      const result = await detected(i18n, text)
+      assert.equal(result.isReliable, true, text)
+      assert.equal(result.languages.length, 1, text)
+      assert.equal(result.languages[0].language, language, text)
+      assert.ok(result.languages[0].percentage > 0 && result.languages[0].percentage <= 100, text)
+    }
+  }
+})
+
+test('detectLanguage returns nothing rather than a guess', async () => {
+  const { i18n } = (await world()).content().chrome
+  for (const text of UNKNOWN) assert.deepEqual(await detected(i18n, text), { isReliable: false, languages: [] }, text)
+})
+
+test('detectLanguage takes a callback, like the translator calls it', async () => {
+  const { i18n } = (await world()).content().chrome
+  const result = await new Promise(resolve => i18n.detectLanguage(SAMPLES.en[0], resolve))
+  assert.equal(result.languages[0].language, 'en')
+})
+
+test('detectLanguage does not use built-ins the page has replaced', async () => {
+  const { run, chrome } = (await world()).content()
+  run(`
+    for (const [owner, names] of [[String.prototype, ['split', 'match', 'toLowerCase', 'charCodeAt', 'charAt', 'indexOf', 'includes']],
+      [RegExp.prototype, ['test', 'exec']], [Array.prototype, ['push', 'indexOf', 'includes']], [Math, ['round', 'floor']]]) {
+      for (const name of names) owner[name] = () => { throw new Error('patched') }
+    }
+    Object.defineProperty(Array.prototype, '0', { configurable: true, set() { throw new Error('patched') } })
+  `)
+  for (const language of ['en', 'zh', 'ru']) {
+    const result = await chrome.i18n.detectLanguage(SAMPLES[language][0])
+    assert.equal(result.languages[0].language, language)
+  }
+})
+
 test('system language tags become Chrome ones', async () => {
   const { chromeLanguage, localeFolders, startData } = await loadFile('ShimData')
   for (const [tag, expected] of [['zh-Hans-CN', 'zh-CN'], ['zh-Hans', 'zh-CN'], ['zh', 'zh-CN'], ['zh-Hant-TW', 'zh-TW'], ['zh-Hant-HK', 'zh-HK'],

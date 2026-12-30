@@ -18,7 +18,7 @@
 // - 网页给 Object、Array 的原型加了 toJSON 时（旧版 Prototype.js），消息和存储的内容会被它改变。
 // - 语言规定用一个对象完成 Promise 时要读取它的 then，网页在 Object.prototype 上装 getter 仍能看到这个对象。
 //   扩展自己再用 catch、async 等产生的 Promise 也不受这里保护。
-// - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 总是返回“无法识别”。
+// - 没有处理的 lastError 不在控制台提示。i18n.detectLanguage 只看文字种类和常用词，见该处的说明。
 // - 监听者返回 Promise 时，得到的值作为回复，undefined 按不回复处理；Chrome 144 不看返回的 Promise。
 //   有监听者返回 true 时只等 sendResponse，与 Chrome 相同。
 (function (key, kind, pass) {
@@ -756,6 +756,159 @@
     }
     return made
   }
+  // ---- 语言识别 ----
+  // 沉浸式翻译用它判断网页和段落的语言（“总是翻译某语言”“永不翻译某语言”靠它），并且不看 isReliable、
+  // 只取第一个语言，所以没有把握时返回空列表。只看文字种类和常用词：
+  // - 拉丁字母只认英、法、德、西、葡、意、荷，每种要出现几个不同的虚词；太短的文字和其他语言认不出。
+  // - 西里尔字母只认出现特有字母的俄、乌克兰、白俄罗斯、塞尔维亚、马其顿语；保加利亚语等认不出。
+  // - 没有假名或谚文的汉字文本按中文；天城文按印地语，阿拉伯字母区分不出波斯、乌尔都以外的语言。
+  const DETECT_LIMIT = 20000
+  // 只列容易区分语言的虚词；is、of、was、in、a 这类多种语言都有的不列
+  const WORD_LISTS = {
+    __proto__: null,
+    en: 'the and to you that it with this are have not from your be will what how they we or',
+    fr: 'le la les des est et que qui dans une pour pas sur avec ce cette sont vous nous mais ou aux du au il elle',
+    de: 'der die das und ist nicht ein eine einer mit auf für von zu den dem des sich auch als bei wird sind oder aber wie',
+    es: 'el los las que y en por con para una del se su como más pero este esta son al lo sus muy',
+    pt: 'que os uma para com não por mais como dos das em ao são mas você também pelo pela seu sua é',
+    it: 'il gli che di della delle per non con una sono nel alla anche più come si le dei degli questo è',
+    nl: 'het een van en dat niet op zijn voor met ook maar bij naar deze wordt heeft kan uit aan'
+  }
+  const WORD_LANGUAGES = ['en', 'fr', 'de', 'es', 'pt', 'it', 'nl']
+  const TRADITIONAL = '這個們說時會國為來對開發學過還裡麼與無網頁體實現關點電車長門問間東經當從樣進讓應臺灣'
+  const SIMPLIFIED = '这个们说时会国为来对开发学过还里么与无网页体实现关点电车长门问间东经当从样进让应台湾'
+  const within = (c, from, to) => c >= from && c <= to
+  const oneOf = (set, c) => {
+    for (let i = 0; i < set.length; i++) if (set[i] === c) return true
+    return false
+  }
+  const scriptOf = c => {
+    if (c < '\u0080') return within(c, 'a', 'z') || within(c, 'A', 'Z') ? 'latin' : ''
+    if (within(c, '\u00c0', '\u024f')) return c === '\u00d7' || c === '\u00f7' ? '' : 'latin'
+    if (within(c, '\u1e00', '\u1eff')) return 'latin'
+    if (within(c, '\u0370', '\u03ff')) return 'el'
+    if (within(c, '\u0400', '\u04ff')) return 'cyrillic'
+    if (within(c, '\u0591', '\u05f4')) return 'iw'
+    if (within(c, '\u0620', '\u065f') || within(c, '\u066e', '\u06d3') || within(c, '\u0750', '\u077f')) return 'arabic'
+    if (within(c, '\u0900', '\u0963')) return 'hi'
+    if (within(c, '\u0e01', '\u0e4e')) return 'th'
+    if (within(c, '\u3041', '\u30ff')) return c === '\u30fb' ? '' : 'kana'
+    if (within(c, '\u3400', '\u4dbf') || within(c, '\u4e00', '\u9fff') || within(c, '\uf900', '\ufaff')) return 'han'
+    if (within(c, '\uac00', '\ud7a3') || within(c, '\u1100', '\u11ff') || within(c, '\u3131', '\u318e')) return 'hangul'
+    return ''
+  }
+  let wordTables
+  const tables = () => {
+    if (wordTables !== undefined) return wordTables
+    wordTables = { __proto__: null }
+    for (let i = 0; i < WORD_LANGUAGES.length; i++) {
+      const table = { __proto__: null }, words = WORD_LISTS[WORD_LANGUAGES[i]]
+      let word = ''
+      for (let k = 0; k <= words.length; k++) {
+        if (k < words.length && words[k] !== ' ') word += words[k]
+        else {
+          table[word] = true
+          word = ''
+        }
+      }
+      wordTables[WORD_LANGUAGES[i]] = table
+    }
+    return wordTables
+  }
+  const detect = text => {
+    const known = tables()
+    const units = { __proto__: null, latin: 0, cyrillic: 0, el: 0, iw: 0, arabic: 0, hi: 0, th: 0, cjk: 0 }
+    const cyrillic = { __proto__: null, ru: 0, uk: 0, be: 0, sr: 0, mk: 0, other: 0 }
+    let kana = 0, hangul = 0, han = 0, traditional = 0, simplified = 0, persian = 0, urdu = 0
+    let words = 0, word = ''
+    const hits = { __proto__: null }, distinct = { __proto__: null }, seen = { __proto__: null }
+    for (let i = 0; i < WORD_LANGUAGES.length; i++) hits[WORD_LANGUAGES[i]] = distinct[WORD_LANGUAGES[i]] = 0
+    const endWord = () => {
+      if (word === '') return
+      words++
+      for (let i = 0; i < WORD_LANGUAGES.length; i++) {
+        const language = WORD_LANGUAGES[i]
+        if (known[language][word] !== true) continue
+        hits[language]++
+        if (seen[language + word] !== true) distinct[language]++
+        seen[language + word] = true
+      }
+      word = ''
+    }
+    for (let i = 0; i < text.length && i < DETECT_LIMIT; i++) {
+      const c = text[i], script = scriptOf(c)
+      if (script === 'latin') {
+        units.latin++
+        word += LOWER[c] ?? c
+        continue
+      }
+      endWord()
+      if (script === '') continue
+      if (script === 'han' || script === 'kana' || script === 'hangul') {
+        // 一个汉字、假名或谚文大约抵两三个字母
+        units.cjk += 2.5
+        if (script === 'kana') kana++
+        else if (script === 'hangul') hangul++
+        else {
+          han++
+          if (oneOf(TRADITIONAL, c)) traditional++
+          else if (oneOf(SIMPLIFIED, c)) simplified++
+        }
+        continue
+      }
+      units[script]++
+      if (script === 'arabic') {
+        if (oneOf('ٹڈڑںے', c)) urdu++
+        else if (oneOf('پچژگ', c)) persian++
+      } else if (script === 'cyrillic') {
+        if (oneOf('ыэёЫЭЁ', c)) cyrillic.ru++
+        else if (oneOf('іїєґІЇЄҐ', c)) cyrillic.uk++
+        else if (oneOf('ўЎ', c)) cyrillic.be++
+        else if (oneOf('ћђЋЂ', c)) cyrillic.sr++
+        else if (oneOf('ѓќѕЃЌЅ', c)) cyrillic.mk++
+        else if (oneOf('әғқңөұүһӘҒҚҢӨҰҮҺ', c)) cyrillic.other++
+      }
+    }
+    endWord()
+
+    let best = '', total = 0
+    const scripts = keysOf(units)
+    for (let i = 0; i < scripts.length; i++) {
+      total += units[scripts[i]]
+      if (units[scripts[i]] > (best === '' ? 0 : units[best])) best = scripts[i]
+    }
+    if (best === '') return ''
+    let language = best
+    if (best === 'cjk') {
+      const count = kana + hangul + han
+      language = hangul * 10 > count ? 'ko' : kana * 10 > count ? 'ja' : traditional > simplified ? 'zh-Hant' : 'zh'
+    } else if (best === 'arabic') {
+      language = urdu * 100 > units.arabic ? 'ur' : persian * 100 > units.arabic ? 'fa' : 'ar'
+    } else if (best === 'cyrillic') {
+      const { ru, uk, be, sr, mk, other } = cyrillic, letters = units.cyrillic
+      language = other * 100 > letters ? '' : be * 100 > letters ? 'be' : mk > sr && mk > ru ? 'mk' :
+        sr > ru ? 'sr' : uk > ru ? 'uk' : ru * 200 > letters ? 'ru' : ''
+    } else if (best === 'latin') {
+      language = ''
+      let top = 'en', next = 0
+      for (let i = 1; i < WORD_LANGUAGES.length; i++) if (hits[WORD_LANGUAGES[i]] > hits[top]) top = WORD_LANGUAGES[i]
+      for (let i = 0; i < WORD_LANGUAGES.length; i++) {
+        if (WORD_LANGUAGES[i] !== top && hits[WORD_LANGUAGES[i]] > next) next = hits[WORD_LANGUAGES[i]]
+      }
+      // 虚词要够多样、占比够高，并且明显多于第二名。链接列表这样的长网页虚词很稀，种类够多时占比可以低些
+      const dense = distinct[top] >= 3 && hits[top] * 12 >= words && hits[top] * 2 >= next * 3
+      if (dense || distinct[top] >= 8 && hits[top] * 25 >= words && hits[top] >= next * 2) language = top
+    }
+    if (language === '') return ''
+    // 不用 Math.round，网页可能改过它
+    return { __proto__: null, language, percentage: (units[best] * 100 / total + 0.5) | 0 }
+  }
+  const detectLanguage = text => {
+    const found = detect(String0(text ?? ''))
+    return found === '' ? { isReliable: false, languages: [] }
+      : { isReliable: true, languages: [{ language: found.language, percentage: found.percentage }] }
+  }
+
   const i18n = {
     getMessage(name, values) {
       const text = messages[lower(String0(name))]
@@ -763,7 +916,7 @@
     },
     getUILanguage: () => start.language,
     getAcceptLanguages: method(() => parse(jsonList(start.languages))),
-    detectLanguage: method(() => ({ isReliable: false, languages: [] }))
+    detectLanguage: method(args => detectLanguage(args[0]))
   }
 
   // ---- 只给扩展页面的接口 ----
