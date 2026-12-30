@@ -88,3 +88,12 @@ test('a rejected certificate can be let through only from the warning, and never
   assert.match(browser.split('private proceedPastCertificate(')[1].split('\n  }')[0], /certificateExceptions\.allow\([\s\S]*this\.go\(url\)/)
   assert.doesNotMatch(browser, /证书错误始终阻止/)
 })
+
+test('the certificate details outlive the error page\'s own page-begin and network error', () => {
+  const pane = source('components/WebPane.ets')
+  // 系统的顺序：证书错误回调、页面开始、网络错误回调
+  assert.doesNotMatch(pane.split('.onPageBegin(')[1].split('.onPageEnd(')[0], /certificate/i)
+  const failed = pane.split('.onErrorReceive(')[1].split('.onHttpErrorReceive(')[0]
+  assert.match(failed, /if \(!rejected \|\| this\.tab\.certificateUrl !== event\.request\.getRequestUrl\(\)\) \{\s*this\.tab\.certificateUrl = '';/)
+  assert.doesNotMatch(pane.split('private schedulePageError(')[1].split('\n  }')[0], /certificateUrl/)
+})

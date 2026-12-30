@@ -260,7 +260,6 @@ export struct WebPane {
         return;
       }
       this.tab.networkError = networkCode;
-      this.tab.certificateUrl = '';
       this.tab.connectionSignal = rejected ? ConnectionSignal.Rejected : ConnectionSignal.Unconfirmed;
       this.tab.error = message;
       this.tab.progress = 100;
@@ -641,7 +640,6 @@ export struct WebPane {
         }
         this.tab.error = '';
         this.tab.networkError = 0;
-        this.tab.certificateUrl = '';
         this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
         this.tab.rendererExited = false;
         this.tab.loadStopped = false;
@@ -768,6 +766,10 @@ export struct WebPane {
           shouldDisplayHttpError(true, event.request.getRequestUrl(), this.tab.address, event.request.getRequestHeader())) {
           const code = event.error.getErrorCode();
           const rejected = certificateRejected(code);
+          // 同一网址的证书错误，证书回调记下的信息要留着给警告页用
+          if (!rejected || this.tab.certificateUrl !== event.request.getRequestUrl()) {
+            this.tab.certificateUrl = '';
+          }
           const message = rejected ? '连接不安全' : code === -105 ? '找不到网站' : code === -101 ? '连接被重置' :
             (code === -7 || code === -118) ? '连接超时' : code === -106 ? '网络未连接' : '无法打开网页';
           this.schedulePageError(message, code, rejected, transientErrorDelayMs(false, code));
