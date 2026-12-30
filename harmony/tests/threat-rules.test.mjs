@@ -74,3 +74,10 @@ test('the shipped list is used until a full list is downloaded, or when that cop
   assert.match(loadSelected, /this\.hasFullCache\.delete\(source\.id\)/)
   assert.match(loadSelected, /this\.bundledIndex\(\)/)
 })
+
+test('the rule totals come from page state, so they follow an update or a switch', () => {
+  const browser = source('components/Browser.ets')
+  assert.doesNotMatch(browser, /totalDomains/)
+  assert.match(browser, /private threatRuleTotal\(\): number \{\s*return this\.threatRules\.reduce\(/)
+  assert.equal(browser.split('this.threatRuleTotal()').length - 1, 2)
+})

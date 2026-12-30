@@ -185,16 +185,6 @@ export class ThreatLibrary {
     });
   }
 
-  totalDomains(): number {
-    let total = 0;
-    for (const source of threatSources) {
-      if (this.selected.has(source.id)) {
-        total += this.count(source.id);
-      }
-    }
-    return total;
-  }
-
   match(address: string): ThreatMatch | undefined {
     const activeSources = threatSources.filter(source => this.selected.has(source.id));
     if (!activeSources.length) {

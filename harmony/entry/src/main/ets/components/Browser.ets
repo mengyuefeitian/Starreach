@@ -3703,7 +3703,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.150',
+              detail: '1.11.151',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3967,7 +3967,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.150',
+              detail: '1.11.151',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4159,6 +4159,12 @@ export struct Browser {
     } else {
       this.changed();
     }
+  }
+
+  // 读 @State 的 threatRules：直接问 threatLibrary 的话，数字变了界面不会重画
+  private threatRuleTotal(): number {
+    return this.threatRules.reduce((total: number, rule: ThreatRuleRow): number =>
+      rule.enabled ? total + rule.count : total, 0);
   }
 
   private toggleThreatRule(id: string, enabled: boolean): void {
@@ -4371,7 +4377,7 @@ export struct Browser {
               .backgroundColor(this.threatProtection ?
                 (this.palette() === dark ? '#2AF43F5E' : '#16E11D48') : this.palette().selected);
               Column({ space: 3 }) {
-                Text((this.threatLibrary?.totalDomains() ?? 0) + ' 条本地安全规则')
+                Text(this.threatRuleTotal() + ' 条本地安全规则')
                   .fontSize(17).fontWeight(FontWeight.Bold).fontColor(this.palette().text);
                 Text(this.threatRulesBusy ? '正在拉取最新规则…' : this.threatRulesStatus ||
                   (this.threatProtection ? '本地离线匹配，不上传访问网址' : '恶意网站拦截总开关已关闭'))
@@ -4775,7 +4781,7 @@ export struct Browser {
           PreferenceChoice({
             label: '恶意网站规则',
             subtitle: '本地缓存与手动更新',
-            detail: (this.threatLibrary?.totalDomains() ?? 0) + ' 条',
+            detail: this.threatRuleTotal() + ' 条',
             grouped: true,
             dark: this.palette() === dark,
             icon: $r('sys.symbol.list_bullet'),
@@ -4954,7 +4960,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.150')
+            Text('版本 1.11.151')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6178,7 +6184,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.150',
+          detail: '1.11.151',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),
