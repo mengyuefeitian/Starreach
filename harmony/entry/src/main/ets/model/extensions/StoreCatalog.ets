@@ -36,6 +36,9 @@ const MAX_SUMMARY: number = 200;
 const MAX_DESCRIPTION: number = 2000;
 const MAX_ICON: number = 2048;
 const STORE_ID: RegExp = /^[a-p]{32}$/;
+// 不展示的 VPN / 代理扩展：已知 ID，以及名称或简介里出现的关键词（VPN 不分大小写）
+const BLOCKED_IDS: string[] = ['bkcoaehlnhbggcbmohegigjfgfdiihmp', 'fjnehcbecaggobjholekjijaaekbnlgj'];
+const BLOCKED_WORDS: RegExp = /vpn|代理|翻墙|科学上网/i;
 const STORE_ICON: RegExp = /^https:\/\/store-images\.s-microsoft\.com\/[A-Za-z0-9._~%/-]{1,1900}$/;
 
 // 离线又没有缓存时显示的内置列表（商店首页第一页，只有 ID 与名称）
@@ -47,8 +50,6 @@ export function fallbackItems(): StoreItem[] {
     item('mjhlabbcmjflkpjknnicihkfnmbdfced', 'Global Speed: 视频速度控制'),
     item('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译 - AI 双语网页翻译 | PDF翻译 | 视频翻译 | 漫画翻译'),
     item('mbmgnelfcpoecdepckhlhegpcehmpmji', 'SponsorBlock for YouTube - 跳过赞助商广告'),
-    item('bkcoaehlnhbggcbmohegigjfgfdiihmp', 'AdGuard VPN：极速且安全的代理'),
-    item('fjnehcbecaggobjholekjijaaekbnlgj', 'Browsec VPN - Free VPN for Edge'),
     item('dbepbhhcmhodojepbagfppgpieeplpik', 'FetchV - M3U8/HLS视频下载器'),
     item('eeagobfjdenkkddmbclomhiblgggliao', '暴力猴'),
     item('liilgpjgabokdklappibcjfablkpcekh', '脚本猫'),
@@ -199,7 +200,7 @@ function makeItem(id: Object | null | undefined, name: Object | null | undefined
     return undefined;
   }
   const title = plainText(name, MAX_NAME);
-  if (title === '') {
+  if (title === '' || isBlocked(id, title, plainText(summary, MAX_SUMMARY))) {
     return undefined;
   }
   const found: StoreItem = {
@@ -212,6 +213,11 @@ function makeItem(id: Object | null | undefined, name: Object | null | undefined
     iconUri: iconOf(icon)
   };
   return found;
+}
+
+// VPN 与代理扩展不进入推荐列表（直接安装粘贴的商店链接不受影响，那条路径不经过这里）
+function isBlocked(id: string, name: string, summary: string): boolean {
+  return BLOCKED_IDS.includes(id) || BLOCKED_WORDS.test(name) || BLOCKED_WORDS.test(summary);
 }
 
 function withMark(found: StoreItem): StoreItem {

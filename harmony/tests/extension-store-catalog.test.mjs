@@ -141,7 +141,7 @@ test('a failed page keeps the items already read and still saves them', async ()
   assert.equal(JSON.parse(written).length, 1)
 })
 
-test('offline, the cache is used; without a cache the built-in fourteen are used', async () => {
+test('offline, the cache is used; without a cache the built-in twelve are used', async () => {
   const { catalogFrom, fallbackItems } = await load('StoreCatalog')
   const offline = { fetchPage: async () => undefined, writeCache: () => { throw new Error('must not write') } }
   const cached = await catalogFrom({ ...offline, readCache: () => JSON.stringify([{ id: ID, name: 'Cached', developer: '', version: '', summary: '', description: '', iconUri: '' }]) })
@@ -151,8 +151,8 @@ test('offline, the cache is used; without a cache the built-in fourteen are used
     assert.deepEqual(fallback, fallbackItems().map(item => ({ ...item, name: item.name + SUFFIX })))
   }
   const built = fallbackItems()
-  assert.equal(built.length, 14)
-  assert.equal(new Set(built.map(item => item.id)).size, 14)
+  assert.equal(built.length, 12)
+  assert.equal(new Set(built.map(item => item.id)).size, 12)
   assert.ok(built.every(item => /^[a-p]{32}$/.test(item.id) && item.name !== ''))
   assert.ok(built.some(item => item.id === ID && item.name.startsWith('沉浸式翻译')))
 })
@@ -202,4 +202,44 @@ test('the center shows the store list, loads details on demand and keeps text as
   assert.match(catalogRow, /ForEach\(this\.recommended/)
   assert.match(catalogRow, /siteIcon: item\.iconUri/)
   assert.doesNotMatch(center, /RichText|Web\(\{/)
+})
+
+const ADGUARD_VPN = 'bkcoaehlnhbggcbmohegigjfgfdiihmp'
+const BROWSEC = 'fjnehcbecaggobjholekjijaaekbnlgj'
+
+test('VPN and proxy extensions are never shown: the two known ids are dropped from live pages', async () => {
+  const { parseList, parseDetail } = await load('StoreCatalog')
+  const shown = parseList(list([entry({ crxId: ADGUARD_VPN, name: 'Other' }), entry({ crxId: BROWSEC, name: 'Other' }), entry({ name: 'Keep' })]))
+  assert.deepEqual(shown.map(item => item.name), ['Keep' + SUFFIX])
+  assert.equal(parseDetail(JSON.stringify({ crxId: ADGUARD_VPN, name: 'AdGuard VPN' }), ADGUARD_VPN), undefined)
+})
+
+test('a future item whose name or summary mentions VPN, 代理, 翻墙 or 科学上网 is dropped, VPN in any case', async () => {
+  const { parseList } = await load('StoreCatalog')
+  const blockedNames = ['Free vpn for you', 'Super VPN Pro', 'vPn', '代理工具', '翻墙助手', '科学上网插件']
+  const blocked = blockedNames.map((name, index) => entry({ crxId: idFor(100 + index), name: name }))
+    .concat([entry({ crxId: idFor(200), name: 'Quiet', shortDescription: '一键设置代理' }),
+      entry({ crxId: idFor(201), name: 'Quiet', shortDescription: '一键科学上网' })])
+  assert.deepEqual(parseList(list(blocked)), [])
+  // 只看名称和简介；描述里出现也不影响
+  const kept = parseList(list([entry({ crxId: idFor(202), name: 'Reader', shortDescription: 'Reads pages', description: 'not a vpn' })]))
+  assert.deepEqual(kept.map(item => item.name), ['Reader' + SUFFIX])
+})
+
+test('a cache that still holds VPN extensions does not show them', async () => {
+  const { catalogFrom } = await load('StoreCatalog')
+  const cachedItem = (id, name) => ({ id: id, name: name, developer: '', version: '', summary: '', description: '', iconUri: '' })
+  const items = await catalogFrom({
+    fetchPage: async () => undefined,
+    readCache: () => JSON.stringify([cachedItem(ADGUARD_VPN, 'AdGuard VPN'), cachedItem(BROWSEC, 'Browsec'), cachedItem(idFor(3), 'Reader'), cachedItem(idFor(4), '免费 VPN')]),
+    writeCache: () => {}
+  })
+  assert.deepEqual(items.map(item => item.name), ['Reader' + SUFFIX])
+})
+
+test('the built-in fallback has no VPN or proxy extensions', async () => {
+  const { fallbackItems } = await load('StoreCatalog')
+  const built = fallbackItems()
+  assert.ok(!built.some(item => item.id === ADGUARD_VPN || item.id === BROWSEC))
+  assert.ok(!built.some(item => /vpn|代理|翻墙|科学上网/i.test(item.name)))
 })
