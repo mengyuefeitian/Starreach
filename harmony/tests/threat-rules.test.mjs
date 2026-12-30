@@ -109,3 +109,10 @@ test('each failed mirror leaves no half-written file behind', () => {
   assert.match(library, /tryAddresses\(source\.addresses/)
   assert.match(library.split('private async fetchIndex(')[1].split('\n  }')[0], /fileIo\.unlinkSync\(temporary\)/)
 })
+
+test('the confirm buttons on the warning page are not left under the floating toolbar', () => {
+  const page = source('components/ThreatWarningPage.ets')
+  assert.match(page, /\.contentEndOffset\(this\.getUIContext\(\)\.px2vp\(this\.navBarPx\) \+ this\.toolbarHeight\)/)
+  assert.match(page, /this\.scroller\.scrollEdge\(Edge\.Bottom\)/)
+  assert.match(source('components/Browser.ets'), /toolbarHeight: this\.floatingToolbar && !this\.wide \? WEB_TOOLBAR_MARGIN \+ WEB_TOOLBAR_HEIGHT \+ 8 : 0/)
+})

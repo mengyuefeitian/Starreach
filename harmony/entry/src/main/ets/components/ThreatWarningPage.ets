@@ -7,7 +7,10 @@ export struct ThreatWarningPage {
   @Prop sourceTitle: string = '';
   @Prop category: string = '疑似恶意/钓鱼网站';
   @Prop matchedRule: string = '';
+  // 悬浮工具栏占掉的高度，内容要能滚到它上面
+  @Prop toolbarHeight: number = 0;
   @State private detailsExpanded: boolean = false;
+  private readonly scroller: Scroller = new Scroller();
   onGoBack: () => void = () => {};
   onProceed: () => void = () => {};
 
@@ -49,7 +52,7 @@ export struct ThreatWarningPage {
   }
 
   build() {
-    Scroll() {
+    Scroll(this.scroller) {
       Column({ space: 18 }) {
         // Shield halo badge
         Stack({ alignContent: Alignment.Center }) {
@@ -166,7 +169,7 @@ export struct ThreatWarningPage {
                 .fontColor(this.primaryText())
                 .fontSize(14)
                 .onClick(() => { this.detailsExpanded = false; });
-              Button('仍要访问（仅本次）', { type: ButtonType.Normal })
+              Button('仍要访问', { type: ButtonType.Normal })
                 .layoutWeight(1)
                 .height(42)
                 .borderRadius(21)
@@ -183,7 +186,11 @@ export struct ThreatWarningPage {
           .padding(14)
           .borderRadius(18)
           .backgroundColor(this.dark ? '#14FFFFFF' : '#0A171D33')
-          .border({ width: 0.5, color: this.dark ? '#22FFFFFF' : '#14171D33' });
+          .border({ width: 0.5, color: this.dark ? '#22FFFFFF' : '#14171D33' })
+          .onAppear(() => {
+            // 等这一块排好版再滚到底，确认按钮直接可见
+            setTimeout((): void => { this.scroller.scrollEdge(Edge.Bottom); }, 50);
+          });
         }
 
         Text('检测在设备本地离线完成，不会上传您的访问网址。可在「隐私与安全 → 恶意网站拦截」中开关或更新规则。')
@@ -197,7 +204,7 @@ export struct ThreatWarningPage {
       .constraintSize({ maxWidth: 520 })
       .padding({ left: 20, right: 20, bottom: 20 })
       .alignItems(HorizontalAlign.Center);
-    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx))
+    }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(this.getUIContext().px2vp(this.navBarPx) + this.toolbarHeight)
     .width('100%')
     .height('100%')
     .align(Alignment.Top)
