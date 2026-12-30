@@ -52,3 +52,25 @@ test('the downloaded list is what matching uses, and only its path goes to the w
   assert.match(download, /this\.lists\.set\(source\.id, index\)/)
   assert.match(library.split('  match(address')[1].split('\n  }')[0], /this\.indexes\(\)/)
 })
+
+test('the app ships a usable threat list with its licence, and leaves well-known sites alone', async () => {
+  const raw = name => readFileSync(new URL('../entry/src/main/resources/rawfile/' + name, import.meta.url), 'utf8')
+  const list = raw('threat-hagezi-mini.txt')
+  assert.match(list.slice(0, 1000), /HaGeZi/)
+  assert.match(raw('threat-hagezi-license.txt'), /GNU GENERAL PUBLIC LICENSE/)
+  const { buildThreatIndex } = await load()
+  assert.ok(buildThreatIndex(list).length > 100000)
+  const match = await matcher(list)
+  for (const host of ['www.baidu.com', 'm.bilibili.com', 'weibo.com', 'www.zhihu.com', 'www.jd.com', 'www.taobao.com',
+    'news.qq.com', 'www.huawei.com', 'github.com', 'www.bing.com', 'news.google.com', 'cdn.jsdelivr.net']) {
+    assert.equal(match('https://' + host + '/'), undefined, host)
+  }
+})
+
+test('the shipped list is used until a full list is downloaded, or when that copy cannot be read', () => {
+  const library = source('model/ThreatLibrary.ets')
+  assert.match(library, /getRawFileContent\('threat-hagezi-mini\.txt'\)/)
+  const loadSelected = library.split('private async loadSelected(')[1].split('\n  }')[0]
+  assert.match(loadSelected, /this\.hasFullCache\.delete\(source\.id\)/)
+  assert.match(loadSelected, /this\.bundledIndex\(\)/)
+})

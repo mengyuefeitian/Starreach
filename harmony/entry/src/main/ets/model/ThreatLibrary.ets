@@ -11,6 +11,11 @@ function indexThreatFile(filePath: string): ArrayBuffer {
   return buildThreatIndex(fileIo.readTextSync(filePath)).buffer as ArrayBuffer;
 }
 
+@Concurrent
+function indexThreatBytes(bytes: Uint8Array): ArrayBuffer {
+  return buildThreatIndex(util.TextDecoder.create('utf-8').decodeToString(bytes)).buffer as ArrayBuffer;
+}
+
 // 比这更短的下载结果不会是完整库，多半是网络返回了别的内容
 const MIN_LIST_ENTRIES = 1000;
 
@@ -47,7 +52,7 @@ export class ThreatLibrary {
   private readonly storage: preferences.Preferences;
   // 随应用带的测试域名，启动时就能匹配
   private readonly seeds: Map<string, Float64Array> = new Map();
-  // 完整库的索引，首帧之后在后台建好
+  // 精简库或完整库的索引，首帧之后在后台建好
   private readonly lists: Map<string, Float64Array> = new Map();
   private readonly hasFullCache: Set<string> = new Set();
   private readonly selected: Set<string> = new Set();
@@ -105,19 +110,36 @@ export class ThreatLibrary {
 
   private async loadSelected(): Promise<void> {
     for (const source of threatSources) {
-      if (!this.selected.has(source.id) || this.lists.has(source.id) || !this.hasFullCache.has(source.id)) {
+      if (!this.selected.has(source.id) || this.lists.has(source.id)) {
         continue;
       }
-      try {
-        const index = new Float64Array(await taskpool.execute(indexThreatFile, this.path(source.id)) as ArrayBuffer);
-        // 建索引期间手动更新过的话，新的那份留着
-        if (!this.lists.has(source.id) && index.length > 0) {
-          this.lists.set(source.id, index);
+      let index: Float64Array | undefined = undefined;
+      if (this.hasFullCache.has(source.id)) {
+        try {
+          index = new Float64Array(await taskpool.execute(indexThreatFile, this.path(source.id)) as ArrayBuffer);
+        } catch {
+          index = undefined;
         }
-      } catch {
-        // 缓存读不出来时只剩种子规则，手动更新会重新下载
+      }
+      if (!index || index.length === 0) {
+        // 没下载过完整库，或下载的那份读不出来：用随应用带的精简库
+        this.hasFullCache.delete(source.id);
+        try {
+          index = await this.bundledIndex();
+        } catch {
+          continue;
+        }
+      }
+      // 建索引期间手动更新过的话，新的那份留着
+      if (!this.lists.has(source.id)) {
+        this.lists.set(source.id, index);
       }
     }
+  }
+
+  private async bundledIndex(): Promise<Float64Array> {
+    const bytes = await this.context.resourceManager.getRawFileContent('threat-hagezi-mini.txt');
+    return new Float64Array(await taskpool.execute(indexThreatBytes, bytes) as ArrayBuffer);
   }
 
   private count(id: string): number {
