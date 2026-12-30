@@ -546,6 +546,16 @@ test('only consent turns the bundled translator on, in one write', async () => {
   assert.equal(state.list[0].enabled, true)
 })
 
+test('disabling the bundled translator says nothing of its own, so the refresh hint is not replaced', async () => {
+  const { queue, texts } = await queueFixture(off())
+  queue.consent(ID)
+  texts.length = 0
+
+  queue.setSwitch(ID, 'enabled', false)
+
+  assert.deepEqual(texts, [])
+})
+
 test('the bundled translator cannot be removed, updated or installed from the store', async () => {
   const { queue, calls, texts, state } = await queueFixture(off())
   await queue.remove(ID)

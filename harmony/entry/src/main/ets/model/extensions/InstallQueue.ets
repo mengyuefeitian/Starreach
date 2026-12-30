@@ -228,9 +228,11 @@ export class InstallQueue {
       return false
     }
     const isWaiting = key !== 'riskAccepted' && this.needsConsent(item)
+    // 停用自带翻译时，网页那边自己提示“刷新可恢复原文”，这里不再提示，免得把它盖掉
+    const isSilent = this.isBuiltin(id) && key === 'enabled' && !value
     if (isWaiting && (key === 'enabled' ? value : item.enabled)) {
       this.notice(NOT_RUNNING)
-    } else if (!isWaiting && item.info.hasPageScripts) {
+    } else if (!isWaiting && !isSilent && item.info.hasPageScripts) {
       // 已经打开的网页里还是原来的样子
       this.notice(AFTER_RELOAD)
     }
