@@ -5,7 +5,8 @@ import { isChallengeHttpError, isSpeculative, shouldDisplayHttpError, transientE
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
-import { certificateExceptions, certificateRejected, ConnectionSignal } from '../model/SiteConnection';
+import { certificateExceptions, certificateRejected, ConnectionSignal,
+  sameSecureOrigin } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
 import { Arrival, INPUT_BRIDGE, INPUT_WATCH, MEDIA_WATCH, PageWork, UNLOAD_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
@@ -512,7 +513,8 @@ export struct WebPane {
     } catch {
       this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
     }
-    if (certificateExceptions.covers(this.tab.privateMode, this.tab.address)) {
+    this.tab.certificateExcepted = certificateExceptions.covers(this.tab.privateMode, this.tab.address);
+    if (this.tab.certificateExcepted) {
       this.tab.connectionSignal = ConnectionSignal.Rejected;
     }
   }
@@ -563,7 +565,7 @@ export struct WebPane {
       .zoomAccess(true)
       .forceEnableZoom(true)
       .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode &&
-        !certificateExceptions.covers(this.tab.privateMode, this.tab.address))
+        !this.tab.certificateExcepted && !certificateExceptions.covers(this.tab.privateMode, this.tab.address))
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
       .runJavaScriptOnDocumentStart(this.documentScripts)
       // 滚动条会盖住网页右边约 28 像素，扩展的悬浮按钮在那里点不到
@@ -796,7 +798,9 @@ export struct WebPane {
         }
         const chain = event.certChainData;
         const certificate = chain && chain.length > 0 ? chain[0].join(',') : '';
-        if (certificateExceptions.allows(this.tab.privateMode, event.url, event.error, certificate)) {
+        // 子资源和内嵌框架只跟着用户放行的那个页面走，别的网站引用它时照样拦截
+        if ((event.isMainFrame || sameSecureOrigin(this.tab.address, event.url)) &&
+          certificateExceptions.allows(this.tab.privateMode, event.url, event.error, certificate)) {
           event.handler.handleConfirm();
           return;
         }

@@ -47,6 +47,11 @@ function secureOrigin(address: string): string {
   return /:\d+$/.test(authority) ? authority : authority + ':443';
 }
 
+export function sameSecureOrigin(first: string, second: string): boolean {
+  const origin = secureOrigin(first);
+  return origin !== '' && origin === secureOrigin(second);
+}
+
 // 用户在警告页放行过的证书错误。只放在内存里，应用重启后重新警告
 export class CertificateExceptions {
   private readonly allowed: Set<string> = new Set();

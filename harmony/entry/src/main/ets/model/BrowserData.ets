@@ -57,6 +57,8 @@ export class BrowserTab {
   certificateUrl: string = '';
   certificateError: number = 0;
   certificate: string = '';
+  // 当前网站放行过证书错误
+  certificateExcepted: boolean = false;
 }
 
 export class PageRecord {

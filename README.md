@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.11.155 (1000255)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.11.156 (1000256)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.11.156 (1000256)
+
+- 收紧证书放行范围：别的网站引用放行过的网站时照样拦截；放行的网站立即关闭自动填充。
 
 ### v1.11.155 (1000255)
 

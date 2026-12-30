@@ -1509,6 +1509,9 @@ export struct Browser {
     }
     expired.forEach(id => this.releaseTabPreview(id));
     this.tabs = this.tabs.filter(tab => !expired.has(tab.id));
+    if (!this.tabs.some(tab => tab.privateMode)) {
+      certificateExceptions.forgetPrivate();
+    }
     if (!this.tabs.some(tab => !tab.privateMode)) {
       this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
     }
@@ -3712,7 +3715,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.155',
+              detail: '1.11.156',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3976,7 +3979,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.155',
+              detail: '1.11.156',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4178,8 +4181,16 @@ export struct Browser {
     }
     certificateExceptions.allow(tab.privateMode, url, tab.certificateError, tab.certificate);
     tab.certificateUrl = '';
+    // 地址没变时，靠它让 Web 组件在加载前关掉自动填充
+    tab.certificateExcepted = true;
     this.certificateConfirm = '';
     this.go(url);
+  }
+
+  // 二次确认只对这一个标签页、这个网址和这张证书有效
+  private certificateKey(): string {
+    const tab = this.selected();
+    return tab.id + ' ' + tab.certificateUrl + ' ' + tab.certificate;
   }
 
   // 读 @State 的 threatRules：直接问 threatLibrary 的话，数字变了界面不会重画
@@ -4981,7 +4992,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.155')
+            Text('版本 1.11.156')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5446,10 +5457,10 @@ export struct Browser {
         Button('返回首页').height(48).backgroundColor(Color.Transparent).fontColor(this.palette().text)
           .onClick(() => this.choose('home'));
         if (this.selected().error === '连接不安全' && this.selected().certificateUrl) {
-          if (this.certificateConfirm !== this.selected().certificateUrl) {
+          if (this.certificateConfirm !== this.certificateKey()) {
             Button('了解风险，仍要继续访问').height(44).fontSize(14).backgroundColor(Color.Transparent)
               .fontColor(this.palette().secondary)
-              .onClick(() => { this.certificateConfirm = this.selected().certificateUrl; });
+              .onClick(() => { this.certificateConfirm = this.certificateKey(); });
           } else {
             Text(this.selected().certificateUrl).fontSize(13).fontColor(this.palette().text)
               .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center);
@@ -6222,7 +6233,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.155',
+          detail: '1.11.156',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

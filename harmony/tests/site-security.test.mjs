@@ -97,3 +97,28 @@ test('the certificate details outlive the error page\'s own page-begin and netwo
   assert.match(failed, /if \(!rejected \|\| this\.tab\.certificateUrl !== event\.request\.getRequestUrl\(\)\) \{\s*this\.tab\.certificateUrl = '';/)
   assert.doesNotMatch(pane.split('private schedulePageError(')[1].split('\n  }')[0], /certificateUrl/)
 })
+
+test('an allowance only follows the page the user is actually on', async () => {
+  const { sameSecureOrigin } = await loadExceptions()
+  assert.equal(sameSecureOrigin('https://bad.example/a', 'https://BAD.example:443/x.js'), true)
+  assert.equal(sameSecureOrigin('https://bad.example/a', 'wss://bad.example/socket'), true)
+  assert.equal(sameSecureOrigin('https://other.example/', 'https://bad.example/x.js'), false)
+  assert.equal(sameSecureOrigin('https://bad.example:8443/', 'https://bad.example/x.js'), false)
+  assert.equal(sameSecureOrigin('http://bad.example/', 'https://bad.example/x.js'), false)
+  assert.equal(sameSecureOrigin('', ''), false)
+  const pane = source('components/WebPane.ets')
+  assert.match(pane, /\(event\.isMainFrame \|\| sameSecureOrigin\(this\.tab\.address, event\.url\)\) &&\s*certificateExceptions\.allows\(/)
+})
+
+test('autofill is turned off by observed tab state before the excepted page loads', () => {
+  assert.match(source('model/BrowserData.ets'), /certificateExcepted: boolean = false;/)
+  assert.match(source('components/WebPane.ets'), /\.enableAutoFill\([^\n]*\n?[^\n]*!this\.tab\.certificateExcepted/)
+  const proceed = source('components/Browser.ets').split('private proceedPastCertificate()')[1].split('\n  }')[0]
+  assert.match(proceed, /tab\.certificateExcepted = true;[\s\S]*this\.go\(url\)/)
+})
+
+test('confirmation and private allowances do not carry over to another tab', () => {
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /private certificateKey\(\)[\s\S]{0,200}tab\.id[\s\S]{0,80}tab\.certificate\b/)
+  assert.match(browser.split('private expireTabs(')[1].split('\n  }')[0], /certificateExceptions\.forgetPrivate\(\)/)
+})
