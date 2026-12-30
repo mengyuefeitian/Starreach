@@ -1,11 +1,22 @@
 // 决定什么时候翻译、送出多少，联网翻译。流程与应用内置的 model/PageTranslation.ets 相同。
 //
-// 网页有敌意，能冒充页面脚本：这里不监听 runtime.onMessage，网页发来的消息没有接收者；
-// 向网页要来的文字按上限检查。联网只访问 ENDPOINT。
+// 网页有敌意，能冒充页面脚本：runtime.onMessage 只认“网页打开了”这一种消息，要不要翻译、翻成什么
+// 由扩展自己的设置决定（网页改不了设置）；向网页要来的文字按上限检查。联网只访问 endpoint()。
 'use strict'
 
 // Edge 浏览器内部使用的翻译接口，非公开接口，可能随时变更或停用
-const ENDPOINT = 'https://edge.microsoft.com/translate/translatetext?from=en&to=zh-Hans&isEnterpriseClient=false'
+// from 为空时由接口自己判断
+const endpoint = (from, to) =>
+  `https://edge.microsoft.com/translate/translatetext?from=${from}&to=${to}&isEnterpriseClient=false`
+// 可选的语言，与 options.js 一致
+const LANGUAGES = ['zh-Hans', 'zh-Hant', 'en', 'ko', 'ja', 'ru', 'fr', 'de']
+const SAMPLE_CHARS = 5000
+// 网页文字少于这么多时多半还没加载完，过一会儿再看
+const SHORT_PAGE = 200
+const AUTO_TRIES = 5
+// 一个标签页每分钟最多自动翻译这么多次：网页能冒充页面脚本反复说“打开了”
+const AUTO_RUNS = 10
+const AUTO_WINDOW_MS = 60000
 const MAX_ITEMS = 100
 const MAX_CHARS = 5000
 // 单页最多送出的字符数
@@ -21,11 +32,41 @@ const TIMEOUT_MS = 28000
 const pages = new Map()
 // 正在处理点击的标签页
 const opening = new Set()
+// 正在问话的自动翻译文档，和每个标签页最近几次自动翻译的时间
+const arriving = new Set()
+const recent = new Map()
 // 标签页编号 → 叫醒因为切走而停下的跟进
 const parked = new Map()
 
 const report = (tabId, state) => {
   chrome.action.setTitle({ tabId, title: state }).catch(() => {})
+}
+
+// 自动翻译的状态带 auto: 前缀，译完时带上目标语言
+const tell = (page, state) =>
+  report(page.tabId, (page.auto ? 'auto:' : '') + state + (state === 'done' ? ':' + page.to : ''))
+
+const settingsOf = value => ({
+  auto: value?.auto === true,
+  target: LANGUAGES.includes(value?.target) ? value.target : 'zh-Hans',
+  sources: Array.isArray(value?.sources) ? LANGUAGES.filter(code => value.sources.includes(code)) : ['en']
+})
+
+const readSettings = async () => {
+  try {
+    return settingsOf((await chrome.storage.local.get('settings')).settings)
+  } catch {
+    return settingsOf(undefined)
+  }
+}
+
+const isTraditional = tag => /^zh\b.*\b(hant|tw|hk|mo)\b/i.test(tag)
+
+// 语言标记换成可选语言里的一个，不在里面的返回空
+const languageOf = tag => {
+  const main = String(tag ?? '').split(/[-_]/)[0].toLowerCase()
+  if (main === 'zh') return isTraditional(tag) ? 'zh-Hant' : 'zh-Hans'
+  return LANGUAGES.includes(main) ? main : ''
 }
 
 // 只发给点菜单时的那个网页文档，换了页就收不到
@@ -90,8 +131,8 @@ const parseTranslations = (body, expected) => {
   })
 }
 
-const translate = async texts => {
-  const response = await fetch(ENDPOINT, {
+const translate = async (texts, page) => {
+  const response = await fetch(endpoint(page.from, page.to), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(texts),
@@ -105,7 +146,7 @@ const translate = async texts => {
 
 // 收集一次页面上尚未翻译的文字，分批送出并写回；canSend 为假时停止送出
 const translatePass = async (page, canSend, maxTotal) => {
-  const found = collected(await ask(page, { type: 'collect', max: maxTotal }), maxTotal)
+  const found = collected(await ask(page, { type: 'collect', max: maxTotal, from: page.from, to: page.to }), maxTotal)
   const pass = { found: found.items.length, truncated: found.truncated, failed: 0, succeeded: 0, stale: false }
   const groups = batches(found.items)
   for (let start = 0; start < groups.length; start += PARALLEL) {
@@ -121,7 +162,7 @@ const translatePass = async (page, canSend, maxTotal) => {
       try {
         const source = group.map(item => item.text)
         page.sent += source.reduce((size, text) => size + text.length, 0)
-        const texts = await translate(source)
+        const texts = await translate(source, page)
         if (await canSend()) await ask(page, { type: 'apply', ids: group.map(item => item.id), texts })
         pass.succeeded++
       } catch {
@@ -135,8 +176,39 @@ const translatePass = async (page, canSend, maxTotal) => {
   return pass
 }
 
+// 网页用的是什么语言。只在本机判断；length 是看到了多少文字
+const look = async page => {
+  const reply = await ask(page, { type: 'sample' })
+  const sample = typeof reply.sample === 'string' ? reply.sample.slice(0, SAMPLE_CHARS) : ''
+  const found = sample ? await chrome.i18n.detectLanguage(sample).catch(() => undefined) : undefined
+  const guess = found?.isReliable ? found.languages?.[0]?.language : ''
+  const declared = typeof reply.lang === 'string' ? reply.lang : ''
+  let language = languageOf(guess || declared)
+  if (language === 'zh-Hans' && isTraditional(declared)) language = 'zh-Hant'
+  // reliable 为假时 language 只是网页自己声明的，不能凭它自动上传
+  return { language, length: sample.length, reliable: Boolean(guess) }
+}
+
 const translatePage = async page => {
-  const pass = await translatePass(page, async () => isCurrent(page), MAX_TOTAL)
+  if (!page.auto) {
+    const { language } = await look(page)
+    if (!isCurrent(page)) return 'stale'
+    page.from = language === page.to ? '' : language
+  }
+  // 自动翻译只在看得见时送出：切走了停在这里，回来接着送没送完的
+  const canSend = async () => isCurrent(page) && (!page.auto || await isActive(page))
+  const pass = { found: 0, failed: 0, succeeded: 0, truncated: false, stale: false }
+  while (true) {
+    const round = await translatePass(page, canSend, MAX_TOTAL)
+    pass.found += round.found
+    pass.failed += round.failed
+    pass.succeeded += round.succeeded
+    pass.truncated = round.truncated
+    pass.stale = round.stale
+    if (!round.stale || !page.auto || !isCurrent(page)) break
+    await untilShown(page)
+    if (!isCurrent(page)) break
+  }
   if (pass.stale) return 'stale'
   if (pass.found === 0) return pass.truncated ? 'toolong' : 'empty'
   if (pass.failed > 0) return pass.succeeded === 0 ? 'failed' : 'partial'
@@ -175,6 +247,11 @@ const followPage = async page => {
     if (!isCurrent(page) || page.sent >= FOLLOW_TOTAL) return
     if (!await isActive(page)) continue
     if (!retry && dirty !== true) continue
+    // 关掉自动翻译或去掉这种语言后，自动翻译的网页不再继续送出
+    if (page.auto) {
+      const settings = await readSettings()
+      if (!settings.auto || !settings.sources.includes(page.from)) return
+    }
     retry = false
     const pass = await translatePass(page, canSend, Math.min(MAX_TOTAL, FOLLOW_TOTAL - page.sent))
     if (!isCurrent(page)) return
@@ -199,16 +276,21 @@ const abandon = async page => {
   if (pages.get(page.tabId) !== page) return
   pages.delete(page.tabId)
   const hello = await send(page.tabId, page.documentId, { type: 'hello' }).catch(() => undefined)
-  if (hello?.token === page.token && !pages.has(page.tabId)) report(page.tabId, 'error')
+  if (hello?.token === page.token && !pages.has(page.tabId)) tell(page, 'error')
 }
 
 const run = async page => {
-  report(page.tabId, 'translating')
+  tell(page, 'translating')
   let result
   try {
     result = await translatePage(page)
   } catch {
     result = isCurrent(page) ? 'error' : 'stale'
+  }
+  // 自动翻译的结果按标签页记到应用里，报之前确认网页还是原来那个
+  if (page.auto && result !== 'stale') {
+    const hello = await send(page.tabId, page.documentId, { type: 'hello' }).catch(() => undefined)
+    if (hello?.token !== page.token) result = 'stale'
   }
   if (result === 'stale') {
     await abandon(page)
@@ -216,19 +298,18 @@ const run = async page => {
   }
   if (result !== 'done' && result !== 'truncated' && result !== 'partial') {
     pages.delete(page.tabId)
-    report(page.tabId, result)
+    tell(page, result)
     return
   }
   page.shown = true
   page.running = false
-  report(page.tabId, result)
+  tell(page, result)
   // 网页已关闭或换掉时静默结束
   await followPage(page).catch(() => {})
 }
 
 // 菜单点击：没有译文时翻译，有译文时显示原文
 const clicked = async (tabId, documentId) => {
-  const known = pages.get(tabId)
   let hello
   try {
     hello = await send(tabId, documentId, { type: 'hello' })
@@ -239,8 +320,11 @@ const clicked = async (tabId, documentId) => {
     report(tabId, 'unready')
     return
   }
+  const { target } = await readSettings()
+  const known = pages.get(tabId)
   const same = known !== undefined && known.token === hello.token
-  if (same && known.running) {
+  // 自动翻译还在看网页语言时，点菜单直接改为手动翻译
+  if (same && known.running && !known.probing) {
     report(tabId, 'busy')
     return
   }
@@ -250,10 +334,66 @@ const clicked = async (tabId, documentId) => {
     report(tabId, 'restored')
     return
   }
-  const page = { tabId, documentId, token: hello.token, running: true, shown: false, gone: false, sent: 0 }
+  const page = newPage(tabId, documentId, hello.token, target)
   pages.set(tabId, page)
   run(page)
 }
+
+const newPage = (tabId, documentId, token, to) =>
+  ({ tabId, documentId, token, to, from: '', auto: false, probing: false, running: true, shown: false, gone: false, sent: 0 })
+
+// 自动翻译：网页语言在所选语言里才翻译。刚打开时文字可能还不全，隔一会儿再看几次
+const probe = async (page, sources) => {
+  try {
+    for (let i = 0; i < AUTO_TRIES; i++) {
+      if (i > 0) await ask(page, { type: 'wait' })
+      await untilShown(page)
+      if (!isCurrent(page)) break
+      const { language, length, reliable } = await look(page)
+      if (!isCurrent(page)) break
+      if (reliable && language !== page.to && sources.includes(language)) {
+        page.from = language
+        page.probing = false
+        await run(page)
+        return
+      }
+      if (reliable && length >= SHORT_PAGE) break
+    }
+  } catch {}
+  if (pages.get(page.tabId) === page) pages.delete(page.tabId)
+}
+
+const allowedAgain = tabId => {
+  const now = Date.now()
+  const times = (recent.get(tabId) ?? []).filter(time => now - time < AUTO_WINDOW_MS)
+  const allowed = times.length < AUTO_RUNS
+  recent.set(tabId, allowed ? [...times, now] : times)
+  return allowed
+}
+
+// 内容脚本说网页打开了
+const arrived = async (tabId, documentId) => {
+  const settings = await readSettings()
+  if (!settings.auto || arriving.has(documentId)) return
+  arriving.add(documentId)
+  try {
+    const hello = await send(tabId, documentId, { type: 'hello' })
+    if (typeof hello?.token !== 'string' || hello.shown === true || hello.kept === true) return
+    // 问话期间点了菜单的，交给菜单
+    if (opening.has(tabId) || pages.get(tabId)?.token === hello.token || !allowedAgain(tabId)) return
+    const page = { ...newPage(tabId, documentId, hello.token, settings.target), auto: true, probing: true }
+    pages.set(tabId, page)
+    probe(page, settings.sources)
+  } finally {
+    arriving.delete(documentId)
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  if (message?.type !== 'ready' || sender.frameId !== 0 || !sender.tab || typeof sender.documentId !== 'string') return
+  arrived(sender.tab.id, sender.documentId).catch(() => {}).then(() => respond({ done: true }))
+  return true
+})
 
 chrome.action.onClicked.addListener(async tab => {
   if (opening.has(tab.id)) return
@@ -270,5 +410,6 @@ chrome.action.onClicked.addListener(async tab => {
 chrome.tabs.onActivated.addListener(info => wake(info.tabId))
 chrome.tabs.onRemoved.addListener(tabId => {
   pages.delete(tabId)
+  recent.delete(tabId)
   wake(tabId)
 })

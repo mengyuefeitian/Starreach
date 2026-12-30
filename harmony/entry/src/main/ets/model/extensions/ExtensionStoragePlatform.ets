@@ -3,6 +3,7 @@ import { common } from '@kit.AbilityKit';
 import { util } from '@kit.ArkTS';
 import { fileIo } from '@kit.CoreFileKit';
 import { CHUNK_BYTES, logFailure } from './PackagePlatform';
+import { BUILTIN_TRANSLATOR_ID } from './InstallFlow';
 import { Session } from './Bridge';
 import { EmitEvent, ExtensionStorage, StorageFiles } from './StorageArea';
 
@@ -121,7 +122,8 @@ export function extensionStorage(context: common.UIAbilityContext): ExtensionSto
   if (shared === undefined) {
     shared = new ExtensionStorage(new PlatformFiles(context.filesDir + FOLDER),
       (id: string, event: string, data: string, toPages: boolean, from: Session): void =>
-        send?.(id, event, data, toPages, from));
+        send?.(id, event, data, toPages, from),
+      (id: string): boolean => id === BUILTIN_TRANSLATOR_ID);
   }
   return shared;
 }

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>微软翻译设置</title>
+<style>
+  :root { color-scheme: light dark; --card: #fff; --page: #f2f3f7; --text: #191c24; --muted: #6b7080; --line: #e4e6ee }
+  @media (prefers-color-scheme: dark) {
+    :root { --card: #1c1f29; --page: #101218; --text: #eef0f6; --muted: #9a9fb0; --line: #2c303d }
+  }
+  body { margin: 0; padding: 12px; background: var(--page); color: var(--text); font: 16px/1.4 sans-serif }
+  section { background: var(--card); border-radius: 16px; padding: 4px 16px; margin-bottom: 12px }
+  h2 { font-size: 14px; color: var(--muted); font-weight: normal; margin: 16px 4px 8px }
+  label { display: flex; align-items: center; justify-content: space-between; min-height: 48px; gap: 12px }
+  label + label { border-top: 1px solid var(--line) }
+  input[type=checkbox] { width: 22px; height: 22px; flex: none }
+  select { font: inherit; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--text) }
+  p { font-size: 13px; color: var(--muted); margin: 0 4px 12px }
+  label.off { color: var(--muted) }
+</style>
+</head>
+<body>
+<section>
+  <label>翻译为 <select id="target"></select></label>
+  <label>自动翻译 <input type="checkbox" id="auto"></label>
+</section>
+<p>开启后，下面所选语言的网页打开时，网页上的文字会自动上传到微软（edge.microsoft.com）并翻译。新打开或刷新的网页生效；无痕标签页仍按扩展的无痕开关决定。</p>
+<h2>自动翻译这些语言的网页</h2>
+<section id="sources"></section>
+<script src="options.js"></script>
+</body>
+</html>

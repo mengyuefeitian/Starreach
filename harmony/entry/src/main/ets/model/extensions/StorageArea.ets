@@ -249,9 +249,14 @@ export class ExtensionStorage {
   // 删除时还在进行的写入，结束后要再删一次文件
   private leaving: Map<string, Promise<void>> = new Map()
 
-  constructor(files: StorageFiles, emit: EmitEvent) {
+  // 这些扩展的页面脚本只能读：网页能冒充页面脚本，不能让它改设置
+  private readonly pagesReadOnly: (extensionId: string) => boolean
+
+  constructor(files: StorageFiles, emit: EmitEvent,
+    pagesReadOnly: (extensionId: string) => boolean = (): boolean => false) {
     this.files = files
     this.emit = emit
+    this.pagesReadOnly = pagesReadOnly
   }
 
   // 处理 storage.*，供 NativeHandlers 使用
@@ -261,6 +266,9 @@ export class ExtensionStorage {
       return invalid()
     }
     if (area === 'session' && session.caller !== 'extension') {
+      return failure('input', 'Access to storage is not allowed from this context.')
+    }
+    if (session.caller !== 'extension' && method !== 'storage.get' && this.pagesReadOnly(session.extensionId)) {
       return failure('input', 'Access to storage is not allowed from this context.')
     }
     const shelf = this.shelf(session.extensionId)

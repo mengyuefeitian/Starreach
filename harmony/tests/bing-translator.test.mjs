@@ -13,7 +13,10 @@ const bundled = name => read(`resources/rawfile/extension/translator/${name}`)
 
 const ID = 'bingbingbingbingbingbingbingbing'
 const ENDPOINT = 'https://edge.microsoft.com/translate/translatetext?from=en&to=zh-Hans&isEnterpriseClient=false'
-const NOTICE = '翻译时，网页上的文字会上传到微软（edge.microsoft.com）。无痕标签页默认不启用。'
+const NOTICE = '翻译时，网页上的文字会上传到微软（edge.microsoft.com）。在扩展设置中开启自动翻译后，所选语言的网页打开时会自动上传。无痕标签页默认不启用。'
+// 测试里的语言识别：只看文字种类，内容里的 xx: 前缀指定别的语言
+const guess = text => /^(fr|de|es):/.exec(text)?.[1] ?? (/[\u3040-\u30ff]/.test(text) ? 'ja' : /[\uac00-\ud7a3]/.test(text) ? 'ko' :
+  /[\u0400-\u04ff]/.test(text) ? 'ru' : /[\u3400-\u9fff]/.test(text) ? 'zh' : /[A-Za-z]/.test(text) ? 'en' : '')
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
 const settle = async () => { for (let i = 0; i < 60; i++) await new Promise(resolve => setImmediate(resolve)) }
 const tag = async texts => texts.map(text => '译:' + text)
@@ -23,7 +26,7 @@ const words = count => Array.from({ length: count }, (_, i) => ['Word number ' +
 
 // 一个网页文档和它里面的内容脚本。只实现用到的那部分 DOM
 let documents = 0
-function documentOf(entries, timers) {
+function documentOf(entries, timers, env = {}) {
   const observers = []
   const listeners = []
   let next = 0
@@ -36,8 +39,22 @@ function documentOf(entries, timers) {
     }
   })
   const nodes = entries.map(makeNode)
+  const events = {}
+  const page = {
+    body: {}, readyState: 'complete', visibilityState: env.hidden ? 'hidden' : 'visible',
+    documentElement: { lang: env.lang ?? '' },
+    addEventListener: (name, listener) => { events[name] = listener },
+    createTreeWalker: () => (next = 0, { nextNode: () => nodes[next++] ?? null })
+  }
+  const id = 'doc' + ++documents
   const context = createContext({
-    chrome: { runtime: { onMessage: { addListener: listener => listeners.push(listener) } } },
+    chrome: {
+      runtime: {
+        onMessage: { addListener: listener => listeners.push(listener) },
+        sendMessage: async message => env.send?.(message, id)
+      },
+      storage: { local: { get: async () => clone(env.store ?? {}) } }
+    },
     setTimeout: (run, ms) => timers.push({ run, ms }),
     NodeFilter: { SHOW_TEXT: 4 },
     MutationObserver: class {
@@ -45,24 +62,34 @@ function documentOf(entries, timers) {
       observe() {}
       disconnect() { this.disconnected = true }
     },
-    document: { body: {}, createTreeWalker: () => (next = 0, { nextNode: () => nodes[next++] ?? null }) }
+    document: page
   })
   runInContext(bundled('content.js'), context)
   const touch = () => observers.forEach(observer => { if (!observer.disconnected) observer.callback([]) })
   return {
-    id: 'doc' + ++documents,
-    nodes, observers, listeners,
+    id, nodes, observers, listeners,
+    show: async () => { page.visibilityState = 'visible'; events.visibilitychange?.(); await settle() },
     texts: () => nodes.map(node => node.nodeValue),
     add(text, options) { nodes.push(makeNode([text, options])); touch() },
     touch
   }
 }
 
-async function harness(entries, translate = tag) {
+async function harness(entries, translate = tag, options = {}) {
   const timers = []
   const h = { clock: 1000, states: [], requests: [], messages: [], translate, active: true, closed: false }
-  h.page = documentOf(entries, timers)
+  h.store = options.settings ? { settings: options.settings } : {}
+  h.active = options.active ?? true
   let clicked
+  let ready
+  const env = extra => ({
+    store: h.store, ...extra,
+    send: (message, documentId) => new Promise(resolve => {
+      const kept = ready?.(clone(message), { frameId: 0, documentId, tab: { id: 7 } }, value => resolve(clone(value)))
+      if (kept !== true) resolve(undefined)
+    })
+  })
+  let pendingSetup = () => { h.page = documentOf(entries, timers, env(options)) }
   const forged = []
   const activated = []
   const removed = []
@@ -93,7 +120,14 @@ async function harness(entries, translate = tag) {
         onClicked: { addListener: listener => { clicked = listener } },
         setTitle: async details => { assert.equal(details.tabId, 7); h.states.push(details.title) }
       },
-      runtime: { onMessage: { addListener: listener => forged.push(listener) } },
+      runtime: { onMessage: { addListener: listener => { forged.push(listener); ready = listener } } },
+      storage: { local: { get: async () => clone(h.store) } },
+      i18n: {
+        detectLanguage: async text => {
+          const language = guess(text)
+          return language && !text.startsWith('unsure ') ? { isReliable: true, languages: [{ language, percentage: 100 }] } : { isReliable: false, languages: [] }
+        }
+      },
       tabs: {
         onActivated: { addListener: listener => activated.push(listener) },
         onRemoved: { addListener: listener => removed.push(listener) },
@@ -116,6 +150,8 @@ async function harness(entries, translate = tag) {
     setTimeout: (run, ms) => timers.push({ run, ms })
   })
   runInContext(bundled('background.js'), context)
+  pendingSetup()
+  await settle()
   h.forged = forged
   h.pending = () => timers.length
   h.click = async (documentId = h.page.id) => { clicked({ id: 7, documentId }); await settle() }
@@ -134,7 +170,7 @@ async function harness(entries, translate = tag) {
   }
   h.sent = () => h.requests.flatMap(request => request.texts)
   h.state = () => h.states.at(-1)
-  h.navigate = entries => { h.page = documentOf(entries, timers) }
+  h.navigate = async (entries, extra = options) => { h.page = documentOf(entries, timers, env(extra)); await settle() }
   return h
 }
 
@@ -146,7 +182,8 @@ test('the bundled manifest asks only for the Edge host and runs one script in th
 
   assert.equal(readManifest(text, '', 132).problem, '')
   assert.deepEqual(manifest.host_permissions, ['https://edge.microsoft.com/*'])
-  assert.deepEqual(manifest.permissions ?? [], [])
+  assert.deepEqual(manifest.permissions, ['storage'])
+  assert.equal(manifest.options_ui.page, 'options.html')
   assert.equal(manifest.background.service_worker, 'background.js')
   assert.ok(manifest.action)
   const scripts = contentScripts(text)
@@ -161,15 +198,17 @@ test('nothing is sent until the menu is clicked, and the page cannot make the ba
   await h.tick(3)
 
   assert.equal(h.requests.length, 0)
-  // 网页能冒充页面脚本调用 runtime.sendMessage，后台不监听它
-  assert.equal(h.forged.length, 0)
+  // 网页能冒充页面脚本调用 runtime.sendMessage，没开自动翻译时什么都不会发生
+  h.forged[0]({ type: 'ready' }, { frameId: 0, documentId: h.page.id, tab: { id: 7 } }, () => {})
+  await h.tick(3)
+  assert.equal(h.requests.length, 0)
 })
 
 test('clicking translates the page and reports it', async () => {
   const h = await harness([['  Hello '], ['Bye']])
   await h.click()
 
-  assert.deepEqual(h.states, ['translating', 'done'])
+  assert.deepEqual(h.states, ['translating', 'done:zh-Hans'])
   assert.deepEqual(h.page.texts(), ['  译:Hello ', '译:Bye'])
   assert.equal(h.requests.length, 1)
   const [{ url, init }] = h.requests
@@ -222,7 +261,7 @@ test('clicking again shows the original, stops following and disconnects the obs
   assert.equal(h.pending(), 0)
 
   await h.click()
-  assert.equal(h.state(), 'done')
+  assert.equal(h.state(), 'done:zh-Hans')
   assert.deepEqual(h.page.texts(), ['  译:Hello ', '译:Bye', '译:Late words'])
 })
 
@@ -240,7 +279,7 @@ test('apply and restore never overwrite text the page changed meanwhile', async 
 test('a page is reported done, partial, failed or empty', async () => {
   const done = await harness(words(250), zh)
   await done.click()
-  assert.equal(done.state(), 'done')
+  assert.equal(done.state(), 'done:zh-Hans')
   assert.ok(done.page.nodes.every(node => node.nodeValue === '词'))
 
   let calls = 0
@@ -289,7 +328,7 @@ test('an oversized visible block is reported instead of silently skipped', async
 
   const hidden = await harness([['Title'], [big, { hidden: true }]])
   await hidden.click()
-  assert.equal(hidden.state(), 'done')
+  assert.equal(hidden.state(), 'done:zh-Hans')
 })
 
 test('nothing more is sent after a whole round of requests fails', async () => {
@@ -329,7 +368,7 @@ test('a second click while the first pass is running only says it is busy', asyn
   assert.equal(h.state(), 'busy')
   finish()
   await settle()
-  assert.equal(h.state(), 'done')
+  assert.equal(h.state(), 'done:zh-Hans')
   assert.equal(h.requests.length, 1)
 })
 
@@ -619,16 +658,21 @@ test('enabling shows exactly the upload notice, and the bundled one has no delet
 test('each reported state has its own message and label', async () => {
   const { translationReport } = await load('Builtin')
   const table = {
-    translating: ['正在翻译…', undefined], busy: ['正在翻译…', undefined], done: ['已翻译为中文', true],
+    translating: ['正在翻译…', undefined], busy: ['正在翻译…', undefined], 'done:zh-Hans': ['已翻译为简体中文', true],
+    'done:ja': ['已翻译为日语', true], done: ['翻译完成', true],
     truncated: ['页面内容过长，部分内容未翻译', true], partial: ['部分内容翻译失败', true],
-    failed: ['翻译失败，请稍后重试', undefined], empty: ['没有可翻译的英文内容', undefined],
+    failed: ['翻译失败，请稍后重试', undefined], empty: ['没有需要翻译的内容', undefined],
     toolong: ['页面内容过长，无法翻译', undefined], restored: ['', false], unready: ['请刷新网页后再翻译', false],
     error: ['无法翻译此网页', undefined], loading: ['网页正在加载，请稍后再试', undefined]
   }
   for (const [state, [message, translated]] of Object.entries(table)) {
-    assert.deepEqual(translationReport(state), { message, translated }, state)
+    assert.deepEqual(translationReport(state), { message, translated, automatic: false }, state)
   }
-  for (const other of ['', 'constructor', 'toString', '<b>', 7, undefined]) {
+  assert.deepEqual(translationReport('auto:done:en'), { message: '已自动翻译为英语', translated: true, automatic: true })
+  for (const state of ['auto:translating', 'auto:failed', 'auto:empty', 'auto:error', 'auto:toolong']) {
+    assert.equal(translationReport(state).message, '', state)
+  }
+  for (const other of ['', 'auto:', 'constructor', 'toString', '<b>', 7, undefined]) {
     assert.equal(translationReport(other), undefined)
   }
 })
@@ -671,7 +715,7 @@ test('a lost message or a failing page script does not leave the tab busy', asyn
     await h.click()
     assert.deepEqual(h.states, ['translating', 'error'], type)
     await h.click()
-    assert.equal(h.state(), 'done', type)
+    assert.equal(h.state(), 'done:zh-Hans', type)
     assert.deepEqual(h.page.texts(), ['译:Alpha one'], type)
   }
 
@@ -682,7 +726,7 @@ test('a lost message or a failing page script does not leave the tab busy', asyn
   assert.deepEqual(h.states, ['translating', 'error'])
   h.page.nodes[0].parentElement = parent
   await h.click()
-  assert.equal(h.state(), 'done')
+  assert.equal(h.state(), 'done:zh-Hans')
 })
 
 test('a navigation between the click and the first message sends nothing from the new page', async () => {
@@ -807,4 +851,248 @@ test('following resumes after a visit to an incognito tab the extension cannot s
   await select(7)
   await h.tick()
   assert.equal(h.page.nodes[1].nodeValue, '译:Late words')
+})
+
+// ---- 目标语言与自动翻译 ----
+
+const auto = (sources, target = 'zh-Hans') => ({ auto: true, target, sources })
+const urlOf = (from, to) => `https://edge.microsoft.com/translate/translatetext?from=${from}&to=${to}&isEnterpriseClient=false`
+const long = text => [[text + ' ' + 'word '.repeat(60)]]
+
+test('clicking translates to the chosen target language', async () => {
+  const h = await harness([['Alpha one']], tag, { settings: { auto: false, target: 'ja', sources: [] } })
+  await h.click()
+  assert.equal(h.requests[0].url, urlOf('en', 'ja'))
+  assert.equal(h.state(), 'done:ja')
+})
+
+test('clicking a page already in the target language lets the service detect, sending only other scripts', async () => {
+  const h = await harness([['这是一段中文内容，介绍一些事情'], ['Sign in']])
+  await h.click()
+  assert.equal(h.requests[0].url, urlOf('', 'zh-Hans'))
+  assert.deepEqual(h.sent(), ['Sign in'])
+})
+
+test('a Japanese, Korean, Russian or Chinese page is collected for its own script', async () => {
+  for (const [text, from, target] of [['今日はいい天気です', 'ja', 'zh-Hans'], ['오늘은 날씨가 좋네요', 'ko', 'en'],
+    ['Сегодня хорошая погода', 'ru', 'de'], ['今天天气很好', 'zh-Hans', 'en']]) {
+    const h = await harness([[text]], tag, { settings: { auto: false, target, sources: [] } })
+    await h.click()
+    assert.equal(h.requests[0].url, urlOf(from, target), text)
+    assert.deepEqual(h.sent(), [text])
+  }
+  const traditional = await harness([['今天天气很好']], tag, { settings: { auto: false, target: 'en', sources: [] }, lang: 'zh-TW' })
+  await traditional.click()
+  assert.equal(traditional.requests[0].url, urlOf('zh-Hant', 'en'))
+})
+
+test('a page in a chosen language is translated on its own when auto translation is on', async () => {
+  const h = await harness(long('Hello'), tag, { settings: auto(['en']) })
+  assert.equal(h.requests[0].url, urlOf('en', 'zh-Hans'))
+  assert.deepEqual(h.states, ['auto:translating', 'auto:done:zh-Hans'])
+  h.page.add('Later words')
+  await h.tick()
+  assert.equal(h.page.nodes[1].nodeValue, '译:Later words')
+})
+
+test('nothing is sent with auto off, for other languages or for the target language', async () => {
+  const cases = [
+    [long('Hello'), { auto: false, target: 'zh-Hans', sources: ['en'] }],
+    [long('Hello'), undefined],
+    [long('Hello'), auto(['ja'])],
+    [long('es: Hola'), auto(['en', 'fr'])],
+    [[['这是一段中文内容'.repeat(40)]], auto(['zh-Hans', 'en'])]
+  ]
+  for (const [entries, settings] of cases) {
+    const h = await harness(entries, tag, { settings })
+    await h.tick(6)
+    assert.equal(h.requests.length, 0, JSON.stringify(settings))
+    assert.deepEqual(h.states, [])
+    assert.equal(h.pending(), 0)
+  }
+})
+
+test('a page that has little text at first is looked at again', async () => {
+  const h = await harness([['…']], tag, { settings: auto(['en']) })
+  assert.equal(h.requests.length, 0)
+  h.page.add('Loaded headline')
+  await h.tick()
+  assert.deepEqual(h.sent(), ['Loaded headline'])
+
+  const empty = await harness([], tag, { settings: auto(['en']) })
+  await empty.tick(10)
+  assert.equal(empty.pending(), 0)
+  assert.equal(empty.requests.length, 0)
+})
+
+test('a tab that cannot be seen is translated only once it is shown', async () => {
+  const h = await harness(long('Hello'), tag, { settings: auto(['en']), hidden: true })
+  assert.equal(h.requests.length, 0)
+  await h.page.show()
+  assert.equal(h.requests.length, 1)
+
+  const behind = await harness(long('Hello'), tag, { settings: auto(['en']), active: false })
+  assert.equal(behind.requests.length, 0)
+  await behind.return()
+  assert.equal(behind.requests.length, 1)
+})
+
+test('showing the original keeps that page from being translated again on its own', async () => {
+  const h = await harness(long('Hello'), tag, { settings: auto(['en']) })
+  await h.click()
+  assert.equal(h.state(), 'restored')
+  await h.page.show()
+  await h.tick(3)
+  assert.equal(h.requests.length, 1)
+
+  await h.navigate(long('Next page'))
+  assert.equal(h.requests.length, 2)
+})
+
+test('a forged ready message only does what the settings allow', async () => {
+  const forge = async h => {
+    for (const sender of [{ frameId: 0, documentId: h.page.id, tab: { id: 7 } }, { frameId: 3, documentId: 'x', tab: { id: 7 } }, {}]) {
+      h.forged[0]({ type: 'ready' }, sender, () => {})
+      h.forged[0]({ type: 'translate', target: 'ru' }, sender, () => {})
+    }
+    await settle()
+  }
+  const off = await harness(long('Hello'))
+  await forge(off)
+  assert.equal(off.requests.length, 0)
+
+  const on = await harness(long('Hello'), tag, { settings: auto(['en']) })
+  await forge(on)
+  assert.equal(on.requests.length, 1)
+  assert.ok(on.requests.every(request => request.url === urlOf('en', 'zh-Hans')))
+})
+
+test('clicking while auto translation is still looking translates at once', async () => {
+  const h = await harness([['Hi']], tag, { settings: auto(['ja']) })
+  await h.click()
+  assert.deepEqual(h.states, ['translating', 'done:zh-Hans'])
+  await h.tick(10)
+  assert.equal(h.requests.length, 1)
+})
+
+test('the settings page offers the eight languages and writes only its own settings', () => {
+  const script = bundled('options.js')
+  for (const name of ['简体中文', '繁体中文', '英语', '韩语', '日语', '俄语', '法语', '德语']) {
+    assert.ok(script.includes(name), name)
+  }
+  assert.match(script, /chrome\.storage\.local\.set\(\{ settings:/)
+  assert.doesNotMatch(bundled('options.html'), /<script>(?!<)/)
+  assert.match(bundled('options.html'), /上传到微软（edge\.microsoft\.com）/)
+})
+
+test('an automatic report marks the page as translated without a menu click', async () => {
+  const { shell, tab, toasts } = await browser()
+  shell.showTranslation(1, 'auto:translating')
+  assert.deepEqual(toasts, [])
+  shell.showTranslation(1, 'auto:done:zh-Hans')
+  assert.deepEqual(toasts, ['已自动翻译为简体中文'])
+  assert.deepEqual(shell.translatedPages, ['1:1'])
+  tab.attached = false
+  shell.translatedPages = []
+  shell.translatorPages.clear()
+  shell.showTranslation(1, 'auto:done:zh-Hans')
+  assert.deepEqual(shell.translatedPages, [])
+})
+
+test('page scripts can read but not write the translator settings', async () => {
+  const { ExtensionStorage } = await load('StorageArea')
+  const files = { read: async () => '', append: async () => {}, replace: async () => {}, keep: async () => {}, remove: () => {} }
+  const storage = new ExtensionStorage(files, () => {}, id => id === ID)
+  const call = (caller, method, data, extensionId = ID) =>
+    storage.handle({ extensionId, caller }, method, { area: 'local' }, data)
+  const item = '[["settings",2]]\n{}'
+  for (const [method, data] of [['storage.set', item], ['storage.remove', '["settings"]'], ['storage.clear', '']]) {
+    assert.equal((await call('page', method, data)).error, 'Access to storage is not allowed from this context.', method)
+    assert.equal((await call('extension', method, data)).ok, true, method)
+  }
+  assert.equal((await call('page', 'storage.get', '')).ok, true)
+  assert.equal((await call('page', 'storage.set', item, 'a'.repeat(32))).ok, true)
+  assert.match(read('ets/model/extensions/ExtensionStoragePlatform.ets'), /id === BUILTIN_TRANSLATOR_ID/)
+})
+
+test('a page that keeps claiming to be new cannot make auto translation run without limit', async () => {
+  const h = await harness(long('Hello'), tag, { settings: auto(['en']) })
+  let token = 0
+  h.page.listeners[0] = (message, sender, reply) => reply({ token: 't' + token, shown: false, sample: 'Hello words', lang: 'en',
+    truncated: false, texts: message.type === 'collect' ? [[0, 'Again']] : [] })
+  for (let i = 0; i < 50; i++) {
+    token++
+    h.forged[0]({ type: 'ready' }, { frameId: 0, documentId: h.page.id, tab: { id: 7 } }, () => {})
+    await settle()
+  }
+  assert.ok(h.requests.length <= 10, String(h.requests.length))
+  h.clock += 61000
+  token++
+  const before = h.requests.length
+  h.forged[0]({ type: 'ready' }, { frameId: 0, documentId: h.page.id, tab: { id: 7 } }, () => {})
+  await settle()
+  assert.equal(h.requests.length, before + 1)
+})
+
+test('auto translation stops sending while its tab is not shown, and finishes on return', async () => {
+  const h = await harness([['Alpha one']], tag, {})
+  for (let i = 0; i < 1000; i++) h.page.add('Word number ' + i)
+  h.store.settings = auto(['en'])
+  h.translate = async texts => { h.leave(); return tag(texts) }
+  h.forged[0]({ type: 'ready' }, { frameId: 0, documentId: h.page.id, tab: { id: 7 } }, () => {})
+  await settle()
+  assert.ok(h.requests.length >= 1 && h.requests.length <= 3, String(h.requests.length))
+  const before = h.requests.length
+  await h.tick(3)
+  assert.equal(h.requests.length, before)
+
+  h.translate = tag
+  await h.return()
+  await h.tick(3)
+  assert.ok(h.page.nodes.every(node => node.nodeValue.startsWith('译:')))
+  assert.equal(h.state(), 'auto:done:zh-Hans')
+})
+
+test('a declared language alone does not upload, and the page is waited for', async () => {
+  const unsure = await harness(long('unsure Merhaba'), tag, { settings: auto(['en']), lang: 'en' })
+  await unsure.tick(10)
+  assert.equal(unsure.requests.length, 0)
+
+  const late = await harness([], tag, { settings: auto(['en']), lang: 'en' })
+  assert.equal(late.requests.length, 0)
+  late.page.add('Loaded headline')
+  await late.tick()
+  assert.deepEqual(late.sent(), ['Loaded headline'])
+})
+
+test('turning auto translation off stops an automatically translated page from sending more', async () => {
+  const h = await harness(long('Hello'), tag, { settings: auto(['en']) })
+  h.store.settings = { auto: false, target: 'zh-Hans', sources: ['en'] }
+  h.page.add('Later words')
+  await h.tick(3)
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.pending(), 0)
+})
+
+test('a result is not reported for a page that replaced the translated one', async () => {
+  const h = await harness([['Alpha one']], tag, {})
+  h.store.settings = auto(['en'])
+  h.translate = async texts => {
+    h.translate = tag
+    h.store.settings = auto([])
+    await h.navigate([['Other page']], {})
+    throw new Error('timed out')
+  }
+  h.forged[0]({ type: 'ready' }, { frameId: 0, documentId: h.page.id, tab: { id: 7 } }, () => {})
+  await settle()
+  assert.deepEqual(h.states, ['auto:translating'])
+})
+
+test('a page that opens with text nobody can identify is looked at again', async () => {
+  const h = await harness(long('unsure Menu'), tag, { settings: auto(['en']) })
+  assert.equal(h.requests.length, 0)
+  h.page.nodes[0].nodeValue = 'Loaded article ' + 'word '.repeat(60)
+  await h.tick()
+  assert.equal(h.requests.length, 1)
+  assert.equal(h.state(), 'auto:done:zh-Hans')
 })

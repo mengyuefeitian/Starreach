@@ -3709,7 +3709,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.158',
+              detail: '1.12.22',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3973,7 +3973,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.158',
+              detail: '1.12.22',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4986,7 +4986,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.158')
+            Text('版本 1.12.22')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5713,11 +5713,17 @@ export struct Browser {
     }
   }
 
-  // 扩展报告的状态只对点过菜单、还没换页的网页有效
+  // 扩展报告的状态只对点过菜单、还没换页的网页有效。自动翻译没点菜单，记在标签页当前的网页上
   private showTranslation(tabId: number, state: string): void {
     const tab = this.tabs.find(item => item.id === tabId);
     const report: TranslationReport | undefined = translationReport(state);
-    if (!tab || !report || this.translatorPages.get(tabId) !== this.pageKey(tab)) {
+    if (!tab || !report) {
+      return;
+    }
+    if (report.automatic && tab.attached) {
+      this.translatorPages.set(tabId, this.pageKey(tab));
+    }
+    if (this.translatorPages.get(tabId) !== this.pageKey(tab)) {
       return;
     }
     const page = this.pageKey(tab);
@@ -5726,7 +5732,7 @@ export struct Browser {
         .concat(report.translated ? [page] : []);
     }
     // 网页上没有译文了，停用扩展时不用提示它
-    if (state !== 'translating' && state !== 'busy' && !this.translatedPages.includes(page)) {
+    if (!/(^|:)(translating|busy)$/.test(state) && !this.translatedPages.includes(page)) {
       this.translatorPages.delete(tabId);
     }
     if (report.message) {
@@ -6231,7 +6237,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.158',
+          detail: '1.12.22',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

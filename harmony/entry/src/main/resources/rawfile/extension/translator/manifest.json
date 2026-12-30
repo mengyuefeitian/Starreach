@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "微软翻译",
-  "version": "1.0.0",
-  "description": "把当前网页的英文翻译成中文",
+  "version": "1.1.0",
+  "description": "把网页翻译成所选语言，可按网页语言自动翻译",
   "icons": { "128": "icon.png" },
   "action": {},
+  "permissions": ["storage"],
+  "options_ui": { "page": "options.html" },
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }

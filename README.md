@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.11.158 (1000258)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.12.22 (1000259)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.12.22 (1000259)
+
+- 微软翻译扩展新增设置页：可选目标语言（简体中文、繁体中文、英语、韩语、日语、俄语、法语、德语），可开启自动翻译并选择多种网页语言，默认关闭；扩展图标更换。网页脚本不能改写这些设置。
 
 ### v1.11.158 (1000258)
 
