@@ -8,7 +8,7 @@ const read = name => readFileSync(new URL(name, ets), 'utf8')
 const load = async name => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(read('model/' + name))))
 
 test('system autofill is only enabled when the user picked the system vault', () => {
-  assert.match(read('components/WebPane.ets'), /\.enableAutoFill\(this\.passwordMode === 'system' && !this\.tab\.privateMode\)/)
+  assert.match(read('components/WebPane.ets'), /\.enableAutoFill\(this\.passwordMode === 'system' && !this\.tab\.privateMode &&\s*!certificateExceptions\.covers\(this\.tab\.privateMode, this\.tab\.address\)\)/)
 })
 
 test('page scripts are never injected into private tabs or in system mode', () => {

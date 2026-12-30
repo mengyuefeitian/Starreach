@@ -53,6 +53,10 @@ export class BrowserTab {
   blockedThreatSource: string = '';
   blockedThreatCategory: string = '';
   blockedThreatRule: string = '';
+  // 证书验证失败的网址和当时的证书，警告页上放行时用
+  certificateUrl: string = '';
+  certificateError: number = 0;
+  certificate: string = '';
 }
 
 export class PageRecord {

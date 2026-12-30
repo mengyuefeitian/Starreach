@@ -19,7 +19,8 @@ import {
   addUserAgent, bindHostUserAgent, editUserAgent, rebindUserAgent, replaceHostBinding, cleanUserAgent, CustomUserAgent, externalAppName, HostUserAgent, hostUserAgentUpdates,
   normalizeHost, sharesSiteIcon, parseHostUserAgents, parseUserAgentList, removeUserAgent, unbindHost, unbindUserAgent, userAgentFor, withDefaultHost
 } from '../model/BrowserCompatibility';
-import { ConnectionSignal, ConnectionState, siteConnection } from '../model/SiteConnection';
+import { certificateExceptions, certificateReason, ConnectionSignal, ConnectionState,
+  siteConnection } from '../model/SiteConnection';
 import { SiteBadge, connectionStyle } from './SiteBadge';
 import { webview } from '@kit.ArkWeb';
 import { hidebug } from '@kit.PerformanceAnalysisKit';
@@ -165,6 +166,8 @@ export struct Browser {
   @State private screen: string = 'home';
   // 扩展中心的详情页打开时为真，返回键先关它
   @State private extensionDetailOpen: boolean = false;
+  // 正在二次确认放行证书错误的网址
+  @State private certificateConfirm: string = '';
   @State private extensionSettingsOpen: boolean = false;
   @State private passwordMode: string = 'local';
   // 网页里正聚焦的可填充输入框
@@ -1674,6 +1677,9 @@ export struct Browser {
   private closeTab(tab: BrowserTab): void {
     this.releaseTabPreview(tab.id);
     this.tabs = this.tabs.filter(item => item.id !== tab.id);
+    if (!this.tabs.some(item => item.privateMode)) {
+      certificateExceptions.forgetPrivate();
+    }
     if (!this.tabs.some(item => !item.privateMode)) {
       this.tabs = [...this.tabs, new BrowserTab(this.nextId++, false)];
     }
@@ -1822,6 +1828,9 @@ export struct Browser {
   }
 
   private changed(): void {
+    if (!this.tabs.some(tab => tab.privateMode)) {
+      certificateExceptions.forgetPrivate();
+    }
     this.tabs = this.tabs.slice();
   }
 
@@ -3703,7 +3712,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.152',
+              detail: '1.11.153',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3967,7 +3976,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.152',
+              detail: '1.11.153',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4159,6 +4168,18 @@ export struct Browser {
     } else {
       this.changed();
     }
+  }
+
+  private proceedPastCertificate(): void {
+    const tab = this.selected();
+    const url = tab.certificateUrl;
+    if (!url) {
+      return;
+    }
+    certificateExceptions.allow(tab.privateMode, url, tab.certificateError, tab.certificate);
+    tab.certificateUrl = '';
+    this.certificateConfirm = '';
+    this.go(url);
   }
 
   // 读 @State 的 threatRules：直接问 threatLibrary 的话，数字变了界面不会重画
@@ -4960,7 +4981,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.152')
+            Text('版本 1.11.153')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5209,7 +5230,7 @@ export struct Browser {
             Text(this.permissionKind === 'javascript' ? '默认允许。关闭后，相关网页可能需要重新加载。' :
               this.permissionKind === 'popup' ? '默认阻止自动弹窗及非主动的跨站 HTTPS 降级跳转，保留主动点击和服务器跳转。' :
               this.permissionKind === 'ads' ? '默认拦截。允许的站点可跳过过滤，效果在重新加载时更新。' :
-              'HTTPS 混合内容及证书错误始终阻止。可为站点额外阻止向 HTTP 的页面导航。')
+              'HTTPS 混合内容始终阻止；证书错误默认阻止，可在警告页手动放行。可为站点额外阻止向 HTTP 的页面导航。')
               .fontSize(13).lineHeight(20).fontColor(this.palette().secondary).width('100%')
               .padding({ left: 14, right: 14, top: 12, bottom: 12 })
               .borderRadius(16)
@@ -5407,7 +5428,8 @@ export struct Browser {
       Column({ space: 14 }) {
         this.icon(this.selected().error === '连接不安全' ? 'lock' : 'alert', 42);
         Text(this.selected().error).fontSize(22).fontWeight(FontWeight.Bold).fontColor(this.palette().text);
-        Text(this.selected().error === '连接不安全' ? '证书验证失败，请核对网址后重试。' :
+        Text(this.selected().error === '连接不安全' ? (this.selected().certificateUrl ?
+          certificateReason(this.selected().certificateError) : '证书验证失败，请核对网址后重试。') :
           this.selected().error === '网站返回错误 503' ? '网站暂时无法提供服务，请稍后重试。' :
           this.selected().error.startsWith('网站返回错误 ') ? '网站返回了错误响应，请稍后重试。' :
           '请检查网络连接后重试。')
@@ -5423,7 +5445,23 @@ export struct Browser {
           });
         Button('返回首页').height(48).backgroundColor(Color.Transparent).fontColor(this.palette().text)
           .onClick(() => this.choose('home'));
-      }.justifyContent(FlexAlign.Center).width('100%').height('100%');
+        if (this.selected().error === '连接不安全' && this.selected().certificateUrl) {
+          if (this.certificateConfirm !== this.selected().certificateUrl) {
+            Button('了解风险，仍要继续访问').height(44).fontSize(14).backgroundColor(Color.Transparent)
+              .fontColor(this.palette().secondary)
+              .onClick(() => { this.certificateConfirm = this.selected().certificateUrl; });
+          } else {
+            Text(this.selected().certificateUrl).fontSize(13).fontColor(this.palette().text)
+              .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis }).textAlign(TextAlign.Center);
+            Text('继续访问后，他人可能看到或篡改你与该网站之间的内容，请不要输入密码或付款信息。放行只在本次运行有效。')
+              .fontSize(13).lineHeight(20).fontColor(this.palette().secondary).textAlign(TextAlign.Center);
+            Button('仍要访问（仅本次）').height(44).fontSize(14).backgroundColor(Color.Transparent)
+              .border({ width: 1, color: this.palette() === dark ? '#66FB7185' : '#55BE123C' })
+              .fontColor(this.palette() === dark ? '#FDA4AF' : '#BE123C')
+              .onClick(() => this.proceedPastCertificate());
+          }
+        }
+      }.justifyContent(FlexAlign.Center).width('100%').height('100%').padding({ left: 28, right: 28 });
     }.width('100%').height('100%');
   }
 
@@ -6184,7 +6222,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.152',
+          detail: '1.11.153',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

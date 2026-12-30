@@ -33,3 +33,58 @@ test('address editing opens empty and tab management puts its search control in 
   assert.match(browser.split("tabManagerActions() {")[1].split("@Builder")[0], /sys\.symbol\.plus/)
   assert.doesNotMatch(tabs, /filterInput\('搜索标签页'\)/)
 })
+
+// Node 只能去掉类型，enum 要先换成普通对象
+const loadExceptions = async () => import('data:text/javascript,' + encodeURIComponent(stripTypeScriptTypes(
+  source('model/SiteConnection.ets').replace(/export enum (\w+) \{([^}]+)\}/g, 'export const $1 = {};'))))
+
+test('an allowed certificate error covers that host, port, error and certificate only', async () => {
+  const { CertificateExceptions } = await loadExceptions()
+  const allowed = new CertificateExceptions()
+  allowed.allow(false, 'https://Old.example/a?q=1', 2, 'CERT')
+  assert.equal(allowed.allows(false, 'https://old.example/style.css', 2, 'CERT'), true)
+  assert.equal(allowed.allows(false, 'https://old.example:443/', 2, 'CERT'), true)
+  assert.equal(allowed.allows(false, 'wss://old.example/socket', 2, 'CERT'), true)
+  for (const [privateMode, url, error, cert] of [
+    [true, 'https://old.example/', 2, 'CERT'], [false, 'https://old.example:8443/', 2, 'CERT'],
+    [false, 'https://other.example/', 2, 'CERT'], [false, 'https://sub.old.example/', 2, 'CERT'],
+    [false, 'https://old.example/', 1, 'CERT'], [false, 'https://old.example/', 2, 'OTHER'],
+    [false, 'https://old.example.evil.example/', 2, 'CERT'], [false, 'https://old.example@evil.example/', 2, 'CERT']]) {
+    assert.equal(allowed.allows(privateMode, url, error, cert), false, url + ' ' + error + cert + privateMode)
+  }
+  assert.equal(allowed.covers(false, 'https://old.example/page'), true)
+  assert.equal(allowed.covers(true, 'https://old.example/page'), false)
+  assert.equal(allowed.covers(false, 'http://old.example/'), false)
+})
+
+test('private allowances are dropped with the private session, and junk is never allowed', async () => {
+  const { CertificateExceptions, certificateReason } = await loadExceptions()
+  const allowed = new CertificateExceptions()
+  allowed.allow(true, 'https://p.example/', 3, 'C')
+  allowed.allow(false, 'https://n.example/', 3, 'C')
+  allowed.forgetPrivate()
+  assert.equal(allowed.covers(true, 'https://p.example/'), false)
+  assert.equal(allowed.covers(false, 'https://n.example/'), true)
+  allowed.allow(false, 'about:blank', 0, '')
+  assert.equal(allowed.allows(false, 'about:blank', 0, ''), false)
+  assert.match(certificateReason(2), /过期/)
+  assert.match(certificateReason(1), /网址/)
+  assert.match(certificateReason(3), /不受信任/)
+  assert.ok(certificateReason(0))
+})
+
+test('a rejected certificate can be let through only from the warning, and never fills passwords', () => {
+  const source = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8')
+  const pane = source('components/WebPane.ets')
+  const handler = pane.split('.onSslErrorEvent(')[1].split('.onRenderExited(')[0]
+  assert.match(handler, /if \(this\.isStale\(\)\) \{\s*event\.handler\.handleCancel\(\);\s*return;/)
+  assert.match(handler, /certificateExceptions\.allows\([\s\S]*?\)\) \{\s*event\.handler\.handleConfirm\(\);/)
+  assert.equal(pane.split('handleConfirm()').length - 1, 1)
+  assert.match(pane.split('private injectPasswordScript(')[1].split('\n  }')[0], /certificateExceptions\.covers\(/)
+  assert.match(pane, /\.enableAutoFill\([^\n]*\n?[^\n]*certificateExceptions\.covers\(/)
+  assert.match(pane.split('private updateConnection(')[1].split('\n  }')[0], /certificateExceptions\.covers\(/)
+  const browser = source('components/Browser.ets')
+  assert.match(browser, /仍要访问（仅本次）/)
+  assert.match(browser.split('private proceedPastCertificate(')[1].split('\n  }')[0], /certificateExceptions\.allow\([\s\S]*this\.go\(url\)/)
+  assert.doesNotMatch(browser, /证书错误始终阻止/)
+})

@@ -5,7 +5,7 @@ import { isChallengeHttpError, isSpeculative, shouldDisplayHttpError, transientE
 import { image } from '@kit.ImageKit';
 import { mergeLoadProgress, WebTouchTracker } from '../model/WebInteraction';
 import { webview } from '@kit.ArkWeb';
-import { certificateRejected, ConnectionSignal } from '../model/SiteConnection';
+import { certificateExceptions, certificateRejected, ConnectionSignal } from '../model/SiteConnection';
 import { BrowserTab } from '../model/BrowserData';
 import { Arrival, INPUT_BRIDGE, INPUT_WATCH, MEDIA_WATCH, PageWork, UNLOAD_WATCH } from '../model/TabDiscard';
 import { isWebAddress } from '../model/BrowserPolicy';
@@ -153,7 +153,8 @@ export struct WebPane {
 
   private injectPasswordScript(address: string): void {
     const origin = originOf(address);
-    if (this.passwordMode === 'system' || this.tab.privateMode || !origin) {
+    if (this.passwordMode === 'system' || this.tab.privateMode || !origin ||
+      certificateExceptions.covers(this.tab.privateMode, address)) {
       return;
     }
     const token = util.generateRandomUUID();
@@ -259,6 +260,7 @@ export struct WebPane {
         return;
       }
       this.tab.networkError = networkCode;
+      this.tab.certificateUrl = '';
       this.tab.connectionSignal = rejected ? ConnectionSignal.Rejected : ConnectionSignal.Unconfirmed;
       this.tab.error = message;
       this.tab.progress = 100;
@@ -511,6 +513,9 @@ export struct WebPane {
     } catch {
       this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
     }
+    if (certificateExceptions.covers(this.tab.privateMode, this.tab.address)) {
+      this.tab.connectionSignal = ConnectionSignal.Rejected;
+    }
   }
 
   private trackTouch(event: TouchEvent): void {
@@ -558,7 +563,8 @@ export struct WebPane {
       .forceDarkAccess(this.pageDark && this.forceDark)
       .zoomAccess(true)
       .forceEnableZoom(true)
-      .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode)
+      .enableAutoFill(this.passwordMode === 'system' && !this.tab.privateMode &&
+        !certificateExceptions.covers(this.tab.privateMode, this.tab.address))
       .javaScriptProxy({ object: this.passwordBridge, name: PASSWORD_BRIDGE, methodList: ['submit', 'field'], controller: this.tab.controller })
       .runJavaScriptOnDocumentStart(this.documentScripts)
       // 滚动条会盖住网页右边约 28 像素，扩展的悬浮按钮在那里点不到
@@ -635,6 +641,7 @@ export struct WebPane {
         }
         this.tab.error = '';
         this.tab.networkError = 0;
+        this.tab.certificateUrl = '';
         this.tab.connectionSignal = ConnectionSignal.Unconfirmed;
         this.tab.rendererExited = false;
         this.tab.loadStopped = false;
@@ -781,8 +788,22 @@ export struct WebPane {
         }
       })
       .onSslErrorEvent((event: SslErrorEvent): void => {
+        if (this.isStale()) {
+          event.handler.handleCancel();
+          return;
+        }
+        const chain = event.certChainData;
+        const certificate = chain && chain.length > 0 ? chain[0].join(',') : '';
+        if (certificateExceptions.allows(this.tab.privateMode, event.url, event.error, certificate)) {
+          event.handler.handleConfirm();
+          return;
+        }
         event.handler.handleCancel();
-        if (event.isMainFrame && !this.isStale()) {
+        if (event.isMainFrame) {
+          // 拿不到证书时不给放行按钮
+          this.tab.certificateUrl = certificate ? event.url : '';
+          this.tab.certificateError = event.error;
+          this.tab.certificate = certificate;
           this.tab.connectionSignal = ConnectionSignal.Rejected;
           this.tab.error = '连接不安全';
           this.tab.progress = 100;
