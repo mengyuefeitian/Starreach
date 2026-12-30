@@ -492,6 +492,32 @@ export class ExpectedPage {
   }
 }
 
+// load 照常加载；reopen 取消，重新打开这个扩展页面；tab 取消，用普通标签页打开；block 取消
+export type SettingsNavigation = 'load' | 'reopen' | 'tab' | 'block'
+
+function isOwnAddress(url: string, id: string): boolean {
+  const parsed = parseExtensionUrl(url)
+  return parsed !== undefined && parsed.id === id && parsed.token === '' && parsed.part === ''
+}
+
+// 设置页所在网页组件的主页面跳转。address 是应用打开的地址，opened 是它已经开始显示。
+// ExpectedPage 的声明只能用一次，所以重新加载和本扩展的其他页面都要换一个网页组件重新打开
+export function settingsNavigation(url: string, address: string, id: string, opened: boolean): SettingsNavigation {
+  // 只改了 # 部分，还是同一个文档
+  if (sameAddress(url, address) && (!opened || (url !== address && url.indexOf('#') >= 0))) {
+    return 'load'
+  }
+  if (isOwnAddress(url, id)) {
+    return 'reopen'
+  }
+  return /^https?:\/\//i.test(url) ? 'tab' : 'block'
+}
+
+// 兜底：不是每一种跳转都一定经过 onLoadIntercept。destination 是请求头 Sec-Fetch-Dest
+export function isForeignDocument(destination: string, url: string, id: string): boolean {
+  return destination === 'document' && !isOwnAddress(url, id)
+}
+
 export interface ModuleParts {
   opening: string
   body: string

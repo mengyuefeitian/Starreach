@@ -180,6 +180,17 @@ function majorVersion(value: Object | undefined): number {
 }
 
 // 默认语言的目录名；会拼进文件路径，所以只接受普通的语言代码
+// 扩展的设置页：options_ui.page，没有时用 options_page。返回包内地址（可带 ? 和 #），没有或指向包外时返回空
+export function optionsPage(text: string): string {
+  const manifest = parseObject(text)
+  const given: Object | undefined = asObject(manifest?.['options_ui'])?.['page'] ?? manifest?.['options_page']
+  if (typeof given !== 'string') {
+    return ''
+  }
+  const page = given as string
+  return page.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(page) ? '' : page.replace(/^(\.?\/)+/, '')
+}
+
 export function defaultLocale(text: string): string {
   const manifest = parseObject(text)
   const locale: Object | undefined = manifest === undefined ? undefined : manifest['default_locale']

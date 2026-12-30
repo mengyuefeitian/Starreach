@@ -15,10 +15,13 @@ export struct ExtensionDetail {
   @Prop installed?: InstalledExtension;
   // 正在安装或更新：按钮不可点
   @Prop busy: boolean = false;
+  // 可以运行，并且扩展声明了设置页
+  @Prop hasSettings: boolean = false;
   onClose: () => void = () => {};
   onInstall: () => void = () => {};
   onToggle: (value: boolean) => void = () => {};
   onRemove: () => void = () => {};
+  onSettings: () => void = () => {};
   @StorageProp('navigationBarHeight') private navBarPx: number = 0;
 
   private cardBorder(): string {
@@ -112,6 +115,14 @@ export struct ExtensionDetail {
   }
 
   @Builder
+  private settingsEntry() {
+    if (this.hasSettings) {
+      Button('扩展设置').width('100%').height(40).fontSize(14).fontColor(this.palette.accent)
+        .backgroundColor(this.dark ? '#26376BF0' : '#E3EBFF').enabled(!this.busy).onClick(() => this.onSettings());
+    }
+  }
+
+  @Builder
   private keyAdvice() {
     if (noKeyAdvice(this.card.id) !== '') {
       Text(noKeyAdvice(this.card.id)).width('100%').fontSize(14).lineHeight(21).fontColor(this.noticeColor())
@@ -165,6 +176,7 @@ export struct ExtensionDetail {
         Column({ space: 12 }) {
           this.keyAdvice();
           this.summaryCard();
+          this.settingsEntry();
           this.description();
           Text('权限说明').fontSize(13).fontColor(this.palette.secondary).width('100%').padding({ left: 14, right: 14, top: 8 });
           this.permissionCard();

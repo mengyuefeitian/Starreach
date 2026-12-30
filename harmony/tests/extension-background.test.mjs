@@ -667,7 +667,7 @@ const policy = await loadPolicy()
 async function app(list = [item()], files = {}) {
   const pure = { '../BrowserPolicy': policy }
   for (const name of ['Alarms', 'BackgroundPage', 'Bridge', 'Injection', 'Lifecycle', 'Mailbox', 'Manifest', 'Messaging', 'NativeHandlers', 'PreparedFiles', 'Quota', 'Resources',
-    'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents']) pure['./' + name] = await (cache[name] ??= loadFile(name))
+    'Registry', 'ShimData', 'InstallQueue', 'MatchPattern', 'TabEvents', 'SettingsPage']) pure['./' + name] = await (cache[name] ??= loadFile(name))
   const state = { now: 1e6, scans: 0, list, saved: new Map(), step: undefined, ended: [], closed: [], forgotten: [] }
   const shared = platform('SharedQueuePlatform', {
     ...pure, '@kit.AbilityKit': {},
@@ -701,7 +701,7 @@ async function app(list = [item()], files = {}) {
     './ExtensionStoragePlatform': { connectStorageEvents: emit => { state.storageChanged = emit }, extensionStorage: () => ({ endSession: id => state.ended.push(id), handle: async () => {} }) },
     './PackagePlatform': { logFailure: () => {} },
     './FetchPlatform': { ExtensionNetwork: class { proxy = { closed: token => state.closed.push(token) }; forget = id => state.forgotten.push(id) } },
-    './SchemePlatform': schemes
+    './SchemePlatform': schemes, './PagePackagePlatform': packages
   })
   const context = { filesDir: '/f', resourceManager: { getRawFileContentSync: () => new Uint8Array() } }
   const queue = shared.sharedExtensions(context).queue
@@ -2051,4 +2051,40 @@ test('the browser is told when the extensions that may run change', async () => 
   runtime.changed()
   assert.equal(told, 1)
   assert.equal(runtime.isOn(), true)
+})
+
+test('the settings page of an extension gets an extension session and ends when the extension is switched off', async () => {
+  const manifest = { ...PAGE_MANIFEST, options_ui: { page: 'options.html' } }
+  for (const act of [queue => queue.setSwitch(A, 'enabled', false), (queue, runtime, view) => runtime.end(view.show),
+    queue => queue.remove(A)]) {
+    const { runtime, queue, view } = await app([item()], packaged(A, manifest))
+    const window = view()
+    await runtime.begin(window.show)
+    await calm()
+    assert.equal(runtime.settingsAddress(A), at('options.html'))
+    let ended = 0
+    const page = await runtime.openSettings(at('options.html'), () => ended++)
+    assert.equal(page.kind, 'options')
+    const calls = []
+    let frame = page.address
+    const controller = { registerJavaScriptProxy: proxy => calls.push(['register', proxy]), loadUrl: url => calls.push(['load', url]),
+      deleteJavaScriptRegister: () => calls.push(['delete']), getLastJavascriptProxyCallingFrameUrl: () => frame }
+    runtime.attach(page, controller)
+    assert.deepEqual(calls.map(call => call[0]), ['register', 'load'])
+    const shim = page.files.get('_starreach/shim.js')
+    const key = /\("([^"]+)",""\)/.exec(shim)[1]
+    const session = runtime.sessions.open(key, page.webId, page.address)
+    assert.equal(session.caller, 'extension')
+    // 网页拿到密钥也得不到扩展身份
+    assert.equal(runtime.sessions.open(key, page.webId, 'https://example.com/'), undefined)
+    await act(queue, runtime, window)
+    await calm()
+    assert.equal(ended, 1)
+    assert.equal(calls.at(-1)[0], 'delete')
+    assert.equal(runtime.sessions.check(session.token, page.webId, page.address), undefined)
+    // 已经关闭的页面，迟到的组件什么也装不上
+    const before = calls.length
+    runtime.attach(page, controller)
+    assert.equal(calls.length, before)
+  }
 })

@@ -15,17 +15,19 @@ import { ExtensionNetwork } from './FetchPlatform';
 import { buildPageShim } from './Injection';
 import { HostedPage, PageHost, PageKind } from './Lifecycle';
 import { Bell, Mailbox } from './Mailbox';
-import { defaultLocale } from './Manifest';
+import { defaultLocale, optionsPage } from './Manifest';
 import { Reach } from './MatchPattern';
 import { Router, TabInfo } from './Messaging';
 import { AlarmInfo, ContextInfo, Handler, NativeHandlers } from './NativeHandlers';
 import { logFailure } from './PackagePlatform';
+import { readPageManifest } from './PagePackagePlatform';
 import { contentType, ExpectedPage, extensionUrl, pageAddress, parseExtensionUrl } from './Resources';
 import { Quota } from './Quota';
 import {
   Bells, createModuleUrls, createPreparedFiles, ExtensionIntercepting, interceptExtension, readManifestText, readPackaged, serveExtension
 } from './SchemePlatform';
 import { ExtensionWatcher, SharedExtensions, sharedExtensions } from './SharedQueuePlatform';
+import { SettingsHost } from './SettingsPage';
 import { localeFolders, startData } from './ShimData';
 import { canRun, InstalledExtension } from './Registry';
 import { ExtensionTab, ShowScripts, TabViews } from './TabViewsPlatform';
@@ -111,6 +113,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
   private readonly context: common.UIAbilityContext;
   private readonly shared: SharedExtensions;
   private readonly host: PageHost;
+  private readonly settings: SettingsHost;
   private readonly alarms: AlarmClock;
   private readonly network: ExtensionNetwork;
   private readonly storage: preferences.Preferences | undefined;
@@ -164,14 +167,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       background: (id: string): Promise<HostedPage | undefined> => this.backgroundOf(id),
       offscreen: (id: string, url: string): Promise<HostedPage> => this.offscreenOf(id, url),
       show: (pages: HostedPage[], control: string): void => this.show(pages, control),
-      closeWeb: (webId: string): void => {
-        this.controllers.delete(webId);
-        this.intercepting.get(webId)?.prepared.clear();
-        this.intercepting.delete(webId);
-        this.expected.get(webId)?.cancel();
-        this.expected.delete(webId);
-        this.sessions.closeWeb(webId);
-      },
+      closeWeb: (webId: string): void => this.closeWeb(webId),
       closeExtension: (id: string): void => this.sessions.closeExtension(id),
       ended: (id: string): void => {
         data.endSession(id);
@@ -186,6 +182,19 @@ export class ExtensionRuntime implements ExtensionWatcher {
       changed: (): void => this.shared.queue.changed(),
       now: (): number => Date.now(),
       later: later
+    });
+    this.settings = new SettingsHost({
+      isRunnable: (id: string): boolean => this.runnable.some((item: InstalledExtension): boolean => item.id === id),
+      build: (id: string, url: string): Promise<HostedPage> => this.pageOf(id, url, 'options'),
+      close: (webId: string): void => {
+        // 桥连着整个运行层，网页组件关闭后不能再留着它
+        try {
+          this.controllers.get(webId)?.deleteJavaScriptRegister(EXTENSION_BRIDGE);
+        } catch (error) {
+          logFailure('disconnecting a settings page', error as Error);
+        }
+        this.closeWeb(webId);
+      }
     });
     this.tabs = new TabViews({
       context: context, sessions: this.sessions,
@@ -281,6 +290,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
     this.isShowing = false;
     this.alarms.pause();
     this.host.shutdown();
+    this.settings.shutdown();
     this.view = undefined;
   }
 
@@ -303,6 +313,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
     this.host.stop(id);
     this.readRunnable();
     this.tabs.refresh();
+    this.settings.stop(id);
   }
 
   release(id: string, done: boolean): void {
@@ -326,6 +337,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
     if (this.isShowing) {
       this.host.sync(this.runnable);
     }
+    this.settings.sync();
     this.tabs.refresh();
   }
 
@@ -350,8 +362,49 @@ export class ExtensionRuntime implements ExtensionWatcher {
     return this.host.isStopped(id);
   }
 
+  // ---- 设置页 ----
+  // 扩展声明的设置页地址，没有时返回空
+  settingsAddress(id: string): string {
+    try {
+      const page = optionsPage(readPageManifest(this.folder(id)));
+      return page === '' ? '' : pageAddress(extensionUrl(id, '') + page);
+    } catch (error) {
+      logFailure('reading the settings page of an extension', error as Error);
+      return '';
+    }
+  }
+
+  // 只给扩展中心用。ended 在页面被结束时调用，关闭时传同一个
+  async openSettings(url: string, ended: () => void): Promise<HostedPage | undefined> {
+    await this.shared.recovered();
+    this.readRunnable();
+    return this.settings.open(parseExtensionUrl(url)?.id ?? '', url, ended);
+  }
+
+  closeSettings(ended: () => void): void {
+    this.settings.close(ended);
+  }
+
+  // 页面关闭了自己
+  endSettings(webId: string): void {
+    this.settings.end(webId);
+  }
+
+  private closeWeb(webId: string): void {
+    this.controllers.delete(webId);
+    this.intercepting.get(webId)?.prepared.clear();
+    this.intercepting.delete(webId);
+    this.expected.get(webId)?.cancel();
+    this.expected.delete(webId);
+    this.sessions.closeWeb(webId);
+  }
+
   // 在 onControllerAttached 里调用，网页组件的 src 为空。桥和资源服务都要先于加载装好
   attach(page: HostedPage, controller: webview.WebviewController): void {
+    // 组件建好之前，设置页可能已经关闭
+    if (page.kind === 'options' && !this.settings.has(page.webId)) {
+      return;
+    }
     try {
       controller.registerJavaScriptProxy(new PageBridge(this.bridge, page.webId, controller), EXTENSION_BRIDGE,
         BRIDGE_METHODS);
@@ -374,7 +427,7 @@ export class ExtensionRuntime implements ExtensionWatcher {
       expected.expect(page.address);
       controller.loadUrl(page.address);
     } catch (error) {
-      logFailure('opening an extension background', error as Error);
+      logFailure('opening an extension page', error as Error);
       this.failed(page.webId);
     }
   }
@@ -409,11 +462,15 @@ export class ExtensionRuntime implements ExtensionWatcher {
   }
 
   failed(webId: string): void {
-    this.host.failed(webId);
+    if (!this.settings.end(webId)) {
+      this.host.failed(webId);
+    }
   }
 
   exited(webId: string, isCrash: boolean): void {
-    this.host.exited(webId, isCrash);
+    if (!this.settings.end(webId)) {
+      this.host.exited(webId, isCrash);
+    }
   }
 
   // 离屏文档自己调用 window.close
@@ -449,15 +506,28 @@ export class ExtensionRuntime implements ExtensionWatcher {
     return this.hosted(id, 'background', extensionUrl(id, path), '', files);
   }
 
-  private async offscreenOf(id: string, url: string): Promise<HostedPage> {
+  private offscreenOf(id: string, url: string): Promise<HostedPage> {
+    return this.pageOf(id, url, 'offscreen');
+  }
+
+  // offscreen 文档和设置页：应用打开的、扩展包里的一个网页
+  private async pageOf(id: string, url: string, kind: 'offscreen' | 'options'): Promise<HostedPage> {
     const address = pageAddress(url);
     const parsed = parseExtensionUrl(address);
     // 文件不存在时系统也会显示一个空页面，会被当成加载成功，所以先检查
     if (parsed === undefined || parsed.id !== id || parsed.token !== '' || contentType(parsed.path) !== 'text/html' ||
       await readPackaged(this.folder(id), parsed.path, MAX_SCRIPT_BYTES) === undefined) {
-      throw new Error('The offscreen document cannot be opened');
+      throw new Error('The extension page cannot be opened');
     }
-    return this.hosted(id, 'offscreen', address,
+    // 没有后台在运行过的扩展，握手内容还没有读
+    if (!this.startTexts.has(id) && this.tabs.startText(id) === undefined) {
+      const manifest = await readManifestText(this.folder(id));
+      if (manifest === undefined) {
+        throw new Error('Unreadable manifest');
+      }
+      await this.prepareStart(id, this.folder(id), manifest);
+    }
+    return this.hosted(id, kind, address,
       '<!DOCTYPE html><script src="' + extensionUrl(id, SHIM_FILE) + '"></script>', new Map());
   }
 
@@ -466,7 +536,8 @@ export class ExtensionRuntime implements ExtensionWatcher {
     const webId = kind + ':' + random();
     this.sessions.addWeb(webId, -1, false);
     this.sessions.navigated(webId, address, true);
-    files.set(SHIM_FILE, buildPageShim(this.rawFile('shim.js'), this.rawFile('network.js'), this.sessions.grant(webId, id), kind));
+    files.set(SHIM_FILE, buildPageShim(this.rawFile('shim.js'), this.rawFile('network.js'), this.sessions.grant(webId, id),
+      kind === 'options' ? '' : kind));
     const page: HostedPage = {
       webId: webId, id: id, kind: kind, address: address, preface: preface, files: files
     };

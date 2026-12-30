@@ -15,7 +15,8 @@ export interface LifecyclePlan {
   stop: string[]
 }
 
-export type PageKind = 'background' | 'offscreen'
+// options 是扩展的设置页，由 SettingsPage.ets 管理，不归 PageHost
+export type PageKind = 'background' | 'offscreen' | 'options'
 
 export interface HostedPage {
   webId: string

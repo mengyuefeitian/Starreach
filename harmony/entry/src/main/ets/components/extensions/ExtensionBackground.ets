@@ -9,7 +9,7 @@ import { BrowserTab } from '../../model/BrowserData';
 
 const START_DELAY_MS = 600;
 const REFUSALS: Record<OpenRefusal, string> = {
-  'own': '暂不支持打开扩展的设置等页面',
+  'own': '暂不支持打开扩展自己的页面，设置请在扩展详情里打开',
   'full': '标签页已满，扩展的网页没有打开',
   'often': '扩展打开的网页太多，已停止打开'
 };

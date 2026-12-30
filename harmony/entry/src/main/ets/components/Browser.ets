@@ -164,6 +164,7 @@ export struct Browser {
   @State private screen: string = 'home';
   // 扩展中心的详情页打开时为真，返回键先关它
   @State private extensionDetailOpen: boolean = false;
+  @State private extensionSettingsOpen: boolean = false;
   @State private passwordMode: string = 'local';
   // 网页里正聚焦的可填充输入框
   @State private passwordField: FieldAnchor | undefined = undefined;
@@ -2511,6 +2512,8 @@ export struct Browser {
       } else {
         this.panel = '';
       }
+    } else if (this.screen === 'extensions' && this.extensionSettingsOpen) {
+      this.extensionSettingsOpen = false;
     } else if (this.screen === 'extensions' && this.extensionDetailOpen) {
       this.extensionDetailOpen = false;
     } else if (this.screen === 'bookmarks' && this.folder) {
@@ -3692,7 +3695,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.139',
+              detail: '1.11.140',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3956,7 +3959,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.139',
+              detail: '1.11.140',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4939,7 +4942,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.139')
+            Text('版本 1.11.140')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5046,7 +5049,7 @@ export struct Browser {
         if (BuildProfile.DEBUG) {
           ExtensionCenter({
             palette: this.palette(), dark: this.palette() === dark, onToast: text => this.toast(text),
-            detailOpen: $extensionDetailOpen
+            detailOpen: $extensionDetailOpen, settingsOpen: $extensionSettingsOpen
           }).width('100%').layoutWeight(1);
         } else {
           this.empty('extension', '扩展暂不可用', '当前版本未接入浏览器扩展');
@@ -6092,7 +6095,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.139',
+          detail: '1.11.140',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

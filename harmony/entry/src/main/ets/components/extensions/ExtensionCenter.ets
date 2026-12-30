@@ -1,7 +1,8 @@
 import { common } from '@kit.AbilityKit';
 import { fileUri } from '@kit.CoreFileKit';
 import { incognitoLines, riskLines } from '../../model/extensions/Manifest';
-import { ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
+import { canRun, ExtensionSwitch, InstalledExtension, needsConsent } from '../../model/extensions/Registry';
+import { extensionRuntime } from '../../model/extensions/ExtensionRuntimePlatform';
 import { SharedExtensions, sharedExtensions } from '../../model/extensions/SharedQueuePlatform';
 import { catalog, CatalogEntry, storeIdFromAddress } from '../../model/extensions/StoreSource';
 import { cardFromInstalled, cardFromStore, ExtensionCard } from '../../model/extensions/ExtensionCard';
@@ -10,6 +11,7 @@ import { loadCatalog, loadDetail } from '../../model/extensions/StoreCatalogPlat
 import { Palette } from '../../model/Theme';
 import { VaultRow } from '../VaultRow';
 import { ExtensionDetail } from './ExtensionDetail';
+import { ExtensionSettings } from './ExtensionSettings';
 import { InstallPrompt } from './InstallPrompt';
 
 /** 扩展中心：已安装的扩展、推荐列表和商店链接安装。 */
@@ -20,6 +22,10 @@ export struct ExtensionCenter {
   onToast: (text: string) => void = () => {};
   // 详情页打开时为真，由 Browser 的返回键先关详情
   @Link detailOpen: boolean;
+  // 扩展的设置页打开时为真，返回键先关它
+  @Link settingsOpen: boolean;
+  // 详情里的扩展可以打开的设置页地址，没有时为空
+  @State private settingsAddress: string = '';
   @StorageProp('navigationBarHeight') private navBarPx: number = 0;
   @State private installed: InstalledExtension[] = [];
   @State private unreadable: boolean = false;
@@ -39,6 +45,7 @@ export struct ExtensionCenter {
   aboutToAppear(): void {
     // 从别的页面回来时清掉详情状态，返回键只在这里之后才起作用
     this.detailOpen = false;
+    this.settingsOpen = false;
     const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
     if (!context) {
       this.unreadable = true;
@@ -65,6 +72,17 @@ export struct ExtensionCenter {
     if (this.detailId !== '' && this.detailCard() === undefined) {
       this.closeDetail();
     }
+    this.readSettings();
+  }
+
+  private readSettings(): void {
+    const item = this.installedItem(this.detailId);
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext | undefined;
+    this.settingsAddress = context && item !== undefined && canRun(item) ?
+      extensionRuntime(context).settingsAddress(item.id) : '';
+    if (this.settingsAddress === '') {
+      this.settingsOpen = false;
+    }
   }
 
   private openDetail(id: string): void {
@@ -72,6 +90,7 @@ export struct ExtensionCenter {
     this.detailBusy = this.isBusy(id);
     this.detailOpen = true;
     this.storeDetail = undefined;
+    this.readSettings();
     if (this.installedItem(id) === undefined) {
       void loadDetail(id).then((detail: StoreItem | undefined) => {
         if (detail !== undefined && this.detailId === id) {
@@ -91,6 +110,7 @@ export struct ExtensionCenter {
   private closeDetail(): void {
     this.detailId = '';
     this.detailOpen = false;
+    this.settingsOpen = false;
     this.storeDetail = undefined;
   }
 
@@ -305,13 +325,20 @@ export struct ExtensionCenter {
 
   @Builder
   private pageBody() {
-    if (this.detailOpen && this.detailCard() !== undefined) {
+    if (this.detailOpen && this.settingsOpen && this.settingsAddress !== '') {
+      ExtensionSettings({
+        palette: this.palette, dark: this.dark, extensionId: this.detailId,
+        name: this.installedItem(this.detailId)?.info.name ?? '', address: this.settingsAddress,
+        onClose: () => { this.settingsOpen = false; }, onToast: (text: string) => this.onToast(text)
+      }).width('100%').height('100%');
+    } else if (this.detailOpen && this.detailCard() !== undefined) {
       ExtensionDetail({
         palette: this.palette, dark: this.dark, card: this.detailCard() as ExtensionCard,
         installed: this.installedItem(this.detailId), busy: this.detailBusy, onClose: () => this.closeDetail(),
         onInstall: () => this.start(this.detailId),
         onToggle: (value: boolean) => this.setSwitch(this.detailId, 'enabled', value),
-        onRemove: () => this.confirmDetailRemove()
+        onRemove: () => this.confirmDetailRemove(), hasSettings: this.settingsAddress !== '',
+        onSettings: () => { this.settingsOpen = true; }
       }).width('100%').height('100%');
     } else {
       Column() {
