@@ -21,12 +21,15 @@ const TIMEOUT_MS = 28000
 const pages = new Map()
 // 正在处理点击的标签页
 const opening = new Set()
+// 标签页编号 → 叫醒因为切走而停下的跟进
+const parked = new Map()
 
 const report = (tabId, state) => {
   chrome.action.setTitle({ tabId, title: state }).catch(() => {})
 }
 
-const send = (tabId, message) => chrome.tabs.sendMessage(tabId, message, { frameId: 0 })
+// 只发给点菜单时的那个网页文档，换了页就收不到
+const send = (tabId, documentId, message) => chrome.tabs.sendMessage(tabId, message, { frameId: 0, documentId })
 
 const isCurrent = page => pages.get(page.tabId) === page && !page.gone
 
@@ -35,7 +38,7 @@ const isActive = async page => (await chrome.tabs.get(page.tabId)).active === tr
 // 发给这个网页的内容脚本。网页换了或关了就记下 gone
 const ask = async (page, message) => {
   try {
-    const reply = await send(page.tabId, { ...message, token: page.token })
+    const reply = await send(page.tabId, page.documentId, { ...message, token: page.token })
     if (reply && reply.token === page.token) return reply
   } catch {}
   page.gone = true
@@ -140,6 +143,22 @@ const translatePage = async page => {
   return pass.truncated ? 'truncated' : 'done'
 }
 
+const wake = tabId => {
+  const resume = parked.get(tabId)
+  parked.delete(tabId)
+  if (resume) resume()
+}
+
+// 切走的标签页停在这里，不向网页发任何消息，切回来（或关闭）时继续
+const untilShown = async page => {
+  while (isCurrent(page)) {
+    // 先登记再查询，中间切回来的事件不会漏掉
+    const resumed = new Promise(resolve => parked.set(page.tabId, resolve))
+    if (await isActive(page)) return
+    await resumed
+  }
+}
+
 // 页面显示译文期间，网页新增或改动的英文继续翻译；每轮前先等待，仅在页面有变化时收集。
 // 切到了别的标签时暂停：不收集也不发请求，回来后补上没送完的部分
 const followPage = async page => {
@@ -147,6 +166,8 @@ const followPage = async page => {
   let retry = false
   const canSend = async () => isCurrent(page) && await isActive(page)
   while (true) {
+    await untilShown(page)
+    if (!isCurrent(page)) return
     const asked = Date.now()
     const { dirty } = await ask(page, { type: 'wait' })
     // 马上就回来的是网页冒充的回复，自己再等一次，免得空转
@@ -177,7 +198,7 @@ const followPage = async page => {
 const abandon = async page => {
   if (pages.get(page.tabId) !== page) return
   pages.delete(page.tabId)
-  const hello = await send(page.tabId, { type: 'hello' }).catch(() => undefined)
+  const hello = await send(page.tabId, page.documentId, { type: 'hello' }).catch(() => undefined)
   if (hello?.token === page.token && !pages.has(page.tabId)) report(page.tabId, 'error')
 }
 
@@ -206,11 +227,11 @@ const run = async page => {
 }
 
 // 菜单点击：没有译文时翻译，有译文时显示原文
-const clicked = async tabId => {
+const clicked = async (tabId, documentId) => {
   const known = pages.get(tabId)
   let hello
   try {
-    hello = await send(tabId, { type: 'hello' })
+    hello = await send(tabId, documentId, { type: 'hello' })
   } catch {}
   if (!hello || typeof hello.token !== 'string') {
     // 启用扩展之前打开的网页里没有内容脚本
@@ -225,11 +246,11 @@ const clicked = async tabId => {
   }
   if (hello.shown === true || (same && known.shown)) {
     pages.delete(tabId)
-    await send(tabId, { type: 'restore', token: hello.token })
+    await send(tabId, documentId, { type: 'restore', token: hello.token })
     report(tabId, 'restored')
     return
   }
-  const page = { tabId, token: hello.token, running: true, shown: false, gone: false, sent: 0 }
+  const page = { tabId, documentId, token: hello.token, running: true, shown: false, gone: false, sent: 0 }
   pages.set(tabId, page)
   run(page)
 }
@@ -238,10 +259,16 @@ chrome.action.onClicked.addListener(async tab => {
   if (opening.has(tab.id)) return
   opening.add(tab.id)
   try {
-    await clicked(tab.id)
+    await clicked(tab.id, tab.documentId)
   } catch {
     report(tab.id, 'error')
   } finally {
     opening.delete(tab.id)
   }
+})
+
+chrome.tabs.onActivated.addListener(info => wake(info.tabId))
+chrome.tabs.onRemoved.addListener(tabId => {
+  pages.delete(tabId)
+  wake(tabId)
 })

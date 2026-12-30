@@ -41,6 +41,11 @@ const MAX_SCRIPT_BYTES = 32 * 1024 * 1024;
 const ON_ALARM = 'alarms.onAlarm';
 const ON_CLICKED = 'action.onClicked';
 
+// action.onClicked 的标签页，另带点击时的主框架文档
+interface ClickedTab extends TabInfo {
+  documentId: string;
+}
+
 interface TitleReport {
   tabId?: number;
   title?: string;
@@ -389,23 +394,39 @@ export class ExtensionRuntime implements ExtensionWatcher {
       item.id === BUILTIN_TRANSLATOR_ID && (!incognito || item.incognito));
   }
 
-  // 菜单点击交给自带的翻译扩展。后台没有起来时返回 false
-  async clickTranslator(tabId: number, incognito: boolean): Promise<boolean> {
+  // 菜单点击交给自带的翻译扩展。isCurrent：点菜单时的网页是否还在。后台没有起来时返回 false
+  async clickTranslator(tabId: number, incognito: boolean, isCurrent: () => boolean): Promise<boolean> {
     if (!this.translates(incognito)) {
       return false;
     }
+    // 点击时就记下是哪个文档：之后换了页，扩展的消息到不了新网页
+    const documents = this.router.documentsIn(BUILTIN_TRANSLATOR_ID, tabId);
     try {
       await this.wake(BUILTIN_TRANSLATOR_ID);
     } catch (error) {
       logFailure('starting the translator', error as Error);
       return false;
     }
-    if (!this.router.isHeard(BUILTIN_TRANSLATOR_ID, ON_CLICKED)) {
+    if (!isCurrent()) {
+      return true;
+    }
+    // 启用扩展之前打开的网页里没有内容脚本
+    if (documents.length === 0) {
+      this.onTranslation(tabId, 'unready');
+      return true;
+    }
+    // 正在换页：新旧网页的脚本都在，分不清点的是哪一个
+    if (documents.length > 1) {
+      this.onTranslation(tabId, 'loading');
+      return true;
+    }
+    if (!this.translates(incognito) || !this.router.isHeard(BUILTIN_TRANSLATOR_ID, ON_CLICKED)) {
       return false;
     }
-    const tab: TabInfo = { id: tabId };
-    this.router.emit(BUILTIN_TRANSLATOR_ID, ON_CLICKED, JSON.stringify([this.tabs.tab(BUILTIN_TRANSLATOR_ID, tabId) ?? tab]),
-      false);
+    const tab: TabInfo = this.tabs.tab(BUILTIN_TRANSLATOR_ID, tabId) ?? { id: tabId };
+    const clicked: ClickedTab = { id: tabId, index: tab.index, windowId: tab.windowId, active: tab.active,
+      incognito: tab.incognito, status: tab.status, url: tab.url, title: tab.title, documentId: documents[0] };
+    this.router.emit(BUILTIN_TRANSLATOR_ID, ON_CLICKED, JSON.stringify([clicked]), false);
     return true;
   }
 

@@ -302,7 +302,10 @@ export struct Browser {
       // 等首屏出来再恢复上次中断的扩展安装；在此之前点安装会先触发它
       setTimeout(() => { void sharedExtensions(context as common.UIAbilityContext).recovered(); }, 500);
       this.extensionRuntime = extensionRuntime(context as common.UIAbilityContext);
-      this.extensionRuntime.onRunnable = (): void => this.keeper.soon();
+      this.extensionRuntime.onRunnable = (): void => {
+        this.keeper.soon();
+        this.releaseTranslations();
+      };
       this.extensionRuntime.onTranslation = (tabId: number, state: string): void => this.showTranslation(tabId, state);
     }
     try {
@@ -3700,7 +3703,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.145',
+              detail: '1.11.146',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3964,7 +3967,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.145',
+              detail: '1.11.146',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4947,7 +4950,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.145')
+            Text('版本 1.11.146')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5617,9 +5620,32 @@ export struct Browser {
   }
 
   private async clickTranslator(tab: BrowserTab, page: string): Promise<void> {
+    const controller = tab.controller;
+    const isCurrent = (): boolean => this.tabs.some(item => item.id === tab.id) && tab.attached &&
+      tab.controller === controller && this.pageKey(tab) === page;
     this.translatorPages.set(tab.id, page);
-    if (await this.extensionRuntime?.clickTranslator(tab.id, tab.privateMode) !== true) {
+    if (!this.translatedPages.includes(page)) {
+      this.toast('正在翻译…');
+    }
+    if (await this.extensionRuntime?.clickTranslator(tab.id, tab.privateMode, isCurrent) !== true && isCurrent()) {
       this.toast('翻译失败，请稍后重试');
+    }
+  }
+
+  // 扩展停用后改不回网页里的译文，告诉用户刷新
+  private releaseTranslations(): void {
+    let left = false;
+    this.translatorPages.forEach((page: string, tabId: number) => {
+      const tab = this.tabs.find(item => item.id === tabId);
+      if (!tab || this.pageKey(tab) !== page || this.extensionRuntime?.translates(tab.privateMode) === true) {
+        return;
+      }
+      this.translatorPages.delete(tabId);
+      this.translatedPages = this.translatedPages.filter(item => item !== page);
+      left = true;
+    });
+    if (left) {
+      this.toast('刷新网页可恢复原文');
     }
   }
 
@@ -5634,6 +5660,10 @@ export struct Browser {
     if (report.translated !== undefined) {
       this.translatedPages = this.translatedPages.filter(item => item !== page)
         .concat(report.translated ? [page] : []);
+    }
+    // 网页上没有译文了，停用扩展时不用提示它
+    if (state !== 'translating' && state !== 'busy' && !this.translatedPages.includes(page)) {
+      this.translatorPages.delete(tabId);
     }
     if (report.message) {
       this.toast(report.message);
@@ -6137,7 +6167,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.145',
+          detail: '1.11.146',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

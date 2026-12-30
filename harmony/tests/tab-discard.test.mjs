@@ -1139,7 +1139,7 @@ test('the limit works only with an extension that is on, in debug builds', () =>
   assert.match(browser, /isOn: \(\): boolean => this\.extensionRuntime\?\.isOn\(\) === true/)
   assert.equal(browser.match(/this\.extensionRuntime = /g).length, 1)
   assert.match(browser, /if \(BuildProfile\.DEBUG\) \{[^}]*\{[^}]*\}[^}]*this\.extensionRuntime = extensionRuntime\(/)
-  assert.match(browser, /this\.extensionRuntime\.onRunnable = \(\): void => this\.keeper\.soon\(\);/)
+  assert.match(browser, /this\.extensionRuntime\.onRunnable = \(\): void => \{\s*this\.keeper\.soon\(\);/)
   const pane = flat('components/WebPane.ets')
   // 正式版没有扩展，也就没有监听
   assert.match(pane, /if \(BuildProfile\.DEBUG\) \{[^}]*extensionRuntime\(context\)\.openTab\([^{]*\{ this\.showScripts\(scripts, isWatched\); \}/)

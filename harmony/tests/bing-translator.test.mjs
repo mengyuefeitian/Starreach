@@ -22,6 +22,7 @@ const offline = async () => { throw new Error('offline') }
 const words = count => Array.from({ length: count }, (_, i) => ['Word number ' + i])
 
 // 一个网页文档和它里面的内容脚本。只实现用到的那部分 DOM
+let documents = 0
 function documentOf(entries, timers) {
   const observers = []
   const listeners = []
@@ -49,6 +50,7 @@ function documentOf(entries, timers) {
   runInContext(bundled('content.js'), context)
   const touch = () => observers.forEach(observer => { if (!observer.disconnected) observer.callback([]) })
   return {
+    id: 'doc' + ++documents,
     nodes, observers, listeners,
     texts: () => nodes.map(node => node.nodeValue),
     add(text, options) { nodes.push(makeNode([text, options])); touch() },
@@ -62,11 +64,13 @@ async function harness(entries, translate = tag) {
   h.page = documentOf(entries, timers)
   let clicked
   const forged = []
+  const activated = []
+  const removed = []
   const send = (tabId, message, options) => {
     assert.equal(tabId, 7)
-    assert.deepEqual(clone(options), { frameId: 0 })
+    assert.equal(options.frameId, 0)
     h.messages.push(clone(message))
-    const at = h.page
+    const at = h.page?.id === options.documentId ? h.page : undefined
     return new Promise((resolve, reject) => {
       // 网页没换，但这一条消息没有回来
       if (h.drop === message.type) {
@@ -91,6 +95,8 @@ async function harness(entries, translate = tag) {
       },
       runtime: { onMessage: { addListener: listener => forged.push(listener) } },
       tabs: {
+        onActivated: { addListener: listener => activated.push(listener) },
+        onRemoved: { addListener: listener => removed.push(listener) },
         sendMessage: send,
         get: async tabId => {
           if (h.closed) throw new Error('No tab with id: ' + tabId)
@@ -112,7 +118,12 @@ async function harness(entries, translate = tag) {
   runInContext(bundled('background.js'), context)
   h.forged = forged
   h.pending = () => timers.length
-  h.click = async () => { clicked({ id: 7 }); await settle() }
+  h.click = async (documentId = h.page.id) => { clicked({ id: 7, documentId }); await settle() }
+  // 切走和切回这个标签页
+  h.leave = () => { h.active = false }
+  h.activated = async info => { activated.forEach(listener => listener(info)); await settle() }
+  h.return = async () => { h.active = true; await h.activated({ tabId: 7 }) }
+  h.close = async () => { h.closed = true; removed.forEach(listener => listener(7)); await settle() }
   // 过一个跟进周期
   h.tick = async (count = 1) => {
     for (let i = 0; i < count; i++) {
@@ -410,12 +421,12 @@ test('the total character budget for a page is never exceeded and stops the loop
 test('switching away pauses following, and content added meanwhile is translated on return', async () => {
   const h = await harness([['Alpha one']])
   await h.click()
-  h.active = false
+  h.leave()
   h.page.add('Late words')
   await h.tick(3)
   assert.equal(h.requests.length, 1)
 
-  h.active = true
+  await h.return()
   await h.tick()
   assert.equal(h.page.nodes[1].nodeValue, '译:Late words')
 })
@@ -424,7 +435,7 @@ test('a pass interrupted by switching away sends nothing more and resumes the re
   const h = await harness([['Alpha one']])
   await h.click()
   for (let i = 0; i < 1000; i++) h.page.add('Word number ' + i)
-  h.translate = async texts => { h.active = false; return tag(texts) }
+  h.translate = async texts => { h.leave(); return tag(texts) }
   await h.tick(4)
   // 只有已经发出的那一轮
   assert.ok(h.requests.length >= 2 && h.requests.length <= 4, String(h.requests.length))
@@ -433,7 +444,7 @@ test('a pass interrupted by switching away sends nothing more and resumes the re
   await h.tick(3)
   assert.equal(h.requests.length, before)
   h.translate = tag
-  h.active = true
+  await h.return()
   await h.tick(3)
   assert.ok(h.page.nodes.slice(1).every(node => node.nodeValue.startsWith('译:Word number ')))
 })
@@ -441,7 +452,7 @@ test('a pass interrupted by switching away sends nothing more and resumes the re
 test('closing the tab ends the follow loop', async () => {
   const h = await harness([['Alpha one']])
   await h.click()
-  h.closed = true
+  await h.close()
   await h.tick(3)
 
   assert.equal(h.pending(), 0)
@@ -527,9 +538,12 @@ test('only consent turns the bundled translator on, in one write', async () => {
   assert.equal(queue.consent(ID), true)
   assert.equal(state.writes, 1)
   assert.deepEqual([state.list[0].enabled, state.list[0].riskAccepted, state.list[0].incognito], [true, true, false])
-  // 同意过之后可以直接停用和再启用
+  // 停用可以直接做，再启用还要重新看告知
   assert.equal(queue.setSwitch(ID, 'enabled', false), true)
-  assert.equal(queue.setSwitch(ID, 'enabled', true), true)
+  assert.equal(queue.setSwitch(ID, 'enabled', true), false)
+  assert.equal(state.list[0].enabled, false)
+  assert.equal(queue.consent(ID), true)
+  assert.equal(state.list[0].enabled, true)
 })
 
 test('the bundled translator cannot be removed, updated or installed from the store', async () => {
@@ -586,6 +600,8 @@ test('enabling shows exactly the upload notice, and the bundled one has no delet
   assert.equal(BUILTIN_TRANSLATOR_NOTICE, NOTICE)
   assert.match(center, /message: BUILTIN_TRANSLATOR_NOTICE/)
   assert.match(center, /queue\.consent\(id\)/)
+  // 每次启用都要看，不因为以前同意过而跳过
+  assert.match(center, /if \(id === BUILTIN_TRANSLATOR_ID && key === 'enabled' && value\) \{/)
   assert.match(center, /if \(item\.id !== BUILTIN_TRANSLATOR_ID\) \{\s*Row\(\{ space: 10 \}\) \{\s*Button\(this\.isBusy/)
   assert.match(detail, /if \(!this\.card\.builtin\) \{\s*Button\('删除'\)/)
 })
@@ -597,7 +613,7 @@ test('each reported state has its own message and label', async () => {
     truncated: ['页面内容过长，部分内容未翻译', true], partial: ['部分内容翻译失败', true],
     failed: ['翻译失败，请稍后重试', undefined], empty: ['没有可翻译的英文内容', undefined],
     toolong: ['页面内容过长，无法翻译', undefined], restored: ['', false], unready: ['请刷新网页后再翻译', false],
-    error: ['无法翻译此网页', undefined]
+    error: ['无法翻译此网页', undefined], loading: ['网页正在加载，请稍后再试', undefined]
   }
   for (const [state, [message, translated]] of Object.entries(table)) {
     assert.deepEqual(translationReport(state), { message, translated }, state)
@@ -657,4 +673,128 @@ test('a lost message or a failing page script does not leave the tab busy', asyn
   h.page.nodes[0].parentElement = parent
   await h.click()
   assert.equal(h.state(), 'done')
+})
+
+test('a navigation between the click and the first message sends nothing from the new page', async () => {
+  const h = await harness([['Alpha one']])
+  const clickedPage = h.page.id
+  h.navigate([['Private words']])
+  await h.click(clickedPage)
+
+  assert.equal(h.requests.length, 0)
+  assert.deepEqual(h.page.texts(), ['Private words'])
+})
+
+test('a translated tab in the background gets no messages until it is shown again', async () => {
+  const h = await harness([['Alpha one']])
+  await h.click()
+  h.leave()
+  await h.tick()
+  const before = h.messages.length
+  h.page.add('Late words')
+  await h.tick(5)
+  assert.equal(h.messages.length, before)
+  assert.equal(h.pending(), 0)
+
+  await h.return()
+  await h.tick()
+  assert.equal(h.page.nodes[1].nodeValue, '译:Late words')
+})
+
+// Browser.ets 里与扩展翻译有关的方法，取出来单独运行
+async function browser() {
+  const source = read('ets/components/Browser.ets')
+  const methods = source.slice(source.indexOf('  private translationOffered('),
+    source.indexOf('  private async toggleTranslation('))
+  const pageKey = source.match(/  private pageKey\(tab: BrowserTab\)[^]*?\n  }\n/)[0]
+  const { translationReport } = await load('Builtin')
+  const code = stripTypeScriptTypes(`class Shell {\n${pageKey}${methods}}`)
+  const Shell = new Function('BuildProfile', 'translationReport', code + '\nreturn Shell')({ DEBUG: true }, translationReport)
+  const shell = new Shell()
+  const tab = { id: 1, navigationVersion: 1, attached: true, controller: {}, privateMode: false }
+  const toasts = []
+  const runtime = { runs: true, clicks: [], translates: () => runtime.runs,
+    clickTranslator: async (...args) => { runtime.clicks.push(args); return true } }
+  Object.assign(shell, { tabs: [tab], translatedPages: [], translatorPages: new Map(), extensionRuntime: runtime,
+    selected: () => tab, toast: text => toasts.push(text) })
+  return { shell, tab, toasts, runtime }
+}
+
+test('the menu says it is translating at once, and the click is tied to the clicked page', async () => {
+  const { shell, tab, toasts, runtime } = await browser()
+  const clicking = shell.clickTranslator(tab, '1:1')
+  assert.deepEqual(toasts, ['正在翻译…'])
+  await clicking
+  const [, , isCurrent] = runtime.clicks[0]
+  assert.equal(isCurrent(), true)
+  tab.navigationVersion = 2
+  assert.equal(isCurrent(), false)
+
+  // 显示原文时不提示正在翻译
+  shell.translatedPages = ['1:2']
+  toasts.length = 0
+  await shell.clickTranslator(tab, '1:2')
+  assert.deepEqual(toasts, [])
+})
+
+test('switching the translator off tells translated pages how to get the original back', async () => {
+  const { shell, tab, toasts, runtime } = await browser()
+  await shell.clickTranslator(tab, '1:1')
+  shell.showTranslation(1, 'done')
+  toasts.length = 0
+  shell.releaseTranslations()
+  assert.deepEqual(toasts, [])
+
+  runtime.runs = false
+  shell.releaseTranslations()
+  shell.releaseTranslations()
+  assert.deepEqual(toasts, ['刷新网页可恢复原文'])
+  assert.deepEqual(shell.translatedPages, [])
+
+  // 已经显示原文、没翻成或换了页的不提示
+  for (const state of ['restored', 'empty', 'failed']) {
+    runtime.runs = true
+    await shell.clickTranslator(tab, '1:1')
+    shell.showTranslation(1, state)
+    toasts.length = 0
+    runtime.runs = false
+    shell.releaseTranslations()
+    assert.deepEqual(toasts, [], state)
+  }
+  runtime.runs = true
+  await shell.clickTranslator(tab, '1:1')
+  shell.showTranslation(1, 'done')
+  tab.navigationVersion = 2
+  runtime.runs = false
+  toasts.length = 0
+  shell.releaseTranslations()
+  assert.deepEqual(toasts, [])
+  assert.match(read('ets/components/Browser.ets'),
+    /onRunnable = \(\): void => \{\s*this\.keeper\.soon\(\);\s*this\.releaseTranslations\(\);/)
+})
+
+test('following resumes after a visit to an incognito tab the extension cannot see', async () => {
+  const { visibleTabs, tabEvents } = await load('TabEvents')
+  const h = await harness([['Alpha one']])
+  await h.click()
+  // 与应用相同：每次标签变化都和上一次比较
+  const access = { incognito: false, everything: false, hosts: [] }
+  const states = active => [{ id: 7, incognito: false }, { id: 8, incognito: true }]
+    .map(tab => ({ ...tab, active: tab.id === active, loading: false, url: '', title: '' }))
+  let known = states(7)
+  const select = async id => {
+    const next = states(id)
+    const events = tabEvents(visibleTabs(known, access, () => false), visibleTabs(next, access, () => false))
+    known = next
+    h.active = id === 7
+    for (const event of events) if (event.name === 'tabs.onActivated') await h.activated(JSON.parse(event.data)[0])
+  }
+
+  await select(8)
+  h.page.add('Late words')
+  await h.tick(3)
+  assert.equal(h.requests.length, 1)
+  await select(7)
+  await h.tick()
+  assert.equal(h.page.nodes[1].nodeValue, '译:Late words')
 })

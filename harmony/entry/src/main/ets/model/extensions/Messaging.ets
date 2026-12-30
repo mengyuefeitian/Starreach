@@ -319,6 +319,18 @@ export class Router {
     }
   }
 
+  // 扩展在这个标签页主框架里的内容脚本所在的文档。换页时新旧会话可能同时在，会有不止一个
+  documentsIn(id: string, tabId: number): string[] {
+    const found: string[] = []
+    this.endpoints.forEach((item: Endpoint): void => {
+      const session = item.session
+      if (session.extensionId === id && session.tabId === tabId && session.frameId === 0 && session.caller === 'page') {
+        found.push(session.documentId)
+      }
+    })
+    return found
+  }
+
   // 扩展自己的页面里有没有订阅以 prefix 开头的事件
   isHeard(id: string, prefix: string): boolean {
     return Array.from(this.endpoints.values()).some((item: Endpoint): boolean => item.session.extensionId === id &&

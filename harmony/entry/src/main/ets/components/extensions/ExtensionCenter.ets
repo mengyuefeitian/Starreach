@@ -177,8 +177,8 @@ export struct ExtensionCenter {
   }
 
   private setSwitch(id: string, key: ExtensionSwitch, value: boolean): void {
-    if (id === BUILTIN_TRANSLATOR_ID && key === 'enabled' && value && this.installedItem(id)?.riskAccepted !== true) {
-      // 先把开关拨回关闭，同意后才打开
+    if (id === BUILTIN_TRANSLATOR_ID && key === 'enabled' && value) {
+      // 每次启用都告知上传。先把开关拨回关闭，同意后才打开
       this.refresh();
       this.confirmUpload(id);
       return;

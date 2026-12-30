@@ -1677,10 +1677,16 @@ test('the translator content script answers the background through the real inje
     var NodeFilter = { SHOW_TEXT: 4 }
     var MutationObserver = class { observe() {} disconnect() {} }`
   const js = readFileSync(new URL('resources/rawfile/extension/translator/content.js', main), 'utf8')
-  const content = native.content('t1', { id, js, before: dom })
+  const content = native.content('t1', { id, js: 'out.chrome = chrome;\n' + js, before: dom })
   await settle()
-  const ask = async message => plain(await background.tabs.sendMessage(7, message, { frameId: 0 }))
-
+  // 与 background.js 相同：按点击时的文档发送
+  let documentId
+  const ask = async message => plain(await background.tabs.sendMessage(7, message, { frameId: 0, documentId }))
+  background.runtime.onMessage.addListener((message, sender) => { documentId = sender.documentId })
+  content.chrome.runtime.sendMessage('which document')
+  await settle()
+  assert.equal(typeof documentId, 'string')
+  await assert.rejects(background.tabs.sendMessage(7, { type: 'hello' }, { frameId: 0, documentId: 'another' }))
   const { token, shown } = await ask({ type: 'hello' })
   assert.equal(shown, false)
   assert.deepEqual(await ask({ type: 'collect', token, max: 100 }), { token, truncated: false, texts: [[0, 'Hello there']] })

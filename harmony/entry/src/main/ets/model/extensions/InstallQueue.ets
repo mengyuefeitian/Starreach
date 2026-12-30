@@ -219,8 +219,8 @@ export class InstallQueue {
       item.riskAccepted) === value) {
       return true
     }
-    // 自带扩展第一次启用只能走 consent
-    if (item !== undefined && this.isBuiltin(id) && !item.riskAccepted && (key === 'riskAccepted' || (key === 'enabled' && value))) {
+    // 自带扩展每次启用都只能走 consent
+    if (item !== undefined && this.isBuiltin(id) && ((key === 'riskAccepted' && !item.riskAccepted) || (key === 'enabled' && value))) {
       return false
     }
     if (item === undefined || !this.work.write(this.work.withSwitch(list, id, key, value))) {

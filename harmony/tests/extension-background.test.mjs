@@ -2116,3 +2116,45 @@ test('the menu reaches the bundled translator only while it is on, and only it c
   assert.deepEqual(reports, [[7, 'done']])
   runtime.end(shown.show)
 })
+
+test('a click stays with the page it was made on while the translator starts', async () => {
+  const ID = 'bingbingbingbingbingbingbingbing'
+  const made = await app([{ ...item(ID), riskAccepted: true }], packaged(ID))
+  const { runtime, view } = made
+  await runtime.begin(view().show)
+  await calm()
+  let ready = () => {}
+  runtime.host.wake = async () => {}
+  runtime.router.isHeard = () => true
+  const emitted = [], reports = []
+  runtime.router.emit = (id, event, data) => emitted.push(JSON.parse(data).map(tab => [tab.id, tab.documentId]))
+  runtime.onTranslation = (tabId, state) => reports.push([tabId, state])
+  const open = documentId => runtime.router.join({ token: documentId, extensionId: ID, caller: 'page', tabId: 7,
+    frameId: 0, documentId, webId: 'w' }, () => true)
+  open('d1')
+
+  assert.equal(await runtime.clickTranslator(7, false, () => true), true)
+  assert.deepEqual(emitted, [[[7, 'd1']]])
+
+  // 后台还在启动时换了页：什么也不交给扩展
+  runtime.host.wake = () => new Promise(resolve => { ready = resolve })
+  let current = true
+  const waiting = runtime.clickTranslator(7, false, () => current)
+  current = false
+  await calm()
+  ready()
+  assert.equal(await waiting, true)
+  assert.equal(emitted.length, 1)
+
+  // 点击时网页里还没有内容脚本
+  runtime.host.wake = async () => {}
+  assert.equal(await runtime.clickTranslator(8, false, () => true), true)
+  assert.deepEqual(reports, [[8, 'unready']])
+  assert.equal(emitted.length, 1)
+
+  // 下一页的内容脚本已经接入，导航版本还没有变：分不清点的是哪个网页，什么也不发
+  open('d2')
+  assert.equal(await runtime.clickTranslator(7, false, () => true), true)
+  assert.deepEqual(reports.at(-1), [7, 'loading'])
+  assert.equal(emitted.length, 1)
+})

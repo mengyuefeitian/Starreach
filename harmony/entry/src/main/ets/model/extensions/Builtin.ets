@@ -38,6 +38,8 @@ export function translationReport(state: Object | undefined): TranslationReport 
       return reportOf('', false)
     case 'unready':
       return reportOf('请刷新网页后再翻译', false)
+    case 'loading':
+      return reportOf('网页正在加载，请稍后再试')
     case 'error':
       return reportOf('无法翻译此网页')
     default:
