@@ -141,7 +141,7 @@ test('a failed page keeps the items already read and still saves them', async ()
   assert.equal(JSON.parse(written).length, 1)
 })
 
-test('offline, the cache is used; without a cache the built-in twelve are used', async () => {
+test('offline, the cache is used; without a cache the built-in eleven are used', async () => {
   const { catalogFrom, fallbackItems } = await load('StoreCatalog')
   const offline = { fetchPage: async () => undefined, writeCache: () => { throw new Error('must not write') } }
   const cached = await catalogFrom({ ...offline, readCache: () => JSON.stringify([{ id: ID, name: 'Cached', developer: '', version: '', summary: '', description: '', iconUri: '' }]) })
@@ -151,8 +151,8 @@ test('offline, the cache is used; without a cache the built-in twelve are used',
     assert.deepEqual(fallback, fallbackItems().map(item => ({ ...item, name: item.name + SUFFIX })))
   }
   const built = fallbackItems()
-  assert.equal(built.length, 12)
-  assert.equal(new Set(built.map(item => item.id)).size, 12)
+  assert.equal(built.length, 11)
+  assert.equal(new Set(built.map(item => item.id)).size, 11)
   assert.ok(built.every(item => /^[a-p]{32}$/.test(item.id) && item.name !== ''))
   assert.ok(built.some(item => item.id === ID && item.name.startsWith('沉浸式翻译')))
 })
@@ -259,4 +259,13 @@ test('the recommended list cuts the name, never the mark', () => {
   const row = source('components/VaultRow.ets')
   assert.match(row, /Text\(this\.title\)\.flexShrink\(1\)[\s\S]{0,200}TextOverflow\.Ellipsis/)
   assert.match(row, /Text\(this\.titleMark\)\.flexShrink\(0\)/)
+})
+
+test('Dark Reader is not recommended: the browser adapts pages to dark itself', async () => {
+  const DARK_READER = 'ifoakfbpdcdoeenechcleahebpibofpc'
+  const { parseList, parseDetail, fallbackItems } = await load('StoreCatalog')
+  const shown = parseList(list([entry({ crxId: DARK_READER, name: 'Dark Reader' }), entry({ name: 'Keep' })]))
+  assert.deepEqual(shown.map(item => item.name), ['Keep' + SUFFIX])
+  assert.equal(parseDetail(JSON.stringify({ crxId: DARK_READER, name: 'Dark Reader' }), DARK_READER), undefined)
+  assert.ok(!fallbackItems().some(item => item.id === DARK_READER))
 })

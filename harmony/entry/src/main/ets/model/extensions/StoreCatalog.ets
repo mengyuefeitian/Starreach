@@ -37,7 +37,9 @@ const MAX_DESCRIPTION: number = 2000;
 const MAX_ICON: number = 2048;
 const STORE_ID: RegExp = /^[a-p]{32}$/;
 // 不展示的 VPN / 代理扩展：已知 ID，以及名称或简介里出现的关键词（VPN 不分大小写）
-const BLOCKED_IDS: string[] = ['bkcoaehlnhbggcbmohegigjfgfdiihmp', 'fjnehcbecaggobjholekjijaaekbnlgj'];
+// 两个 VPN 扩展；Dark Reader：浏览器自带网页深色适配
+const BLOCKED_IDS: string[] = ['bkcoaehlnhbggcbmohegigjfgfdiihmp', 'fjnehcbecaggobjholekjijaaekbnlgj',
+  'ifoakfbpdcdoeenechcleahebpibofpc'];
 const BLOCKED_WORDS: RegExp = /vpn|代理|翻墙|科学上网/i;
 const STORE_ICON: RegExp = /^https:\/\/store-images\.s-microsoft\.com\/[A-Za-z0-9._~%/-]{1,1900}$/;
 
@@ -46,7 +48,6 @@ export function fallbackItems(): StoreItem[] {
   return [
     item('ejefaeioamebhekmfaclajddbpnnobje', 'Keepa - Amazon Price Tracker'),
     item('iikmkjmpaadaobahmlepeloendndfphd', '篡改猴'),
-    item('ifoakfbpdcdoeenechcleahebpibofpc', 'Dark Reader'),
     item('mjhlabbcmjflkpjknnicihkfnmbdfced', 'Global Speed: 视频速度控制'),
     item('amkbmndfnliijdhojkpoglbnaaahippg', '沉浸式翻译 - AI 双语网页翻译 | PDF翻译 | 视频翻译 | 漫画翻译'),
     item('mbmgnelfcpoecdepckhlhegpcehmpmji', 'SponsorBlock for YouTube - 跳过赞助商广告'),
