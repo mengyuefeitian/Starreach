@@ -125,3 +125,8 @@ test('the engine is not left remembering an accepted certificate', () => {
   assert.match(pane.split('private forgetEngineCertificates()')[1].split('\n  }')[0], /clearSslCache\(\)/)
   assert.match(pane.split('.onPageEnd(')[1].split('.on')[0], /this\.forgetEngineCertificates\(\)/)
 })
+
+test('an accepted page shows as insecure while it is still loading', () => {
+  const derived = source('components/Browser.ets').split('private currentConnection()')[1].split('\n  }')[0]
+  assert.match(derived, /!tab\.privateMode && certificateExceptions\.covers\(tab\.address\)[\s\S]*ConnectionSignal\.Rejected/)
+})
