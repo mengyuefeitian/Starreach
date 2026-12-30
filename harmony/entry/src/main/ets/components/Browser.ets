@@ -3703,7 +3703,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.148',
+              detail: '1.11.149',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3967,7 +3967,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.11.148',
+              detail: '1.11.149',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4165,8 +4165,12 @@ export struct Browser {
     if (!this.threatLibrary) {
       return;
     }
-    this.threatLibrary.toggle(id, enabled);
+    const loaded = this.threatLibrary.toggle(id, enabled);
     this.threatRules = this.threatLibrary.rows();
+    // 启用后索引在后台建好，条数要再刷一次
+    void loaded.then(() => {
+      this.threatRules = this.threatLibrary?.rows() ?? [];
+    }).catch(() => {});
   }
 
   private currentSiteHost(): string {
@@ -4950,7 +4954,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.11.148')
+            Text('版本 1.11.149')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -6174,7 +6178,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.11.148',
+          detail: '1.11.149',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

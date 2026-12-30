@@ -1,0 +1,54 @@
+import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+const source = path => readFileSync(new URL('../entry/src/main/ets/' + path, import.meta.url), 'utf8')
+const load = async () => import('data:text/javascript,' +
+  encodeURIComponent(stripTypeScriptTypes(source('model/ThreatPolicy.ets'))))
+
+const LIST = '# Title: test\n*.bad.example\n0.0.0.0 hosts.example\n||abp.example^\nplain.example\r\n\n'
+
+async function matcher(text) {
+  const policy = await load()
+  const indexes = new Map([['hagezi-tif', [policy.buildThreatIndex(text)]]])
+  return (address, allow = new Set()) => policy.matchThreatDomain(address, indexes, policy.threatSources, allow)
+}
+
+test('every list syntax matches the domain and its subdomains, not look-alikes', async () => {
+  const match = await matcher(LIST)
+  for (const host of ['bad.example', 'a.b.bad.example', 'hosts.example', 'abp.example', 'plain.example']) {
+    assert.ok(match('https://' + host + '/x'), host)
+  }
+  for (const host of ['notbad.example', 'bad.example.org', 'example', 'good.example']) {
+    assert.equal(match('https://' + host + '/'), undefined, host)
+  }
+  assert.equal(match('https://a.bad.example/').matchedRule, 'bad.example')
+})
+
+test('an allowed host or rule is not blocked, and an empty list blocks nothing', async () => {
+  const match = await matcher(LIST)
+  assert.equal(match('https://bad.example/', new Set(['bad.example'])), undefined)
+  assert.equal(match('https://a.bad.example/', new Set(['bad.example'])), undefined)
+  assert.equal((await matcher(''))('https://bad.example/'), undefined)
+})
+
+test('the index is sorted and finds every entry of a large list', async () => {
+  const { buildThreatIndex, indexHasDomain } = await load()
+  const domains = Array.from({ length: 20000 }, (_, i) => 'h' + i + '.list.example')
+  const index = buildThreatIndex(domains.map(domain => '*.' + domain).join('\n'))
+  assert.equal(index.length, domains.length)
+  assert.ok(index.every((value, i) => i === 0 || index[i - 1] <= value))
+  assert.ok(domains.every(domain => indexHasDomain(index, domain)))
+  assert.equal(indexHasDomain(index, 'h20000.list.example'), false)
+})
+
+test('the downloaded list is what matching uses, and only its path goes to the worker', () => {
+  const library = source('model/ThreatLibrary.ets')
+  // taskpool 一次最多传 16MB，完整库比这大
+  assert.doesNotMatch(library, /taskpool\.execute\([^)]*response\.result/)
+  assert.match(library, /taskpool\.execute\(indexThreatFile, temporary\)/)
+  const download = library.split('private async download(')[1].split('\n  }')[0]
+  assert.match(download, /this\.lists\.set\(source\.id, index\)/)
+  assert.match(library.split('  match(address')[1].split('\n  }')[0], /this\.indexes\(\)/)
+})

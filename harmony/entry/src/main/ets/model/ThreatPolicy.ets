@@ -102,21 +102,64 @@ function normalizeDomain(candidate: string): string {
   return value;
 }
 
-export function parseDomainList(raw: string): Set<string> {
-  const result = new Set<string>();
-  const lines = raw.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const domain = normalizeDomain(lines[i]);
+// 53 位哈希：百万条域名只占几 MB，撞上一条正常域名的概率约为十亿分之一
+function hashDomain(domain: string): number {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < domain.length; i++) {
+    const code = domain.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 2654435761);
+    h2 = Math.imul(h2 ^ code, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
+}
+
+// 规则文本变成排好序的哈希数组；逐行读，不先把整个列表切成数组
+export function buildThreatIndex(raw: string): Float64Array {
+  let size = 1;
+  for (let at = raw.indexOf('\n'); at >= 0; at = raw.indexOf('\n', at + 1)) {
+    size++;
+  }
+  const hashes = new Float64Array(size);
+  let count = 0;
+  let start = 0;
+  while (start < raw.length) {
+    let end = raw.indexOf('\n', start);
+    if (end < 0) {
+      end = raw.length;
+    }
+    const domain = normalizeDomain(raw.slice(start, end));
     if (domain) {
-      result.add(domain);
+      hashes[count++] = hashDomain(domain);
+    }
+    start = end + 1;
+  }
+  return hashes.slice(0, count).sort();
+}
+
+export function indexHasDomain(index: Float64Array, domain: string): boolean {
+  const target = hashDomain(domain);
+  let low = 0;
+  let high = index.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    if (index[middle] === target) {
+      return true;
+    }
+    if (index[middle] < target) {
+      low = middle + 1;
+    } else {
+      high = middle - 1;
     }
   }
-  return result;
+  return false;
 }
 
 export function matchThreatDomain(
   address: string,
-  domainSets: Map<string, Set<string>>,
+  indexes: Map<string, Float64Array[]>,
   sources: ThreatSource[],
   allowlist: Set<string>
 ): ThreatMatch | undefined {
@@ -130,13 +173,10 @@ export function matchThreatDomain(
   }
   for (let s = 0; s < sources.length; s++) {
     const source = sources[s];
-    const set = domainSets.get(source.id);
-    if (!set || set.size === 0) {
-      continue;
-    }
+    const lists = indexes.get(source.id) ?? [];
     for (let i = 0; i <= labels.length - 2; i++) {
       const candidate = labels.slice(i).join('.');
-      if (set.has(candidate)) {
+      if (lists.some((list: Float64Array): boolean => indexHasDomain(list, candidate))) {
         if (allowlist.has(candidate)) {
           return undefined;
         }

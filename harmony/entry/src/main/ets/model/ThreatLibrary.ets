@@ -3,138 +3,16 @@ import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { http } from '@kit.NetworkKit';
 import { taskpool, util } from '@kit.ArkTS';
-import { extractHostname, matchThreatDomain, parseDomainList, ThreatMatch, ThreatSource, threatSources } from './ThreatPolicy';
+import { buildThreatIndex, matchThreatDomain, ThreatMatch, ThreatSource, threatSources } from './ThreatPolicy';
 
+// 返回值是索引的缓冲区，跨线程时直接移交不复制
 @Concurrent
-function scanThreatFile(filePath: string, host: string): string {
-  let content = '';
-  try {
-    content = fileIo.readTextSync(filePath);
-  } catch {
-    return '0|';
-  }
-  if (!content) {
-    return '0|';
-  }
-  const candidates = new Set<string>();
-  if (host) {
-    const labels = host.split('.');
-    if (labels.length >= 2) {
-      for (let i = 0; i <= labels.length - 2; i++) {
-        candidates.add(labels.slice(i).join('.'));
-      }
-    }
-  }
-  let count = 0;
-  let matched = '';
-  let pos = 0;
-  const len = content.length;
-  while (pos < len) {
-    let end = content.indexOf('\n', pos);
-    if (end < 0) {
-      end = len;
-    }
-    let lineEnd = end;
-    if (lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13) {
-      lineEnd--;
-    }
-    let start = pos;
-    while (start < lineEnd && content.charCodeAt(start) <= 32) {
-      start++;
-    }
-    while (lineEnd > start && content.charCodeAt(lineEnd - 1) <= 32) {
-      lineEnd--;
-    }
-    pos = end + 1;
-    if (start >= lineEnd) {
-      continue;
-    }
-    const first = content.charCodeAt(start);
-    if (first === 35 || first === 33) {
-      continue;
-    }
-    let value = content.slice(start, lineEnd).toLowerCase();
-    if (value.startsWith('0.0.0.0 ') || value.startsWith('127.0.0.1 ')) {
-      const parts = value.split(/\s+/);
-      value = parts.length >= 2 ? parts[1] : '';
-    }
-    if (value.startsWith('||')) {
-      value = value.slice(2);
-      const caret = value.indexOf('^');
-      if (caret >= 0) {
-        value = value.slice(0, caret);
-      }
-    }
-    if (value.startsWith('*.')) {
-      value = value.slice(2);
-    }
-    value = value.replace(/^\.+|\.+$/g, '');
-    if (!value || value.length > 253 || value === 'localhost' || value.indexOf('.') < 0) {
-      continue;
-    }
-    count++;
-    if (!matched && candidates.size > 0 && candidates.has(value)) {
-      matched = value;
-    }
-  }
-  return count + '|' + matched;
+function indexThreatFile(filePath: string): ArrayBuffer {
+  return buildThreatIndex(fileIo.readTextSync(filePath)).buffer as ArrayBuffer;
 }
 
-@Concurrent
-function countThreatContent(content: string): number {
-  if (!content) {
-    return 0;
-  }
-  let count = 0;
-  let pos = 0;
-  const len = content.length;
-  while (pos < len) {
-    let end = content.indexOf('\n', pos);
-    if (end < 0) {
-      end = len;
-    }
-    let lineEnd = end;
-    if (lineEnd > pos && content.charCodeAt(lineEnd - 1) === 13) {
-      lineEnd--;
-    }
-    let start = pos;
-    while (start < lineEnd && content.charCodeAt(start) <= 32) {
-      start++;
-    }
-    while (lineEnd > start && content.charCodeAt(lineEnd - 1) <= 32) {
-      lineEnd--;
-    }
-    pos = end + 1;
-    if (start >= lineEnd) {
-      continue;
-    }
-    const first = content.charCodeAt(start);
-    if (first === 35 || first === 33) {
-      continue;
-    }
-    let value = content.slice(start, lineEnd).toLowerCase();
-    if (value.startsWith('0.0.0.0 ') || value.startsWith('127.0.0.1 ')) {
-      const parts = value.split(/\s+/);
-      value = parts.length >= 2 ? parts[1] : '';
-    }
-    if (value.startsWith('||')) {
-      value = value.slice(2);
-      const caret = value.indexOf('^');
-      if (caret >= 0) {
-        value = value.slice(0, caret);
-      }
-    }
-    if (value.startsWith('*.')) {
-      value = value.slice(2);
-    }
-    value = value.replace(/^\.+|\.+$/g, '');
-    if (!value || value.length > 253 || value === 'localhost' || value.indexOf('.') < 0) {
-      continue;
-    }
-    count++;
-  }
-  return count;
-}
+// 比这更短的下载结果不会是完整库，多半是网络返回了别的内容
+const MIN_LIST_ENTRIES = 1000;
 
 export class ThreatRuleRow {
   id: string;
@@ -167,47 +45,35 @@ export class ThreatRuleRow {
 export class ThreatLibrary {
   private readonly context: common.Context;
   private readonly storage: preferences.Preferences;
-  private readonly domainSets: Map<string, Set<string>> = new Map();
-  private readonly cachedCounts: Map<string, number> = new Map();
+  // 随应用带的测试域名，启动时就能匹配
+  private readonly seeds: Map<string, Float64Array> = new Map();
+  // 完整库的索引，首帧之后在后台建好
+  private readonly lists: Map<string, Float64Array> = new Map();
   private readonly hasFullCache: Set<string> = new Set();
-  private readonly seedLoaded: Set<string> = new Set();
   private readonly selected: Set<string> = new Set();
   private readonly sessionAllowlist: Set<string> = new Set();
-  private loadingPromise?: Promise<ThreatMatch | undefined>;
-  private fullLoaded: boolean = false;
+  private loading?: Promise<void>;
 
   constructor(context: common.Context) {
     this.context = context;
     this.storage = preferences.getPreferencesSync(context, { name: 'threat_rules' });
     const seedText = this.readSeed();
     for (const source of threatSources) {
-      const cache = this.path(source.id);
       let exists = false;
       try {
-        exists = fileIo.accessSync(cache);
+        exists = fileIo.accessSync(this.path(source.id));
       } catch {
         exists = false;
       }
       if (exists) {
         this.hasFullCache.add(source.id);
-        this.cachedCounts.set(source.id, Number(this.storage.getSync('count_' + source.id, 0)));
-        this.domainSets.set(source.id, source.id === 'hagezi-tif' && seedText ?
-          parseDomainList(seedText) : new Set<string>());
-      } else if (seedText && source.id === 'hagezi-tif') {
-        const seed = parseDomainList(seedText);
-        this.domainSets.set(source.id, seed);
-        this.cachedCounts.set(source.id, seed.size);
-        this.seedLoaded.add(source.id);
-      } else {
-        this.domainSets.set(source.id, new Set<string>());
-        this.cachedCounts.set(source.id, 0);
+      }
+      if (seedText && source.id === 'hagezi-tif') {
+        this.seeds.set(source.id, buildThreatIndex(seedText));
       }
       if (this.storage.getSync('enabled_' + source.id, source.enabled) === true) {
         this.selected.add(source.id);
       }
-    }
-    if (this.hasFullCache.size === 0) {
-      this.fullLoaded = true;
     }
   }
 
@@ -224,64 +90,75 @@ export class ThreatLibrary {
     }
   }
 
-  // Scan cached full threat lists off the UI thread via taskpool so cold launch never stalls uvLoopTask.
-  // If priorityUrl is provided (e.g. restored last-opened tab), returns an immediate match if hit.
+  // 在 taskpool 里建索引，冷启动不卡界面；priorityUrl 是启动时恢复的页面，建好后立即核对
   async loadCachedAsync(priorityUrl: string = ''): Promise<ThreatMatch | undefined> {
-    if (this.fullLoaded) {
-      return priorityUrl ? this.match(priorityUrl) : undefined;
+    if (!this.loading) {
+      this.loading = this.loadSelected();
     }
-    if (this.loadingPromise) {
-      return this.loadingPromise;
-    }
-    this.loadingPromise = (async (): Promise<ThreatMatch | undefined> => {
-      const host = priorityUrl ? extractHostname(priorityUrl) : '';
-      let priorityMatch: ThreatMatch | undefined = undefined;
-      for (const source of threatSources) {
-        if (!this.hasFullCache.has(source.id) || !this.selected.has(source.id)) {
-          continue;
-        }
-        try {
-          const checkHost = host && !this.sessionAllowlist.has(host) ? host : '';
-          const result = await taskpool.execute(scanThreatFile, this.path(source.id), checkHost) as string;
-          const sep = result.indexOf('|');
-          const count = sep >= 0 ? Number(result.slice(0, sep)) : 0;
-          const matchedRule = sep >= 0 ? result.slice(sep + 1) : '';
-          if (count > 0) {
-            this.cachedCounts.set(source.id, count);
-            this.seedLoaded.delete(source.id);
-            this.storage.putSync('count_' + source.id, count);
-            this.flush();
-          }
-          if (matchedRule && !priorityMatch && !this.sessionAllowlist.has(matchedRule)) {
-            priorityMatch = new ThreatMatch(host, source.id, source.title, source.category, matchedRule);
-          }
-        } catch {
-          // Keep existing seed set if worker scan fails.
-        }
-      }
-      this.fullLoaded = true;
-      return priorityMatch;
-    })();
     try {
-      return await this.loadingPromise;
+      await this.loading;
     } finally {
-      this.loadingPromise = undefined;
+      this.loading = undefined;
     }
+    return priorityUrl ? this.match(priorityUrl) : undefined;
+  }
+
+  private async loadSelected(): Promise<void> {
+    for (const source of threatSources) {
+      if (!this.selected.has(source.id) || this.lists.has(source.id) || !this.hasFullCache.has(source.id)) {
+        continue;
+      }
+      try {
+        const index = new Float64Array(await taskpool.execute(indexThreatFile, this.path(source.id)) as ArrayBuffer);
+        // 建索引期间手动更新过的话，新的那份留着
+        if (!this.lists.has(source.id) && index.length > 0) {
+          this.lists.set(source.id, index);
+        }
+      } catch {
+        // 缓存读不出来时只剩种子规则，手动更新会重新下载
+      }
+    }
+  }
+
+  private count(id: string): number {
+    const list = this.lists.get(id);
+    if (list) {
+      return list.length;
+    }
+    if (this.hasFullCache.has(id)) {
+      return Number(this.storage.getSync('count_' + id, 0));
+    }
+    return this.seeds.get(id)?.length ?? 0;
+  }
+
+  private indexes(): Map<string, Float64Array[]> {
+    const result: Map<string, Float64Array[]> = new Map();
+    for (const source of threatSources) {
+      const parts: Float64Array[] = [];
+      const seed = this.seeds.get(source.id);
+      if (seed) {
+        parts.push(seed);
+      }
+      const list = this.lists.get(source.id);
+      if (list) {
+        parts.push(list);
+      }
+      result.set(source.id, parts);
+    }
+    return result;
   }
 
   rows(): ThreatRuleRow[] {
     return threatSources.map(source => {
-      const loadedCount = this.domainSets.get(source.id)?.size ?? 0;
-      const count = Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
       const checked = Number(this.storage.getSync('checked_' + source.id, 0));
       return new ThreatRuleRow(
         source.id,
         source.title,
         source.description,
         this.selected.has(source.id),
-        count,
+        this.count(source.id),
         checked,
-        this.seedLoaded.has(source.id)
+        !this.hasFullCache.has(source.id)
       );
     });
   }
@@ -290,8 +167,7 @@ export class ThreatLibrary {
     let total = 0;
     for (const source of threatSources) {
       if (this.selected.has(source.id)) {
-        const loadedCount = this.domainSets.get(source.id)?.size ?? 0;
-        total += Math.max(loadedCount, this.cachedCounts.get(source.id) ?? 0);
+        total += this.count(source.id);
       }
     }
     return total;
@@ -302,7 +178,7 @@ export class ThreatLibrary {
     if (!activeSources.length) {
       return undefined;
     }
-    return matchThreatDomain(address, this.domainSets, activeSources, this.sessionAllowlist);
+    return matchThreatDomain(address, this.indexes(), activeSources, this.sessionAllowlist);
   }
 
   allowSessionHost(host: string): void {
@@ -312,7 +188,7 @@ export class ThreatLibrary {
     }
   }
 
-  toggle(id: string, enabled: boolean): void {
+  async toggle(id: string, enabled: boolean): Promise<void> {
     if (!threatSources.some(item => item.id === id)) {
       return;
     }
@@ -323,9 +199,8 @@ export class ThreatLibrary {
     }
     this.storage.putSync('enabled_' + id, enabled);
     this.flush();
-    if (enabled && this.hasFullCache.has(id)) {
-      this.fullLoaded = false;
-      void this.loadCachedAsync();
+    if (enabled) {
+      await this.loadCachedAsync();
     }
   }
 
@@ -351,41 +226,40 @@ export class ThreatLibrary {
         method: http.RequestMethod.GET,
         expectDataType: http.HttpDataType.STRING,
         connectTimeout: 8000,
-        readTimeout: 20000,
+        readTimeout: 120000,
         maxLimit: 24 * 1024 * 1024
       });
       if (response.responseCode !== 200 || typeof response.result !== 'string') {
         throw new Error('Threat list download failed');
       }
-      const count = await taskpool.execute(countThreatContent, response.result) as number;
-      if (count === 0) {
-        throw new Error('Empty threat list');
+      const temporary = this.path(source.id) + '.tmp';
+      await this.write(temporary, response.result);
+      const index = new Float64Array(await taskpool.execute(indexThreatFile, temporary) as ArrayBuffer);
+      if (index.length < MIN_LIST_ENTRIES) {
+        fileIo.unlinkSync(temporary);
+        throw new Error('Incomplete threat list');
       }
-      this.write(this.path(source.id), response.result);
-      this.cachedCounts.set(source.id, count);
+      fileIo.renameSync(temporary, this.path(source.id));
+      this.lists.set(source.id, index);
       this.hasFullCache.add(source.id);
-      this.seedLoaded.delete(source.id);
-      this.fullLoaded = true;
       this.storage.putSync('checked_' + source.id, Date.now());
-      this.storage.putSync('count_' + source.id, count);
+      this.storage.putSync('count_' + source.id, index.length);
       this.flush();
     } finally {
       request.destroy();
     }
   }
 
-  private write(path: string, content: string): void {
+  private async write(path: string, content: string): Promise<void> {
     const data = new util.TextEncoder().encodeInto(content);
-    const temporary = path + '.tmp';
-    const file = fileIo.openSync(temporary, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
+    const file = await fileIo.open(path, fileIo.OpenMode.CREATE | fileIo.OpenMode.WRITE_ONLY | fileIo.OpenMode.TRUNC);
     try {
-      if (fileIo.writeSync(file.fd, data.buffer) !== data.byteLength) {
+      if (await fileIo.write(file.fd, data.buffer) !== data.byteLength) {
         throw new Error('Incomplete threat list write');
       }
     } finally {
-      fileIo.closeSync(file);
+      await fileIo.close(file);
     }
-    fileIo.renameSync(temporary, path);
   }
 
   private flush(): void {
