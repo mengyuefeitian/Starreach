@@ -51,7 +51,8 @@ export struct VaultRow {
                 Row() {
                   Text(this.title).flexShrink(1).fontSize(15).fontWeight(FontWeight.Medium)
                     .fontColor(this.danger ? this.tint : this.palette.text)
-                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+                    .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+                    .wordBreak(WordBreak.BREAK_ALL);
                   Text(this.titleMark).flexShrink(0).fontSize(15).fontWeight(FontWeight.Medium)
                     .fontColor(this.danger ? this.tint : this.palette.text).maxLines(1);
                 }.width('100%');
