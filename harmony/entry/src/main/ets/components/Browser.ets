@@ -4,6 +4,7 @@ import { ExtensionCenter } from './extensions/ExtensionCenter';
 import { STORE_HOST } from '../model/extensions/StoreSource';
 import { StoreInstallBar } from './extensions/StoreInstallBar';
 import { bookmarkFolders, BookmarkFolderChoice, removeBookmarkFolder } from '../model/BookmarkFolders';
+import { suggestBookmarks, suggestHistory } from '../model/AddressSuggestions';
 import { PasswordEvents, PasswordLayer, FieldAnchor } from './PasswordLayer';
 import { needsModeNotice, originOf, PageRef, parseSaveMode, Field } from '../model/PasswordPolicy';
 import { PermissionFilterChip } from './PermissionFilterChip';
@@ -2074,9 +2075,12 @@ export struct Browser {
     this.suggestionWidth = this.getUIContext().px2vp(rect.size.width);
   }
 
+  private matchingBookmarks(): PageRecord[] {
+    return suggestBookmarks(this.bookmarks, this.query);
+  }
+
   private matchingHistory(): PageRecord[] {
-    const query = this.query.trim().toLowerCase();
-    return this.history.filter(item => (item.address + item.title).toLowerCase().includes(query)).slice(0, 5);
+    return suggestHistory(this.history, this.matchingBookmarks(), this.query);
   }
 
   private openForm(form: string): void {
@@ -3709,7 +3713,7 @@ export struct Browser {
               .margin({ left: 60, right: 14 });
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.12.22',
+              detail: '1.12.23',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -3973,7 +3977,7 @@ export struct Browser {
           ListItem() {
             PreferenceChoice({
               label: '关于星域',
-              detail: '1.12.22',
+              detail: '1.12.23',
               grouped: true,
               dark: this.palette() === dark,
               icon: $r('sys.symbol.info_circle'),
@@ -4986,7 +4990,7 @@ export struct Browser {
               .fontWeight(FontWeight.Bold)
               .fontColor(this.palette().text);
 
-            Text('版本 1.12.22')
+            Text('版本 1.12.23')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette().accent)
@@ -5497,6 +5501,9 @@ export struct Browser {
             if (this.query.trim()) {
               this.searchSuggestion();
             }
+            ForEach(this.matchingBookmarks(), (item: PageRecord) => {
+              this.listAction('bookmark', item.title, item.address, () => this.go(item.address));
+            }, (item: PageRecord) => item.id);
             if (!this.selected().privateMode) {
               ForEach(this.matchingHistory(), (item: PageRecord) => {
                 this.listAction('history', item.title, item.address, () => this.go(item.address));
@@ -5594,8 +5601,22 @@ export struct Browser {
         .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' });
       }
 
-      if (!this.selected().privateMode) {
-        List() {
+      List({ space: 10 }) {
+        if (this.matchingBookmarks().length > 0) {
+          ListItemGroup() {
+            ForEach(this.matchingBookmarks(), (item: PageRecord) => {
+              ListItem() {
+                this.listAction('bookmark', item.title, item.address, () => this.go(item.address));
+              }
+            }, (item: PageRecord) => item.id);
+          }
+          .backgroundColor(this.palette().surface)
+          .borderRadius(18)
+          .clip(true)
+          .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
+          .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 54, endMargin: 12 });
+        }
+        if (!this.selected().privateMode) {
           ListItemGroup() {
             ForEach(this.matchingHistory(), (item: PageRecord) => {
               ListItem() {
@@ -5608,11 +5629,11 @@ export struct Browser {
           .clip(true)
           .border({ width: 0.5, color: this.palette() === dark ? '#1EFFFFFF' : '#10172A5E' })
           .divider({ strokeWidth: 0.5, color: this.palette() === dark ? '#1AFFFFFF' : '#14172A5E', startMargin: 54, endMargin: 12 });
-        }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(12 + this.navInset())
-        .width('100%')
-        .scrollBar(BarState.Off);
-      }
-      Blank();
+        }
+      }.edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true }).contentEndOffset(12 + this.navInset())
+      .width('100%')
+      .layoutWeight(1)
+      .scrollBar(BarState.Off);
     }.width('100%').height(LayoutPolicy.matchParent).constraintSize({ maxWidth: 850 }).padding({ left: 14, right: 14, top: 10, bottom: 0 })
       .backgroundColor(this.palette().background)
       .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.BOTTOM]);
@@ -6237,7 +6258,7 @@ export struct Browser {
           .margin({ left: 60, right: 14 });
         PreferenceChoice({
           label: '关于星域',
-          detail: '1.12.22',
+          detail: '1.12.23',
           grouped: true,
           dark: this.palette() === dark,
           icon: $r('sys.symbol.info_circle'),

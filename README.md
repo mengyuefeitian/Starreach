@@ -6,7 +6,7 @@
 
 **为 HarmonyOS 原生打造的轻盈、私密、高质感浏览器**
 
-当前版本：`v1.12.22 (1000259)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
+当前版本：`v1.12.23 (1000260)` · 平台：HarmonyOS (API 26) · 架构：ArkUI / ArkWeb
 
 [产品主页（GitHub Pages）](docs/index.html) · [HarmonyOS 工程说明](harmony/README.md) · [隐私政策](docs/privacy-policy.md) · [用户协议](docs/user-agreement.md)
 
@@ -73,6 +73,10 @@ node --test harmony/tests/*.test.mjs
 ```
 
 ## 版本记录
+
+### v1.12.23 (1000260)
+
+- 地址栏输入时联想网址：先列匹配的书签，再列历史记录；网址或标题开头匹配的排在前面。
 
 ### v1.12.22 (1000259)
 
